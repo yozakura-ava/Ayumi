@@ -1,0 +1,510 @@
+{
+  "schema": "h1_derivation_audit_v1",
+  "timeframe": "H1",
+  "source_csv": "data/exports/market_bars_deep/GBPUSD_M15_full.csv",
+  "source_rows": 126067,
+  "derived_rows": 31520,
+  "bucket_fill": {
+    "buckets_4bar": 31511,
+    "buckets_1bar": 1,
+    "buckets_3bar": 6,
+    "buckets_2bar": 2
+  },
+  "row_conservation": {
+    "source_rows": 126067,
+    "source_rows_via_bucket_fills": 126067,
+    "derived_rows": 31520,
+    "derived_rows_via_bucket_fills": 31520,
+    "bucket_fills": {
+      "buckets_4bar": 31511,
+      "buckets_1bar": 1,
+      "buckets_3bar": 6,
+      "buckets_2bar": 2
+    },
+    "max_bars_per_bucket": 4,
+    "ok": true
+  },
+  "first_bar_label": "2020-01-01T22:00:00",
+  "last_bar_label": "2026-07-10T19:00:00",
+  "calendar_slots": 57166,
+  "expected_open_slots_weekend_maintenance_model": 38289,
+  "observed_open_slots": 31520,
+  "missing_slot_classification": {
+    "weekend_closure": 16731,
+    "unexpected_extended": 8485,
+    "daily_maintenance": 430
+  },
+  "unexpected_gaps": [
+    {
+      "after_utc": "2020-02-21T21:00:00",
+      "until_utc": "2020-02-24T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-02-23T23:00:00",
+      "last_unexpected_utc": "2020-02-23T23:00:00"
+    },
+    {
+      "after_utc": "2020-03-20T20:00:00",
+      "until_utc": "2020-03-23T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-03-22T23:00:00",
+      "last_unexpected_utc": "2020-03-22T23:00:00"
+    },
+    {
+      "after_utc": "2020-03-27T20:00:00",
+      "until_utc": "2020-03-30T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-03-29T23:00:00",
+      "last_unexpected_utc": "2020-03-29T23:00:00"
+    },
+    {
+      "after_utc": "2020-04-03T20:00:00",
+      "until_utc": "2020-04-06T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-04-05T22:00:00",
+      "last_unexpected_utc": "2020-04-05T23:00:00"
+    },
+    {
+      "after_utc": "2020-04-10T20:00:00",
+      "until_utc": "2020-04-13T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-04-12T22:00:00",
+      "last_unexpected_utc": "2020-04-12T23:00:00"
+    },
+    {
+      "after_utc": "2020-04-17T20:00:00",
+      "until_utc": "2020-04-20T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-04-19T22:00:00",
+      "last_unexpected_utc": "2020-04-19T23:00:00"
+    },
+    {
+      "after_utc": "2020-04-24T20:00:00",
+      "until_utc": "2020-04-27T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-04-26T22:00:00",
+      "last_unexpected_utc": "2020-04-26T23:00:00"
+    },
+    {
+      "after_utc": "2020-05-01T20:00:00",
+      "until_utc": "2020-05-04T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-05-03T22:00:00",
+      "last_unexpected_utc": "2020-05-03T23:00:00"
+    },
+    {
+      "after_utc": "2020-05-08T20:00:00",
+      "until_utc": "2020-05-11T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-05-10T22:00:00",
+      "last_unexpected_utc": "2020-05-10T23:00:00"
+    },
+    {
+      "after_utc": "2020-05-15T20:00:00",
+      "until_utc": "2020-05-18T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-05-17T22:00:00",
+      "last_unexpected_utc": "2020-05-17T23:00:00"
+    },
+    {
+      "after_utc": "2020-05-21T23:00:00",
+      "until_utc": "2020-05-27T00:00:00",
+      "missing_slots": 120,
+      "unexpected_slots": 69,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-05-22T00:00:00",
+      "last_unexpected_utc": "2020-05-26T23:00:00"
+    },
+    {
+      "after_utc": "2020-05-29T20:00:00",
+      "until_utc": "2020-06-01T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-05-31T22:00:00",
+      "last_unexpected_utc": "2020-05-31T23:00:00"
+    },
+    {
+      "after_utc": "2020-06-05T20:00:00",
+      "until_utc": "2020-06-08T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-06-07T22:00:00",
+      "last_unexpected_utc": "2020-06-07T23:00:00"
+    },
+    {
+      "after_utc": "2020-06-12T20:00:00",
+      "until_utc": "2020-06-15T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-06-14T22:00:00",
+      "last_unexpected_utc": "2020-06-14T23:00:00"
+    },
+    {
+      "after_utc": "2020-06-19T20:00:00",
+      "until_utc": "2020-06-22T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-06-21T22:00:00",
+      "last_unexpected_utc": "2020-06-21T23:00:00"
+    },
+    {
+      "after_utc": "2020-06-26T20:00:00",
+      "until_utc": "2020-06-29T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-06-28T22:00:00",
+      "last_unexpected_utc": "2020-06-28T23:00:00"
+    },
+    {
+      "after_utc": "2020-07-03T20:00:00",
+      "until_utc": "2020-07-06T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-07-05T22:00:00",
+      "last_unexpected_utc": "2020-07-05T23:00:00"
+    },
+    {
+      "after_utc": "2020-07-10T20:00:00",
+      "until_utc": "2020-07-13T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-07-12T22:00:00",
+      "last_unexpected_utc": "2020-07-12T23:00:00"
+    },
+    {
+      "after_utc": "2020-07-17T20:00:00",
+      "until_utc": "2020-07-20T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-07-19T22:00:00",
+      "last_unexpected_utc": "2020-07-19T23:00:00"
+    },
+    {
+      "after_utc": "2020-07-24T20:00:00",
+      "until_utc": "2020-07-27T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-07-26T22:00:00",
+      "last_unexpected_utc": "2020-07-26T23:00:00"
+    },
+    {
+      "after_utc": "2020-07-31T20:00:00",
+      "until_utc": "2020-08-03T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-08-02T22:00:00",
+      "last_unexpected_utc": "2020-08-02T23:00:00"
+    },
+    {
+      "after_utc": "2020-08-04T23:00:00",
+      "until_utc": "2020-08-27T00:00:00",
+      "missing_slots": 528,
+      "unexpected_slots": 368,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-08-05T00:00:00",
+      "last_unexpected_utc": "2020-08-26T23:00:00"
+    },
+    {
+      "after_utc": "2020-08-27T23:00:00",
+      "until_utc": "2020-10-07T00:00:00",
+      "missing_slots": 960,
+      "unexpected_slots": 644,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-08-28T00:00:00",
+      "last_unexpected_utc": "2020-10-06T23:00:00"
+    },
+    {
+      "after_utc": "2020-10-09T20:00:00",
+      "until_utc": "2020-10-12T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-10-11T22:00:00",
+      "last_unexpected_utc": "2020-10-11T23:00:00"
+    },
+    {
+      "after_utc": "2020-10-16T20:00:00",
+      "until_utc": "2020-10-19T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-10-18T22:00:00",
+      "last_unexpected_utc": "2020-10-18T23:00:00"
+    },
+    {
+      "after_utc": "2020-10-23T20:00:00",
+      "until_utc": "2020-10-26T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-10-25T22:00:00",
+      "last_unexpected_utc": "2020-10-25T23:00:00"
+    },
+    {
+      "after_utc": "2020-10-30T20:00:00",
+      "until_utc": "2020-11-02T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-11-01T23:00:00",
+      "last_unexpected_utc": "2020-11-01T23:00:00"
+    },
+    {
+      "after_utc": "2020-11-06T21:00:00",
+      "until_utc": "2020-11-09T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-11-08T23:00:00",
+      "last_unexpected_utc": "2020-11-08T23:00:00"
+    },
+    {
+      "after_utc": "2020-11-13T21:00:00",
+      "until_utc": "2020-11-16T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-11-15T23:00:00",
+      "last_unexpected_utc": "2020-11-15T23:00:00"
+    },
+    {
+      "after_utc": "2020-11-20T21:00:00",
+      "until_utc": "2020-11-23T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-11-22T23:00:00",
+      "last_unexpected_utc": "2020-11-22T23:00:00"
+    },
+    {
+      "after_utc": "2020-11-27T21:00:00",
+      "until_utc": "2020-11-30T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-11-29T23:00:00",
+      "last_unexpected_utc": "2020-11-29T23:00:00"
+    },
+    {
+      "after_utc": "2020-12-04T21:00:00",
+      "until_utc": "2020-12-07T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-12-06T23:00:00",
+      "last_unexpected_utc": "2020-12-06T23:00:00"
+    },
+    {
+      "after_utc": "2020-12-11T21:00:00",
+      "until_utc": "2020-12-14T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-12-13T23:00:00",
+      "last_unexpected_utc": "2020-12-13T23:00:00"
+    },
+    {
+      "after_utc": "2020-12-14T23:00:00",
+      "until_utc": "2021-01-19T00:00:00",
+      "missing_slots": 840,
+      "unexpected_slots": 545,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2020-12-15T00:00:00",
+      "last_unexpected_utc": "2021-01-18T23:00:00"
+    },
+    {
+      "after_utc": "2021-01-22T21:00:00",
+      "until_utc": "2021-01-25T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-01-24T23:00:00",
+      "last_unexpected_utc": "2021-01-24T23:00:00"
+    },
+    {
+      "after_utc": "2021-01-29T21:00:00",
+      "until_utc": "2021-02-01T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-01-31T23:00:00",
+      "last_unexpected_utc": "2021-01-31T23:00:00"
+    },
+    {
+      "after_utc": "2021-02-05T21:00:00",
+      "until_utc": "2021-02-08T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-02-07T23:00:00",
+      "last_unexpected_utc": "2021-02-07T23:00:00"
+    },
+    {
+      "after_utc": "2021-02-12T21:00:00",
+      "until_utc": "2021-02-15T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-02-14T23:00:00",
+      "last_unexpected_utc": "2021-02-14T23:00:00"
+    },
+    {
+      "after_utc": "2021-02-19T21:00:00",
+      "until_utc": "2021-02-22T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-02-21T23:00:00",
+      "last_unexpected_utc": "2021-02-21T23:00:00"
+    },
+    {
+      "after_utc": "2021-02-26T21:00:00",
+      "until_utc": "2021-03-01T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-02-28T23:00:00",
+      "last_unexpected_utc": "2021-02-28T23:00:00"
+    },
+    {
+      "after_utc": "2021-03-05T21:00:00",
+      "until_utc": "2021-03-08T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-03-07T23:00:00",
+      "last_unexpected_utc": "2021-03-07T23:00:00"
+    },
+    {
+      "after_utc": "2021-03-12T21:00:00",
+      "until_utc": "2021-03-15T00:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-03-14T23:00:00",
+      "last_unexpected_utc": "2021-03-14T23:00:00"
+    },
+    {
+      "after_utc": "2021-03-19T20:00:00",
+      "until_utc": "2021-03-22T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-03-21T23:00:00",
+      "last_unexpected_utc": "2021-03-21T23:00:00"
+    },
+    {
+      "after_utc": "2021-03-26T20:00:00",
+      "until_utc": "2021-03-29T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 1,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-03-28T23:00:00",
+      "last_unexpected_utc": "2021-03-28T23:00:00"
+    },
+    {
+      "after_utc": "2021-03-31T23:00:00",
+      "until_utc": "2021-06-17T00:00:00",
+      "missing_slots": 1848,
+      "unexpected_slots": 1265,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-04-01T00:00:00",
+      "last_unexpected_utc": "2021-06-16T23:00:00"
+    },
+    {
+      "after_utc": "2021-06-18T20:00:00",
+      "until_utc": "2021-06-21T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-06-20T22:00:00",
+      "last_unexpected_utc": "2021-06-20T23:00:00"
+    },
+    {
+      "after_utc": "2021-06-25T20:00:00",
+      "until_utc": "2021-06-28T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-06-27T22:00:00",
+      "last_unexpected_utc": "2021-06-27T23:00:00"
+    },
+    {
+      "after_utc": "2021-07-02T20:00:00",
+      "until_utc": "2021-07-05T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-07-04T22:00:00",
+      "last_unexpected_utc": "2021-07-04T23:00:00"
+    },
+    {
+      "after_utc": "2021-07-09T20:00:00",
+      "until_utc": "2021-07-12T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-07-11T22:00:00",
+      "last_unexpected_utc": "2021-07-11T23:00:00"
+    },
+    {
+      "after_utc": "2021-07-16T20:00:00",
+      "until_utc": "2021-07-19T00:00:00",
+      "missing_slots": 51,
+      "unexpected_slots": 2,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2021-07-18T22:00:00",
+      "last_unexpected_utc": "2021-07-18T23:00:00"
+    }
+  ],
+  "unexpected_gap_count": 280,
+  "partial_buckets_cited": {
+    "count": 9,
+    "fills": {
+      "buckets_1bar": 1,
+      "buckets_2bar": 2,
+      "buckets_3bar": 6
+    },
+    "first": "2023-09-25T10:00:00",
+    "last": "2026-04-15T21:00:00",
+    "note": "sub-4-bar buckets are emitted from the bars present and counted here; no bar is invented, no gap interpolated"
+  },
+  "freshness": {
+    "max_bar_age_hours": 3108.33,
+    "gate_hours": 48.0,
+    "fresh_within_gate": false,
+    "note": "derived file is never fresher than its M15 source export; stale tails are the tracked-export staleness documented on card ddc7e36f (EURUSD/GBPUSD Jul-10, USDJPY Sep-15, XAUUSD Oct-26) \u2014 refresh is a separate lane"
+  },
+  "convention": "E6 weekend/maintenance closure model ported from scripts/rsi_cycle_runner_stageb.py (WINTER_MONTHS={1,2,3,11,12}; Fri close 21/22 UTC, Sun reopen 23/22 UTC; Mon-Thu maintenance 21:00-21:59 UTC + EST hour 22; 1h DST-transition slack); H1 slot step",
+  "derived_csv": "data/exports/market_bars_deep/GBPUSD_H1_full.csv",
+  "derived_csv_sha256": "649879e3cb3a35f049bf4e23aea5739e14bf9959f31eb91fd7bf0b89db8ed7b1"
+}

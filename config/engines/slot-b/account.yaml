@@ -1,0 +1,26 @@
+# FTMO validation account ACCT_SLOT_B — engine descriptor (card 25030c8e, 2026-11-27;
+# re-pointed login ACCT_SLOT_C -> cTrader ctidTraderAccountId ACCT_SLOT_B, card 1d6cd25b, 2026-11-27)
+#
+# Owner ruling 2026-11-27 13:45Z: the FTMO validation account is provisioned on the
+# EXISTING cTrader connection (same app credentials as ACCT_SLOT_A). Identity resolved by
+# grant forensics (card 1d6cd25b): ACCT_SLOT_C is the FTMO LOGIN; the cTrader
+# ctidTraderAccountId is ACCT_SLOT_B — engine + daemon wiring key on the ctidTraderAccountId.
+#
+# NO SECRETS IN THIS FILE — credentials live in data/.credentials.ftmo
+# (mode 0600, gitignored; loader: scripts/ftmo_broker_validation.py
+# load_ftmo_credentials).
+
+account_id: "ACCT_SLOT_B"
+role: ftmo-validation
+
+# CB1 RULE #1 (as evolved, card adeb77e3): one session PER ACCOUNT, broker daemon
+# sole owner. This validation account shares the ACCT_SLOT_A connection app
+# credentials, so any live validation dial goes through broker IPC; a direct
+# dial from a side process would evict the daemon-held session.
+connection: shared-with-ACCT_SLOT_A
+broker_session: exclusive-owned-by-daemon
+live_status: dual-operational (daemon-held session CONNECTED)
+
+# Data path: staged:// only until the account streams. The staged docs in
+# staged/ carry EMPTY bars/fills rows (honest fresh-account state).
+data_path: "research_account_ingest --account-id ACCT_SLOT_B (staged:// only until the account streams)"

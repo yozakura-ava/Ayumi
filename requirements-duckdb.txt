@@ -1,0 +1,15 @@
+# Phase 8a — DuckDB spike dependency
+# Generated 2026-07-08 by Phase 8a spike builder.
+#
+# Status update (2026-11-13, card dd6018e8): duckdb is now tracked in
+# requirements.txt as duckdb>=2.0.0 (CI installs both files). This spike
+# file is kept for provenance of the Phase 8a benchmark; its pin is
+# aligned with requirements.txt so the two surfaces cannot disagree.
+#
+# Original spike pin: duckdb 1.5.4 (the version installed during the spike).
+
+# Aligned 2026-11-29 with requirements.txt (card f636b7b0): pinned to
+# duckdb==2.0.0 — teardown-safe on Python 3.14 uncapped; segfaults at
+# interpreter teardown when RLIMIT_AS is capped during connect (external
+# ulimit -v gate wrapper). See tests/unit/test_duckdb_teardown.py.
+duckdb==2.0.0

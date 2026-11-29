@@ -1,0 +1,41 @@
+CARD 0b27abc1 — LIVE OPS EVIDENCE (2026-11-20, orchestrator reina)
+====================================================================
+TIMELINE (UTC)
+03:55:03  ayumi-demo-roster started (systemd user unit, PID 417884)
+03:55:33  b761beaf smoke fill: pos 304874842 EURUSD TRUE 1.0 lot
+          (intended 0.01 — wire scale 10^7 bug; relay read '1' as '1 lot')
+08:05:00  FIRST strategy evals (journal: '[S1] Bar eval triggered' x4
+          symbols; all 9 M5 strategies eval #1/#2 thereafter)
+          = 50-bar M5 warmup from cold start (no preload in broker mode)
+08:23     card claimed by reina; BQES lane (tsubaki r1 -> rin r1 REWORK
+          -> tsubaki r2 -> rin r2 APPROVE 0 MEDIUM+; 125 targeted green)
+09:23:04  broker restarted on merged main 91daf889 (health: fully
+          operational, session subscribed)
+09:23:41  close attempt #1 pos 304874842 vol=1.0 -> REJECTED exit 5
+          (wire 10^7 = 100 lots > 1-lot position; reason invisible:
+          duck envelope dropped reason, no terminal log — r3 fixes both)
+09:25:02  kz-adx USDJPY strategy fired post-reconnect: intended 0.74
+          lots, wire 7.4e6 units = TRUE 74 lots (100x inflation)
+          -> pos 304976672 + 304976673 opened
+09:28:23  roster STOPPED (systemctl --user stop; timeout-kill) to halt
+          further orders (XAUUSD M15 would trade gold 1000x-inflated)
+09:29:41  close #2 vol=0.01 (wire 10^5 = true 1.0 lot) -> FILLED,
+          pos 304874842 GONE (verified)
+09:29:54  close #3 vol=0.74 -> FILLED, pos 304976672 GONE (verified)
+09:30:00  close #4 vol=0.74 -> FILLED, pos 304976673 GONE (verified)
+09:30:36  account snapshot: balance 10,020.24 (baseline 10,000.00;
+          +20.24 net across the three round trips — NO damage)
+====================================================================
+WIRE-VOLUME GROUND TRUTH (r3 basis)
+SessionOrderApi._LOT_VOLUME = 10^7 (b761beaf r3 'cents-of-units') is
+WRONG by 100x. cTrader ProtoOA FX volume = lots x 10^5 units.
+Evidence: 3 fills (0.01->1.0 EURUSD; 0.74->74 USDJPY x2) +
+account_state relay division (/10^5) + balance arithmetic.
+Engine sizer intent verified sane: 0.74 lots USDJPY
+($50 risk / (10.37 pip stop x ~$6.54 pip-per-lot) = 0.74).
+====================================================================
+CLOSES RODE THE NEW IPC SURFACE (merged 91daf889): send-order
+action=close via BrokerFeedClient; SessionOrderApi.close_position
+(ProtoOAClosePositionReq, positionId-correlated); ops
+scripts/close_broker_position.py verify+poll; zero direct cTrader
+contact from the ops path (RULE #1 held).

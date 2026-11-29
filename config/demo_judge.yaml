@@ -1,0 +1,41 @@
+# Wave-5 demo-judge configuration (card 8a5394f9)
+#
+# Read by the engine at start (forex_bot.demo_judge.load_demo_config); values
+# deep-merge over the module defaults in src/forex_bot/demo_judge.py. Missing
+# keys fall back to defaults, so this file only needs to pin what operators
+# may tune. Full rule rationale + re-enable procedure:
+# docs/edges/demo-judging-rules.md
+#
+# The subsystem activates ONLY for the wave-5 demo engine
+# (non-blend, live_mode, log_dir == logs/wave5_demo_paper — see require_log_dir).
+
+enabled: true
+
+# Frozen-schema paths (mission-control UI depends on these EXACT locations).
+heartbeat_path: logs/wave5_demo_paper/heartbeat.json
+trades_path: logs/wave5_demo_paper/trades.jsonl
+state_path: data/demo_judge/state.json
+receipts_path: data/demo_judge/receipts.jsonl
+disable_path: data/demo_judge/disable.json
+meta_path: data/demo_judge/meta.json
+
+# FTMO 1-Step demo baseline (US$10k account).
+baseline_usd: 10000.0
+
+# Backtest profiles for R3 (run_summary.json candidates rows). Missing files
+# are skipped — R3 cannot fire for unprofiled candidates (fail-open, documented).
+profiles:
+  - data/bqes2/2026-10-26-strategy-production/run_summary.json
+  - data/bqes2/2026-11-02-wave5-confluence/run_summary.json
+
+rules:
+  r1_consec_losing_days: 5      # 5 consecutive losing UTC days -> disable
+  r2_strategy_dd_pct: 6.0       # per-strategy realized DD from HWM, % of baseline
+  r3_min_closed_trades: 30      # divergence needs a real sample first
+  r3_win_rate_buffer: 0.15      # live WR must trail backtest WR by >15pts
+  r4_flag_days: 30              # 0 closed trades for 30d -> flagged receipt only
+  r5_account_daily_loss_pct: 2.5  # account daily realized loss, % of baseline -> disable ALL
+
+# Activation gate: the wave-5 demo runner is the only engine whose log_dir
+# equals this value. Set to null to gate on live_mode + non-blend alone.
+require_log_dir: logs/wave5_demo_paper

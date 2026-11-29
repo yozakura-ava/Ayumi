@@ -1,0 +1,13 @@
+{
+  "symbol": "GBPUSD",
+  "timeframe": "H1",
+  "derived_from": "M15 deep export (4-bar resample, h1-refresh 2026-11-17)",
+  "n_bars": 31520,
+  "atr14_wilder_price_domain": {
+    "n": 31506,
+    "p50": 0.00173,
+    "p90": 0.002749,
+    "p99": 0.005395,
+    "max": 0.010988
+  }
+}

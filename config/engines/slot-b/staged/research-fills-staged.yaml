@@ -1,0 +1,8 @@
+# FTMO validation account ACCT_SLOT_B — staged fills (card 25030c8e, 2026-11-27;
+# re-pointed login ACCT_SLOT_C -> ctidTraderAccountId ACCT_SLOT_B, card 1d6cd25b)
+# EMPTY rows = honest fresh-account state: the account has not traded yet,
+# so there is nothing to ingest. Loaded by the C1 loaders
+# (scripts/factory/research_account_ingest.py load_staged_fills).
+schema: research_fills_staged_v1
+endpoint: staged://ftmo-validation-ACCT_SLOT_B
+fills: []

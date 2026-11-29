@@ -1,0 +1,80 @@
+# Ayumi demo roster paper runner — Wednesday DEMO deploy (card 5f367c7c)
+#
+# Runs src/forex_bot/run_wave5_paper_demo.py WITHOUT --dry-run: per owner
+# directive 2026-11-02, "paper staging" = REAL order execution on the
+# cTrader DEMO account (demo.ctraderapi.com:5035 — the only host the
+# runner accepts; anything else fails closed, exit 2).
+#
+# Roster: config/engines/slot-a/demo-roster.yaml — 10 Wednesday
+# qualifiers (5 kz-adx + 5 dc-rsi across USDJPY/GBPUSD/EURUSD, M5),
+# auto-enable cap=10 concurrent (owner ruling 2026-11-17T17:15Z,
+# owner-adjustable in that file).
+#
+# Transport seam (RULE #1 re-scope): config carries `transport: direct`
+# until the CB1 cutover window; at cutover the owner flips it to
+#   transport: broker
+#   broker_socket: /home/<user>/projects/Ayumi/data/ctrader-broker.sock
+# (see docs/runbooks/demo-roster-deploy.md §Transport flip). Direct after
+# cutover and broker-before-glue both FAIL LOUD (exit 2) — no silent
+# fallback in either direction.
+#
+# ADR-1 session lock: the runner holds <root>/data/wave5_demo_paper.pid
+# via fcntl (pid_guard) — a duplicate start (second unit/manual run) is
+# REFUSED (exit 1, "Another forward test process is running"). Session
+# exclusivity server-wide is the BROKER's job post-cutover; this lock
+# stays for the runner process itself.
+#
+# Credentials: canonical store only (RULE #2, card a5f8db22/C1) —
+# AYUMI_BROKER_ROOT anchors data/.credentials + .env to the main checkout;
+# NO secret values in this unit. Legacy CTRADER_* env entries fail closed
+# (exit 2). The runner never dials anything but the DEMO host.
+#
+# Exit contract (card 5f367c7c):
+#   0  clean stop (SIGTERM -> engine.stop(); journal shows "engine stopped")
+#   1  duplicate-start refused (pid_guard lock held by a live process)
+#      — also a no-restart case (RestartPreventExitStatus): the lock is
+#      held by a live holder; retrying every 10s until it dies is noise
+#   2  human-required — credentials/config/transport violation
+#      (RestartPreventExitStatus keeps the unit DOWN; page a human)
+#      Exit codes 1 and 2 are BOTH restart-prevented (=2 1).
+#   3  transient feed class (auto-restart)
+#   *  unexpected — auto-restart
+# StartLimit DISABLED (same weekend-idle rationale as ayumi-engine.service:
+# closed-market transient cycles must not trip a burst cap and strand the
+# unit before Sunday 22:00Z open).
+#
+# Logs: journald only — journalctl --user -u ayumi-demo-roster shows the
+# credential gate, staged strategy lines, connect + startup line
+# ("wave-5 DEMO paper engine running: N strategies, symbols=[...]"),
+# kill-switch state at startup, and [FTMO] trade/risk lines.
+# Outbound demo.ctraderapi.com:5035 only — no listen port.
+
+[Unit]
+Description=Ayumi demo roster paper runner (Wednesday roster, card 5f367c7c)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Service checkout pattern (matches ayumi-engine.service): the deploy step
+# fast-forwards wt/36b7e91f-service to merged main BEFORE enable — see
+# docs/runbooks/demo-roster-deploy.md. Never points at the detached main
+# checkout (build lane).
+WorkingDirectory=/home/<user>/projects/Ayumi/wt/36b7e91f-service
+Environment=PYTHONPATH=/home/<user>/projects/Ayumi/wt/36b7e91f-service/src/forex_bot:/home/<user>/projects/Ayumi/wt/36b7e91f-service/src
+# Canonical root: credential store + session pid-lock anchor (C1/CB1).
+Environment=AYUMI_BROKER_ROOT=/home/<user>/projects/Ayumi
+Environment=AYUMI_REPORTS_DIR=/home/<user>/private/ayumi-reports
+ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python -m run_wave5_paper_demo --config /home/<user>/projects/Ayumi/config/engines/slot-a/demo-roster.yaml
+Restart=on-failure
+RestartPreventExitStatus=2 1
+RestartSec=10s
+KillSignal=SIGTERM
+TimeoutStopSec=45
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ayumi-demo-roster
+
+[Install]
+WantedBy=default.target

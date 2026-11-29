@@ -1,0 +1,112 @@
+# C3 demo roster — Wednesday 2026-11-18 paper-gate qualifiers (card 5f367c7c)
+#
+# Roster source: data/bqes2/wednesday-roster-cut-2026-11-18.json
+# (43-cell consolidated retally -> 10 qualifiers; cut rule per owner rulings
+# 2026-11-17T17:15Z + 17:52Z: family diversification first, then costed PF).
+# NOTE: the cut actually contains 5 kz-adx + 5 dc-rsi (the dispatch said
+# 6+4; the file is authoritative).
+# Strategy params resolved 2026-11-18 from the wave run artifacts (all 10:
+# status=completed, tier0 passed, M5):
+#   wave2 -> wt/36b7e91f-service/data/bqes2/factory-wave2-sweep/<sym>/candidates/
+#   laneA -> wt/36b7e91f-service/data/bqes2/wave3-laneA/g6-tournament-<sym>-m5-*/candidates/
+#   laneB -> data/bqes2/wave3-laneB/<sym>_m5/candidates/
+#
+# AUTO-ENABLE CAP (owner ruling 2026-11-17T17:15Z): paper-gate qualifiers
+# auto-enable on the demo roster up to auto_enable_cap CONCURRENT strategies
+# (first N in this file's order); beyond-cap additions go through the
+# manual-approve path — raise the cap or edit enabled flags (both
+# owner-adjustable at the window; runner logs deferred ids).
+#
+# TRANSPORT SEAM (RULE #1 re-scope; CB2 merged dee95ca4): 'direct' is the
+# sanctioned exception ONLY until the CB1 cutover window. At cutover the
+# owner flips:
+#   transport: broker
+#   broker_socket: /home/<user>/projects/Ayumi/data/ctrader-broker.sock
+# (or exports AYUMI_CTRADER_BROKER_SOCKET). After that, a direct start
+# FAILS LOUD (exit 2, no silent fallback) — the runner rides broker IPC
+# once the broker owns the session. While transport: direct and the broker
+# socket is absent, the runner holds its own DEMO session as today.
+#
+# HOST PIN (AC5): the Open API host is NOT configurable here — the runner
+# hardcodes demo.ctraderapi.com:5035 and fails closed (exit 2) if this file
+# ever carries an openapi_host key other than the demo host.
+schema: demo_roster_v1
+account: ACCT_SLOT_A
+transport: broker
+broker_socket: /home/<user>/projects/Ayumi/data/ctrader-broker.sock
+auto_enable_cap: 11
+bar_period_minutes: 5
+starting_balance: 10000.0
+strategies:
+  - candidate_id: kz-adx-m5-usdjpy-rnd20261107-47
+    family: killzone_adx_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {adx_threshold: 20.0}
+    enabled: true
+  - candidate_id: dc-rsi-m5-usdjpy-g620261117A-03
+    family: donchian_rsi_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {donchian_period: 20}
+    enabled: true
+  - candidate_id: kz-adx-m5-gbpusd-rnd2026111725-05
+    family: killzone_adx_grid_v5
+    symbol: GBPUSD
+    tf: M5
+    params: {adx_threshold: 25.0}
+    enabled: true
+  - candidate_id: dc-rsi-m5-eurusd-rnd2026111722-11
+    family: donchian_rsi_grid_v5
+    symbol: EURUSD
+    tf: M5
+    params: {donchian_period: 35}
+    enabled: true
+  - candidate_id: kz-adx-m5-usdjpy-rnd20261107-15
+    family: killzone_adx_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {adx_threshold: 20.5}
+    enabled: true
+  - candidate_id: dc-rsi-m5-usdjpy-rnd20261107-06
+    family: donchian_rsi_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {donchian_period: 20}
+    enabled: true
+  - candidate_id: kz-adx-m5-gbpusd-rnd2026111725-18
+    family: killzone_adx_grid_v5
+    symbol: GBPUSD
+    tf: M5
+    params: {adx_threshold: 23.4}
+    enabled: true
+  - candidate_id: dc-rsi-m5-eurusd-rnd2026111722-01
+    family: donchian_rsi_grid_v5
+    symbol: EURUSD
+    tf: M5
+    params: {donchian_period: 34}
+    enabled: true
+  - candidate_id: kz-adx-m5-usdjpy-g620261117A-05
+    family: killzone_adx_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {adx_threshold: 20.3}
+    enabled: true
+  - candidate_id: dc-rsi-m5-usdjpy-rnd20261107-16
+    family: donchian_rsi_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {donchian_period: 21}
+    enabled: true
+  # Card 2079fe09 — strategy #11: wave-7 HTF-alignment qualifier (batch
+  # 48006252, XAUUSD M15). Only FTMO-qualified candidate of the batch
+  # (mean_sharpe 1.6432, mean_pf 1.4209, windows 3/5); staged yaml
+  # data/bqes2/2026-11-19-htf-alignment-batch/
+  # paper_ftmo_htf-alignment-xauusd-m15-20261119.yaml. Runs on its own M15
+  # trendbars via the engine per-strategy timeframe map (base bars stay M5).
+  - candidate_id: dc-rsi-htf-m15-dc26-htf80
+    family: donchian_rsi_htf_grid_v7
+    symbol: XAUUSD
+    tf: M15
+    params: {donchian_period: 26, htf_ema_period: 80}
+    enabled: true

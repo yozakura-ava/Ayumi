@@ -1,0 +1,13 @@
+{
+  "symbol": "EURUSD",
+  "timeframe": "M30",
+  "derived_from": "M15 deep export (2-bar resample, card 211aed5f)",
+  "n_bars": 50401,
+  "atr14_wilder_price_domain": {
+    "n": 50387,
+    "p50": 0.000943,
+    "p90": 0.001563,
+    "p99": 0.002459,
+    "max": 0.007748
+  }
+}

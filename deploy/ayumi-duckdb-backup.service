@@ -1,0 +1,21 @@
+[Unit]
+Description=Ayumi DuckDB nightly backup — snapshot+wal-replay of ayumi_market.duckdb (card db43689f)
+Documentation=file:/home/<user>/projects/Ayumi/scripts/backup_duckdb_nightly.py
+# STAGED, NOT INSTALLED: enabling this unit is GATED on engine-soak closure
+# (2026-11-16 22:35Z AGENT-OWNED). Do not install/enable before the gate.
+# See ayumi-duckdb-backup.timer for the exact post-soak activation steps.
+
+[Service]
+Type=oneshot
+ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python /home/<user>/projects/Ayumi/scripts/backup_duckdb_nightly.py
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+WorkingDirectory=/home/<user>/projects/Ayumi
+# Production service rules (card db43689f): this job runs UNFENCED — no
+# cpu_guard. Absolute interpreter + paths; cron environments inherit nothing.
+# Exit code: 0 on success, non-zero on any failure (snapshot, guard reject,
+# or the 2nd consecutive failure, which additionally writes
+# data/ops/ALERT-duckdb-nightly-backup-*.md). A non-zero exit flips this
+# unit to failed and is visible in `systemctl --user list-timers --all`.
+# Engine-safety: the script only reads the live file with plain filesystem
+# copies; it never opens the engine's DuckDB file and never touches the
+# ayumi-engine service.
