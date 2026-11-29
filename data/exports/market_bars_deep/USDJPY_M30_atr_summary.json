@@ -1,0 +1,13 @@
+{
+  "symbol": "USDJPY",
+  "timeframe": "M30",
+  "derived_from": "M15 deep export (2-bar resample, card 211aed5f)",
+  "n_bars": 37376,
+  "atr14_wilder_price_domain": {
+    "n": 37362,
+    "p50": 0.098829,
+    "p90": 0.234759,
+    "p99": 0.419187,
+    "max": 3.407864
+  }
+}

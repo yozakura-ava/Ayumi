@@ -1,0 +1,48 @@
+# Ayumi AME engine — systemd template unit (STAGED, card a4534180 Stage 1)
+#
+# Stage 1: this file is staged in-repo ONLY — NOT installed, NOT enabled,
+# NOT started. Install at the Stage-2 window per
+# docs/runbooks/ame-cutover-runbook.md:
+#   cp config/engines/slot-a/cutover/ayumi-engine@.service \
+#      /etc/systemd/system/ayumi-engine@.service
+#   mkdir -p /etc/systemd/system/ayumi-engine@ACCT_SLOT_A.service.d
+#   cp config/engines/slot-a/cutover/ayumi-engine@ACCT_SLOT_A.service.d/override.conf \
+#      /etc/systemd/system/ayumi-engine@ACCT_SLOT_A.service.d/override.conf
+#   systemctl daemon-reload
+#
+# Exit-code contract (REQ AME-10, engine docstring): 0 clean; 2 human-required
+# (RestartPreventExitStatus — systemd does NOT restart; a human fixes the box);
+# 3 transient (token refresh retryable / network class — restarted with
+# backoff); 1 unexpected (restarted). One process per account (ADR-1): %i is
+# the cTrader account id.
+#
+# Logs: engine writes persistent per-account logs under
+# logs/ame/<account>/ (REQ AME-9, never /tmp); stdout/stderr ride the
+# journal. Rotation for the file log: logrotate stanza staged at
+# config/engines/slot-a/cutover/logrotate-ame.conf.
+
+[Unit]
+Description=Ayumi AME engine (cTrader account %i)
+After=network-online.target
+Wants=network-online.target
+# Restart limiting lives in [Unit] on systemd >= 230 — in [Service] the keys
+# are silently ignored (caught by systemd-analyze verify dry-run).
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=/home/<user>/projects/Ayumi
+Environment=PYTHONPATH=/home/<user>/projects/Ayumi/src/forex_bot:/home/<user>/projects/Ayumi/src
+ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python -m ame_engine --account %i --mode demo
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+KillSignal=SIGTERM
+TimeoutStopSec=45
+SyslogIdentifier=ayumi-ame-%i
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,36 @@
+# Ayumi intel capture-continuity checker — oneshot (card 68d3ecee, REQ-14).
+#
+# STAGED, NOT INSTALLED: host enablement is an OWNER-GATED follow-up.
+# Do NOT run systemctl/crontab during the build. The runbook
+# docs/runbooks/intel-capture-continuity.md carries the exact activation
+# and rollback steps.
+#
+# REQ ayumi-intel-14: the continuity checker runs OUTSIDE the gateway
+# agent process. This unit is the standalone host-side invocation
+# (user-scope `systemctl --user`), never an agent task.
+#
+# Exit contract (intel_capture.continuity_checker.main):
+#   0 clean — message_id continuity holds, no alarm
+#   2 alarm — sequence gap(s) detected; machine-readable JSON on stdout
+#   1 error — store unreadable/unexpected (checker could not run)
+# A non-zero exit flips this oneshot to failed and shows in
+# `systemctl --user list-timers --all`; alarm paging stays owner-side.
+
+[Unit]
+Description=Ayumi intel capture continuity checker (REQ ayumi-intel-14, card 68d3ecee)
+Documentation=file:/home/<user>/projects/Ayumi/docs/runbooks/intel-capture-continuity.md
+
+[Service]
+Type=oneshot
+ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python -m intel_capture.continuity_checker --db /home/<user>/projects/Ayumi/data/intel_capture/raw_capture.duckdb
+Environment="PYTHONPATH=/home/<user>/projects/Ayumi/src"
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+WorkingDirectory=/home/<user>/projects/Ayumi
+# Read-only attach: DuckDB holds an exclusive file lock for the writer
+# connection's lifetime — while a capture-writer session is open the
+# checker cannot attach and exits 1 with JSON reason=lock_contention
+# after 3 short retries (expected during an open writer session; the
+# next tick after the writer closes reports normally). Runs UNFENCED (no
+# cpu_guard) — cron/systemd environments inherit nothing (backup-unit
+# precedent, card db43689f). The checker reads key columns only and its
+# output carries ids/counts — no member identities (NFR-4).

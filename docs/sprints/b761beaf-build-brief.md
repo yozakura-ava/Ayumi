@@ -1,0 +1,70 @@
+# Build brief — card b761beaf: broker IPC order surface LIMIT+SL (worktree build/b761beaf-limit-sl-orders)
+
+Base: main @ 94301da4. Worktree: /home/<user>/projects/Ayumi-wt-b761beaf. DO NOT touch other worktrees or the live checkout /home/<user>/services/ayumi-engine. HR5 targeted tests only.
+
+## Incident facts (from live journals, verified)
+- ALL orders refused: `BrokerSpotFeed: 1 order refused (broker surface is market open/close only)`. Root cause: SDK protoc enums are PLAIN INTS — `ProtoOAOrderType.MARKET == 1` (verified: `hasattr(ProtoOAOrderType.MARKET,'name') == False`). The client gate `ot_name = getattr(order_type, "name", str(order_type)); if "MARKET" not in ot_name` turns MARKET (int 1) into `"1"` and refuses EVERYTHING.
+- ProtoOAOrderType values: MARKET=1, LIMIT=2, STOP=3, STOP_LOSS_TAKE_PROFIT=4, MARKET_RANGE=5, STOP_LIMIT=6. ProtoOATradeSide: BUY=1, SELL=2.
+- ProtoOANewOrderReq fields: ctidTraderAccountId, symbolId, orderType, tradeSide, volume, limitPrice, stopPrice, timeInForce, stopLoss, takeProfit, comment, label, clientOrderId, ...
+- ProtoOAExecutionEvent fields: payloadType, ctidTraderAccountId, executionType, position, order, deal, errorCode, isServerEvent. ProtoOAOrderErrorEvent: payloadType, ctidTraderAccountId, errorCode, orderId, positionId, description. Event payload types: EXECUTION=2126, ORDER_ERROR=2151. Correlation key = clientOrderId echoed inside the event's `order` message (proven pattern in adapters/ctrader/execution_event_handler.py which maps clientOrderId → client_msg_id).
+- Prices on the wire are absolute × 10**5 (see session_feed._PRICE_DIVISOR and open_api_spot_feed._round_price).
+
+## A1. Client gate + LIMIT support — src/forex_bot/adapters/ctrader/broker_feed_adapter.py
+In `BrokerSpotFeed.new_order`:
+- Add module-level `_PROTO_ORDER_TYPE_NAMES = {1: "MARKET", 2: "LIMIT", 3: "STOP", 4: "STOP_LOSS_TAKE_PROFIT", 5: "MARKET_RANGE", 6: "STOP_LIMIT"}` and helper `_order_type_name(order_type) -> str` that resolves: enum/int via the map (accept both `ProtoOAOrderType.LIMIT` members and raw ints), else `getattr(x,'name',None)` upper-cased, else `str(x).strip().upper()`.
+- Replace the market-only rejection: support MARKET and LIMIT. LIMIT requires `price is not None and price > 0` else REJECTED reason `broker_limit_price_required`. Genuinely unsupported types (STOP etc.) → REJECTED reason `broker_order_type_unsupported: <name>` (log ERROR, keep loud).
+- params: `"type": "market" | "limit"`; for limit add `"price": float(price)`. Keep the naked-order gate EXACTLY as is (sl/tp required for both types). Keep volume_lots math unchanged.
+- Update `_make_order` mapping to use the resolved name (LIMIT → OrderType.LIMIT etc.).
+
+## A2. Broker-side pass-through — src/forex_bot/ctrader_broker/service.py `duck_order_submit`
+- Validate `type = str(params.get("type", "market")).strip().lower()`; allow only {"market","limit"} else raise BrokerBadRequestError (import from ctrader_broker.errors — it already imports BrokerNotConnectedError; add to the import).
+- For limit: require `params["price"]` float > 0 else BrokerBadRequestError; forward `price=float(params["price"])` into kwargs passed to the session fn.
+
+## A3. IPC validation — src/forex_bot/ctrader_broker/session_owner.py `submit_order`
+- In the open-action branch: same type/price validation (type market|limit; limit requires positive price) raising BrokerBadRequestError (E_BAD_REQUEST). Keep everything else unchanged.
+
+## A4. Session order API (the 'account' pattern) — NEW FILE src/forex_bot/adapters/ctrader/broker_order_state.py
+Public surface (mirror account_state.py style, duck-typed session, NO credentials here):
+- `class SessionOrderApi: __init__(self, session, account_id)`; `send_order(symbol, side, type="market", volume_lots, price=None, sl=None, tp=None, comment="broker-cb2", timeout=25.0) -> dict` returning `{"order_id": str, "status": "filled"|"submitted"|"rejected", "accepted": bool, "position_id": int|None, "filled_price": float|None, "reason": str}`.
+  - symbolId resolution: ProtoOASymbolsListReq (same round-trip as session_feed._resolve_symbol_ids: `session.send(req, client_msg_id, timeout=15)` + `Protobuf.extract`), cached dict name→id, invalidated on reconnect (`on_reconnect()` hook called from attach path or lazily re-resolved when cache empty).
+  - Build ProtoOANewOrderReq: ctidTraderAccountId, symbolId, orderType=ProtoOAOrderType.Value("MARKET"/"LIMIT"), tradeSide=BUY/SELL, volume=int(round(volume_lots*100_000)), limitPrice=round(price*10**5) for LIMIT, stopLoss=round(sl*10**5)/takeProfit=round(tp*10**5) when present, comment[:100], clientOrderId=f"bk-{uuid4().hex[:12]}".
+  - Correlation: `session.register_message_handler(2126, self._on_execution)` and `(2151, self._on_order_error)`; pending dict clientOrderId → (threading.Event, result-ref). _on_execution extracts payload (Protobuf.extract); clientOrderId = payload.order.clientOrderId (fall back: if exactly one pending entry, match it — single-session demo stream; log the fallback). executionType ORDER_FILLED (value 2? — verify via `ProtoOAExecutionType` keys at build time, print them and use the name-matched value) → status filled, position_id from payload.position.positionId (or payload.order.positionId), filled_price = payload.position.price/10**5 if present (deal/executionPrice fallback: accept None, never fabricate). Any ProtoOAOrderErrorEvent for the clientOrderId/orderId → status rejected with errorCode+description. Registration errors: if handler registration raises, fail loud (raise) — no silent naked path.
+  - send flow: register pending → `session.send(req, client_msg_id, timeout=timeout)` (this may resolve with a generic ack or time out — treat both as "await execution event"; wrap deferred/timeout exceptions without failing the order if an execution event already resolved it) → wait Event(timeout) → resolved result, or on timeout return {"status":"submitted","accepted":True(if order_id known),"order_id":clientOrderId-based,"reason":"indeterminate_no_execution_event"} — mirroring the indeterminate semantics (the client adapter will keep waiting on the order channel).
+  - Callback fan-out: `register_order_callback(name, cb)` accepting "on_order_filled"/"on_order_rejected"; EVERY terminal execution/error event invokes the stored callback with `(order_ns, message_payload)` where order_ns = SimpleNamespace(order_id=..., position_id=..., filled_price=...) — this feeds session_owner.emit_order_filled/emit_order_rejected → hub → client.
+- `src/forex_bot/adapters/ctrader/session.py`: add thin `send_order(self, symbol, side, type="market", volume_lots, **kw)` delegating to a lazily-created SessionOrderApi(self, account_id) — account_id available via `self._credential_store.get().account_id` (see service.py build_components); add `register_order_callback(name, cb)` passthrough. Keep it ~10 lines; all logic lives in broker_order_state.py.
+- `src/forex_bot/ctrader_broker/session_owner.py`: in the connect/attach path (where feed_source attach happens, ~line 300), after fs attach, wire session order callbacks: `reg = getattr(self._session, "register_order_callback", None); if callable(reg): reg("on_order_filled", self.emit_order_filled); reg("on_order_rejected", self.emit_order_rejected)` (guarded, logs one INFO line when wired).
+
+## B (AC2). Refusals in B5 counters — src/forex_bot/adapters/ctrader/forward_test_engine.py
+- `_process_live_outcome` terminal-failure branch (REJECTED/CANCELLED/NOT_CONNECTED): additionally `self._health.signals_rejected += 1` (keep signals_failed_live) so the B5 periodic `signals_rejected=` line counts broker refusals. One-line comment citing card b761beaf AC2.
+- `_execute_signal_live`: after `volume_lots = ...`, set `signal.volume = volume_lots` and add an INFO dispatch log: `"Live order dispatch: %s %.2f lots %s @ %.5f type=%s sl=%s tp=%s"` (direction, volume_lots, symbol, price used: entry for limit / None for market, resolved type, sl, tp).
+
+## C1. Engine order type selection (grid semantics; market stays fallback) — same file `_execute_signal_live`
+- Import/derive LIMIT: `order_type = ProtoOAOrderType.LIMIT if signal.entry_price else ProtoOAOrderType.MARKET`; pass `price=signal.entry_price if <limit> else None` to `self._market_feed.new_order(...)`. Comment: roster dc-rsi grid strategies are priced-limit entries (card b761beaf design call); entry present ⇒ LIMIT at entry, absent ⇒ MARKET.
+
+## C2 (AC3-1). Sizing verified
+- Evidence: `_calculate_live_volume` is separate from the signal's `volume` field (strategies leave it 0.0); live sizing non-zero in journals (no "calculated volume is zero" warnings). The B-fix dispatch log + `signal.volume` population above makes logs/records carry the real size. No sizing math change.
+
+## C3 (AC3-2). Symbol mispair — src/forex_bot/adapters/ctrader/signal_adapter.py `cTraderLiveAdapter.__init__`
+- Make pairing strict: a strategy WITHOUT truthy `symbols` attr gets NO adapters; collect those names and log ERROR `"cTraderLiveAdapter: strategies without declared symbols NOT paired (fail-closed): %s"` listing them. Never pair all-symbols. (Today `if hasattr(strategy,"symbols") and strategy.symbols: continue-skip-else pair-with-every` is the mispair root: dc-rsi-m5-usdjpy-rnd20261107-16 evaluated on EURUSD data with USDJPY-scale sl_dist=0.1.)
+- Audit: check `src/forex_bot/run_wave5_paper_demo.py` `_build_strategies` (and wherever roster strategies are constructed) sets `strategy.symbols` from the roster yaml/candidate metadata. If missing, set it (each roster strategy knows its symbol). Report what you found in the result.
+
+## C4 (AC3-3). Stats-path hardening — src/forex_bot/signal_engine/signal_stats.py
+- Live root cause: the running process's CWD was deleted (relocation rm'd wt/36b7e91f-service); `Path(log_path).resolve()` (and getcwd) raise FileNotFoundError [Errno 2]. Harden `SignalStatsRecorder.__init__` and `_append_line`: wrap parent-resolve/mkdir in try/except OSError → log CRITICAL once with the path and keep the recorder alive (retry each append; append writes via target.parent.mkdir too — same guard). Primary fix is the restart cutover (orchestrator handles), but the recorder must never die-loop silently on a broken cwd again. Keep changes small.
+
+## Tests (targeted, HR5 — run with .venv: /home/<user>/projects/Ayumi/.venv/bin/python -m pytest)
+1. tests/unit/ctrader_broker/test_feed_order_ipc.py — extend: (a) send-order with type=limit + price reaches the fake session fn with price forwarded; (b) type=limit without price → E_BAD_REQUEST; (c) type=stop → E_BAD_REQUEST.
+2. NEW tests/unit/ctrader_broker/test_broker_feed_limit.py — BrokerSpotFeed.new_order: raw int 1 → MARKET accepted (regression for the incident!); ProtoOAOrderType.LIMIT member AND raw int 2 → LIMIT params sent (assert params captured via fake client_factory's send_order return: order accepted path with sl); limit without price → REJECTED reason broker_limit_price_required; STOP int 3 → REJECTED broker_order_type_unsupported; naked limit (no sl/tp) → broker_naked_order_forbidden still enforced.
+3. NEW tests/unit/ctrader_broker/test_session_order_api.py — SessionOrderApi with a fake session (send → canned SymbolsListRes-like payload or injectable symbol map seam — add an internal `_symbol_ids` override seam for tests; register_message_handler captures handlers): (a) market order builds ProtoOANewOrderReq with orderType==1, volume==int(lots*100000), sl/tp scaled ×10**5; (b) limit sets limitPrice, orderType==2; (c) execution event (payload with order.clientOrderId + executionType ORDER_FILLED + position.positionId) resolves the waiter → status filled + fires on_order_filled callback; (d) order error event → rejected + on_order_rejected.
+4. tests for engine counters: extend an existing engine health test if present (grep tests for signals_failed_live); else add small unit test constructing a LiveExecutionOutcome(REJECTED) via _process_live_outcome on a minimal engine instance (follow existing test setup patterns; if the engine fixture is too heavy, factor nothing — test via the existing health dataclass + method binding on a lightweight stub is NOT acceptable — use the real engine class with minimal config as existing tests do).
+5. cTraderLiveAdapter pairing test: strategy without symbols attr → zero adapters + error log (caplog), strategy with symbols=["EURUSD"] → only EURUSD adapter.
+6. signal_stats hardening: recorder with log_path under a directory, then simulate OSError by patching Path.resolve to raise → constructor survives (no raise), append retries logged.
+
+## Verification (functional, cite real stdout)
+- `cd /home/<user>/projects/Ayumi-wt-b761beaf && .venv` does not exist — use `/home/<user>/projects/Ayumi/.venv/bin/python -m pytest <files> -x -q` from the worktree root.
+- PYTHONPATH for tests: the repo conftest handles src layout; if imports fail, `PYTHONPATH=src:/home/<user>/projects/Ayumi/.venv/lib/python3.14/site-packages` (never install anything).
+- Run the scoped set: `bash scripts/run_test_scope.sh tests/unit/ctrader_broker tests/unit/ctrader/test_broker_feed_limit.py ...` if the script exists (check `ls scripts/run_test_scope.sh`); otherwise plain pytest on the touched test files PLUS their nearest neighbors (test_failclosed.py must stay green — import discipline!).
+- Import discipline guard: `test_failclosed.py` must pass — ctrader_broker package modules must not import the adapter stack (your session.py change is in adapters, fine; broker_order_state.py lives in adapters/ too — correct).
+- Write a build report to /home/<user>/projects/Ayumi-wt-b761beaf/docs/sprints/b761beaf-build-report.md: files changed, test output tail (real), deviations, open questions. Commit everything on build/b761beaf-limit-sl-orders with message `feat(broker): IPC limit+SL order surface + gate int-enum fix + B5 refusal counters (card b761beaf)`.
+
+## Budget
+- Chain shell work into single exec calls; batch greps; no full-file cats of >500-line files. Report: result summary via your completion path (files, test counts PASS/FAIL, commit sha, audit findings for C3-2).

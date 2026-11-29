@@ -1,0 +1,50 @@
+# Ayumi cTrader connection broker — sole session owner (card d124d2b5, CB1).
+#
+# Owner 2026-11-17 15:36Z RULE #1: ONE cTrader connection on the ENTIRE
+# SERVER. This unit owns THE outbound cTrader session; every consumer goes
+# through its unix-socket IPC (data/ctrader-broker.sock). There is no
+# direct-connection fallback anywhere — broker down = consumers fail loud
+# (exit nonzero), by design.
+#
+# Credential custody (RULE #2, C1): the broker is the ONLY process reader
+# of the canonical .env (AYUMI_BROKER_ROOT). Proactive token refresh (30d
+# TTL, <5d buffer) writes back through TokenLifecycle → CredentialStore
+# ONLY, serialized on data/.token_refresh.lock with the credential probe
+# (AYUMI_TOKEN_LOCK_FILE is pinned below via config.apply_process_env()).
+#
+# Exit contract (service.run_broker):
+#   0 clean stop (SIGTERM; session closed cleanly)
+#   2 human-required — ownership conflict (second owner refused), auth /
+#     system halt (TIER_3B), sustained token-refresh failure.
+#     RestartPreventExitStatus=2 keeps the unit DOWN; page a human.
+#   3 internal startup/crash — supervisor restarts.
+# Transient network drops NEVER exit the process: the ReconnectStrategy
+# retries in-process with decorrelated-jitter backoff (1s→60s cap), so AC-5
+# (survives network drop) holds without systemd involvement.
+#
+# Production checkout: run from the CANONICAL main checkout root (AYUMI_BROKER_ROOT)
+# so .env / data/ locks anchor to the single credential store. Build/test
+# lanes use their own worktrees; this unit pins the canonical root.
+
+[Unit]
+Description=Ayumi cTrader connection broker — THE session owner (card d124d2b5 CB1)
+Wants=network-online.target
+After=network-online.target
+# No burst cap: transient crashes restart; sustained problems exit 2 and stay down.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/<user>/projects/Ayumi
+Environment=AYUMI_BROKER_ROOT=/home/<user>/projects/Ayumi
+Environment=PYTHONPATH=/home/<user>/projects/Ayumi/src/forex_bot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python3 -m ctrader_broker
+Restart=on-failure
+RestartSec=5s
+# Exit 2 = human-required: keep the unit down (no restart loop), loud in journal.
+RestartPreventExitStatus=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

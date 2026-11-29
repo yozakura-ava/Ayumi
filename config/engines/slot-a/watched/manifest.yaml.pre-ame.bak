@@ -1,0 +1,20 @@
+# AME watched slot manifest — account ACCT_SLOT_A (Slice B, card 4a5adf0f)
+#
+# Drop protocol: write manifest.yaml.new then atomic-rename (os.replace)
+# over this path. The watcher applies within the poll interval (<5s p95,
+# REQ AME-3) with no restart; session id is stable across applies.
+#
+# NEVER-APPLY: do NOT put mode / account / kill-state here. Hot drops carry
+# strategy slots ONLY — those fields are boot-time values and their presence
+# is a loud, journaled reject.
+schema: ame.slots/1
+comment: seeded demo slot — admit/retire qualifiers by yaml drop alone (S6)
+slots:
+  - slot_id: eurusd-m5-demo
+    symbol: EURUSD
+    timeframe: 5
+    strategy: demo-qualifier
+    enabled: true
+    warmup_bars: 20
+    hopper_wave_id: null
+    params: {}

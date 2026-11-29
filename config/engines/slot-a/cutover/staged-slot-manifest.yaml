@@ -1,0 +1,27 @@
+# AME watched slot manifest — STAGED cutover drop (card a4534180, Stage 1)
+#
+# Stage-2 usage AT the window (hot-toggle protocol, REQ AME-3 / S6):
+#   cp config/engines/slot-a/watched/manifest.yaml \
+#      config/engines/slot-a/watched/manifest.yaml.pre-ame.bak
+#   cp config/engines/slot-a/cutover/staged-slot-manifest.yaml \
+#      config/engines/slot-a/watched/manifest.yaml.new
+#   mv -f config/engines/slot-a/watched/manifest.yaml.new \
+#         config/engines/slot-a/watched/manifest.yaml   # atomic rename
+# The watcher applies within the poll interval (<5s p95); session id stays
+# stable across applies. The slot ships enabled:false (admission-only);
+# enabling it is a SECOND atomic drop (the S2 hot-toggle flip) once Phase A/B
+# preconditions hold — see docs/runbooks/ame-cutover-runbook.md.
+#
+# NEVER-APPLY: mode / account / kill-state are boot-time values and their
+# presence here is a loud, journaled reject.
+schema: ame.slots/1
+comment: kzb-100 cutover slot — staged enabled:false; window flip enables (S2)
+slots:
+  - slot_id: eurusd-m5-kzb100-demo
+    symbol: EURUSD
+    timeframe: 5
+    strategy: kz-trend-m5-kzb20261103b-100
+    enabled: false
+    warmup_bars: 20
+    hopper_wave_id: null
+    params: {}

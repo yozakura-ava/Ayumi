@@ -1,0 +1,25 @@
+# Full-history secret scan — ON-DEMAND ONLY (workflow_dispatch).
+# Deliberately NO push/PR triggers: a full --all history scan is expensive and
+# is run as a flip precondition (remediation plan Phase 6) and quarterly
+# re-verification (hardening proposal §10.6), not on every commit.
+name: Gitleaks Full-History Scan
+
+on:
+  workflow_dispatch:
+
+jobs:
+  gitleaks-history:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (full history)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks over all history (redacted)
+        run: |
+          wget -q https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz
+          tar -xf gitleaks_8.21.2_linux_x64.tar.gz
+          ./gitleaks detect --log-opts="--all" --redact --config .gitleaks.toml --verbose --report-format json --report-path gitleaks-history-report.json

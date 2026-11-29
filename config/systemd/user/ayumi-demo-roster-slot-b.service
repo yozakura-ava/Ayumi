@@ -1,0 +1,53 @@
+# Ayumi DEMO roster — FTMO validation account ACCT_SLOT_B (user unit, STAGED;
+# card c8768f31 A2, 2026-11-29)
+#
+# STAGED IN-REPO ONLY — NOT installed, NOT enabled, NOT started (no service
+# actions in this card). Install at the owner's window:
+#   cp config/systemd/user/ayumi-demo-roster-slot-b.service \
+#      ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#
+# Separate from ayumi-demo-roster.service (ACCT_SLOT_A): one process per
+# account (ADR-1). CANONICAL STAGED PATH (A3 runbook r1 wording):
+# config/systemd/user/ayumi-demo-roster-slot-b.service. Exit/restart
+# contract matches the deployed ACCT_SLOT_A unit and A1 semantics:
+# 0 clean; 1 duplicate-start refused (pid_guard lock held by a live
+# process) and 2 human-required (credentials/config/transport, incl. a
+# direct-dial misconfig) are BOTH restart-prevented
+# (RestartPreventExitStatus="2 1" — a duplicate-start refusal must not
+# auto-restart against the held lock); 3 transient and other unexpected
+# exits auto-restart (RestartSec=10s). StartLimitIntervalSec=0 — start
+# limit DISABLED (weekend-idle transient cycles must not trip a burst
+# cap and strand the unit before Sunday 22:00Z open).
+#
+# TRANSPORT: config/engines/slot-b/demo-roster.yaml pins transport=broker
+# — all credential resolution rides broker IPC over
+# data/ctrader-broker.sock. This unit deliberately carries NO credential
+# environment beyond the shared EnvironmentFile; a direct side-process dial
+# would evict the broker daemon's exclusive session (see
+# docs/runbooks/ayumi-engine-service.md).
+
+[Unit]
+Description=Ayumi DEMO roster (cTrader validation account ACCT_SLOT_B)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/<user>/projects/Ayumi
+Environment=PYTHONPATH=/home/<user>/projects/Ayumi/src/forex_bot:/home/<user>/projects/Ayumi/src
+EnvironmentFile=/home/<user>/projects/Ayumi/.env
+Environment=AYUMI_REPORTS_DIR=/home/<user>/private/ayumi-reports
+ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python -m forex_bot.run_wave5_paper_demo --config /home/<user>/projects/Ayumi/config/engines/slot-b/demo-roster.yaml --transport auto
+Restart=on-failure
+RestartPreventExitStatus=2 1
+RestartSec=10s
+StandardOutput=journal
+StandardError=journal
+KillSignal=SIGTERM
+TimeoutStopSec=45
+SyslogIdentifier=ayumi-demo-roster-slot-b
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,64 @@
+# FTMO 1-Step Standard — cTrader PAPER staging config (auto-generated)
+# Generated: 2026-11-02T13:58:45+00:00
+# Source summary: data/bqes2/2026-11-02-wave5-confluence/run_summary.json
+# PAPER MODE ONLY — no live trading, no deploy. Enabling any strategy is a
+# human decision; everything ships disabled.
+#
+# FTMO 1-Step Standard account model
+account:
+  starting_balance: 10000
+  currency: USD
+  mode: paper            # cTrader paper account — NEVER live from this file
+
+risk:
+  daily_loss_limit_pct: 0.03     # FTMO 3% daily
+  max_drawdown_pct: 0.10         # FTMO 10% total
+  max_trades_per_day: 4       # bounds worst-case daily risk to 2.0%
+  risk_per_trade_pct: 0.005   # % of baseline per trade
+  max_concurrent_positions: 2
+
+staging:
+  gate: ftmo_1step_standard
+  qualified_candidates: 5
+  note: >
+    Candidates below passed WF go/no-go + FTMO stageability gates on the
+    source fanout run. They are staged DISABLED for cTrader paper mode;
+    enable one at a time and re-verify daily/total DD telemetry before
+    considering the next.
+
+strategies:
+  dc-rsi-m15-dc20:
+    enabled: true                     # paper demo — enabled per Ava authorization 2026-11-02 (all FTMO gates pass; demo only, live owner-gated)
+    source: fanout dc-rsi-m15-dc20
+    timeframe: M15
+    mean_sharpe: 5.2970
+    mean_pf: 1.5789
+    windows_passed: 4/5
+  dc-rsi-m15-dc26:
+    enabled: true                     # paper demo — enabled per Ava authorization 2026-11-02 (all FTMO gates pass; demo only, live owner-gated)
+    source: fanout dc-rsi-m15-dc26
+    timeframe: M15
+    mean_sharpe: 5.2688
+    mean_pf: 1.6749
+    windows_passed: 3/5
+  dc-rsi-m15-dc32:
+    enabled: true                     # paper demo — enabled per Ava authorization 2026-11-02 (all FTMO gates pass; demo only, live owner-gated)
+    source: fanout dc-rsi-m15-dc32
+    timeframe: M15
+    mean_sharpe: 4.3615
+    mean_pf: 1.6311
+    windows_passed: 3/5
+  kz-adx-m15-adx20:
+    enabled: true                     # paper demo — enabled per Ava authorization 2026-11-02 (all FTMO gates pass; demo only, live owner-gated)
+    source: fanout kz-adx-m15-adx20
+    timeframe: M15
+    mean_sharpe: 2.4565
+    mean_pf: 1.4923
+    windows_passed: 3/5
+  kz-adx-m15-adx23:
+    enabled: true                     # paper demo — enabled per Ava authorization 2026-11-02 (all FTMO gates pass; demo only, live owner-gated)
+    source: fanout kz-adx-m15-adx23
+    timeframe: M15
+    mean_sharpe: 0.1285
+    mean_pf: 1.3074
+    windows_passed: 3/5

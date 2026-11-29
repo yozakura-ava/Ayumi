@@ -1,0 +1,96 @@
+# Demo roster — FTMO validation account ACCT_SLOT_B (card c8768f31, A2;
+# build branch build/c8768f31-a2-ACCT_SLOT_B-config)
+#
+# AVA RULING (2026-11-29, posted on card c8768f31): SAME 11 strategies /
+# roster slots as the ACCT_SLOT_A demo roster — the candidate set below is
+# copied VERBATIM from config/engines/slot-a/demo-roster.yaml (including
+# the card-2079fe09 XAUUSD M15 HTF qualifier). auto_enable_cap mirrors the
+# roster width: 11. Only the account and this header differ.
+#
+# TRANSPORT (RULE #1): broker IPC ONLY. The ACCT_SLOT_B connection shares the
+# ACCT_SLOT_A app credentials and the broker daemon holds the session
+# exclusively (account.yaml, card 1d6cd25b): a direct dial from a side
+# process would evict the daemon-held session. There is NO direct fallback.
+#
+# HOST PIN (AC5): the Open API host is NOT configurable here — the runner
+# hardcodes demo.ctraderapi.com:5035 and fails closed (exit 2) if this file
+# ever carries an openapi_host key other than the demo host.
+#
+# NO SECRETS IN THIS FILE — the engine never touches account credentials;
+# credential resolution rides broker IPC to the daemon (see
+# docs/runbooks/ayumi-engine-service.md, broker-IPC-only section).
+
+schema: demo_roster_v1
+account: ACCT_SLOT_B
+transport: broker
+broker_socket: /home/<user>/projects/Ayumi/data/ctrader-broker.sock
+auto_enable_cap: 11
+bar_period_minutes: 5
+starting_balance: 10000.0
+strategies:
+  - candidate_id: kz-adx-m5-usdjpy-rnd20261107-47
+    family: killzone_adx_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {adx_threshold: 20.0}
+    enabled: true
+  - candidate_id: dc-rsi-m5-usdjpy-g620261117A-03
+    family: donchian_rsi_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {donchian_period: 20}
+    enabled: true
+  - candidate_id: kz-adx-m5-gbpusd-rnd2026111725-05
+    family: killzone_adx_grid_v5
+    symbol: GBPUSD
+    tf: M5
+    params: {adx_threshold: 25.0}
+    enabled: true
+  - candidate_id: dc-rsi-m5-eurusd-rnd2026111722-11
+    family: donchian_rsi_grid_v5
+    symbol: EURUSD
+    tf: M5
+    params: {donchian_period: 35}
+    enabled: true
+  - candidate_id: kz-adx-m5-usdjpy-rnd20261107-15
+    family: killzone_adx_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {adx_threshold: 20.5}
+    enabled: true
+  - candidate_id: dc-rsi-m5-usdjpy-rnd20261107-06
+    family: donchian_rsi_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {donchian_period: 20}
+    enabled: true
+  - candidate_id: kz-adx-m5-gbpusd-rnd2026111725-18
+    family: killzone_adx_grid_v5
+    symbol: GBPUSD
+    tf: M5
+    params: {adx_threshold: 23.4}
+    enabled: true
+  - candidate_id: dc-rsi-m5-eurusd-rnd2026111722-01
+    family: donchian_rsi_grid_v5
+    symbol: EURUSD
+    tf: M5
+    params: {donchian_period: 34}
+    enabled: true
+  - candidate_id: kz-adx-m5-usdjpy-g620261117A-05
+    family: killzone_adx_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {adx_threshold: 20.3}
+    enabled: true
+  - candidate_id: dc-rsi-m5-usdjpy-rnd20261107-16
+    family: donchian_rsi_grid_v5
+    symbol: USDJPY
+    tf: M5
+    params: {donchian_period: 21}
+    enabled: true
+  - candidate_id: dc-rsi-htf-m15-dc26-htf80
+    family: donchian_rsi_htf_grid_v7
+    symbol: XAUUSD
+    tf: M15
+    params: {donchian_period: 26, htf_ema_period: 80}
+    enabled: true

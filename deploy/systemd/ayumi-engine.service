@@ -1,0 +1,81 @@
+# Ayumi engine — always-on live market bar writer (card 36b7e91f).
+# Card 003367a8: --symbols extended with BTCUSD,ETHUSD (cTrader-native
+# 24/7 crypto CFDs, same shared session/unit/process — Owner correction
+# 2026-11-15T15:47:26Z). An unsupported symbol fails LOUDLY at attach
+# (writer exits 2, unit stays down) — never silently dropped.
+#
+# Wraps the card 8254eefb run-mode from merged main 97bf43fb:
+#   PYTHONPATH=src/forex_bot .venv/bin/python3 -m storage.market_duckdb_writer \
+#       --db data/ayumi_market.duckdb \
+#       --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --timeframes 15,30,60
+#
+# Production checkout: dedicated worktree wt/36b7e91f-service (exactly main
+# 97bf43fb). The main checkout stays on its own build lane, so the service
+# runs from this worktree.
+#
+# Credentials are NEVER copied into the unit: the session layer
+# (ame_session_layer.resolve_credential_paths) anchors .env +
+# data/token_state.json to the module's repo root, which would resolve
+# inside the worktree. AME_TEST_CREDENTIAL_ROOT (the documented F6
+# override knob) pins them to the canonical live .env in the main
+# checkout, where ayumi-credential-probe runs. Token refreshes write back
+# to that same .env under TokenLifecycle's cross-process fcntl lock
+# (Sprint 024, card 591cbfe6) with atomic os.replace — the writer and the
+# daily probe serialize on the same lock, so there is no credential-file
+# lock contention.
+#
+# Exit contract (REQ AME-10 / writer docstring):
+#   0 clean stop (SIGTERM handled; DuckDB closed cleanly — no half bars)
+#   2 human-required (credentials/config) — RestartPreventExitStatus keeps
+#     the unit down; page a human, never a restart loop
+#   3 transient feed failure — supervisor restarts. NOTE: the weekend-idle
+#     feed escalates heartbeat_silence_30s → degraded → failed, so the
+#     writer exits 3 roughly every ~2min until the Sunday 22:00Z open;
+#     that is the designed transient path, so StartLimit is DISABLED
+#     (StartLimitIntervalSec=0) — the in-repo AME template's 600s/10 cap
+#     would strand the unit DEAD before market open. Each exit-3 cycle
+#     runs writer.close() + layer.shutdown() (clean DB close, no half
+#     bars) and the restart re-seeds continuity from the DB.
+#
+# Logs: journald only — `journalctl --user -u ayumi-engine` shows the
+# startup line and 30s [LiveWriter] heartbeats (bars/gaps/freshness
+# counters). No listen port: the writer dials OUTBOUND demo.ctraderapi.com
+# :5035 only — nothing to register in data/state/port_registry.json.
+
+[Unit]
+Description=Ayumi engine — live market bar writer (card 36b7e91f)
+Wants=network-online.target
+After=network-online.target
+# StartLimit DISABLED: weekend feed-idle exit-3 cycles (~2min apart) must
+# not trip a burst cap and strand the service dead before Sunday 22:00Z
+# open (see header note). Fast-fail loops stay visible via NRestarts and
+# the journal signature below.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/<user>/projects/Ayumi/wt/36b7e91f-service
+Environment=PYTHONPATH=/home/<user>/projects/Ayumi/wt/36b7e91f-service/src/forex_bot
+Environment=AME_TEST_CREDENTIAL_ROOT=/home/<user>/projects/Ayumi
+# Card 8a13ef0c (post-soak 2026-11-17): ONE-SHOT boot maintenance armed for
+# the coordinated restart window — gap_ledger drain + BTCUSD/ETHUSD history
+# through the BORROWED engine client (borrow API only, never a second
+# cTrader session). Self-skipping + idempotent: once the ledger is terminal
+# and crypto 30-day depth is reached it borrows nothing, so weekend idle
+# exit-3 restarts stay zero-borrow no-ops.
+Environment=AYUMI_BOOT_MAINTENANCE=1
+# Key/value source for CTRADER_OPENAPI_ACCOUNT_ID (+ client/token keys used
+# by CredentialStore). File reference only — secret values stay in .env.
+EnvironmentFile=/home/<user>/projects/Ayumi/.env
+ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python3 -m storage.market_duckdb_writer --db /home/<user>/projects/Ayumi/data/ayumi_market.duckdb --symbols EURUSD,GBPUSD,USDJPY,XAUUSD,BTCUSD,ETHUSD --timeframes 15,30,60
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=10s
+KillSignal=SIGTERM
+TimeoutStopSec=45
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ayumi-engine
+
+[Install]
+WantedBy=default.target

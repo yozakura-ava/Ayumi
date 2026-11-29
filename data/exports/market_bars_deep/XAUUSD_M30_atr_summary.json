@@ -1,0 +1,13 @@
+{
+  "symbol": "XAUUSD",
+  "timeframe": "M30",
+  "derived_from": "M15 deep export (2-bar resample, card 211aed5f)",
+  "n_bars": 25013,
+  "atr14_wilder_price_domain": {
+    "n": 24999,
+    "p50": 9.092676,
+    "p90": 17.360334,
+    "p99": 42.07469,
+    "max": 98.715885
+  }
+}

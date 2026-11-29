@@ -1,0 +1,27 @@
+line-length = 120
+
+[lint]
+select = ["E", "W", "F", "I", "B", "S"]
+ignore = ["E402"]
+
+[lint.per-file-ignores]
+"tests/**/*.py" = ["E402", "S101"]
+"tests/*.py" = ["E402", "S101"]
+"src/forex_bot/tests/**/*.py" = ["E402", "S101"]
+"src/forex_bot/tests/*.py" = ["E402", "S101"]
+"scripts/**/*.py" = ["E402", "S101"]
+"scripts/*.py" = ["E402", "S101"]
+# Card 980a0289: tournament caps tests launch the repo's own wrapper via
+# `bash` with hermetic, test-controlled argv (nonexistent slice name, the
+# pytest venv's interpreter dir); no untrusted input reaches the process.
+# S603/S607 false-positive on the fixed argv pattern. Precedent: S608
+# targeted ignore below (card 758273a7).
+"tests/tournament/test_tournament_caps.py" = ["S603", "S607"]
+# Card 758273a7: test exercises regex source matching; `.start()` returns
+# a regex match offset (int), not SQL. S608 false-positive on
+# f"...{[m.start() for m in matches]}".
+"tests/unit/scripts/test_blend_harness_isolation.py" = ["S608"]
+# Card 35e8242c: subprocess-isolated DuckDB reader tests assemble inline
+# script text containing fixed, test-only DDL/query literals; no untrusted
+# input reaches any query (same false-positive class as card 758273a7).
+"tests/unit/storage/test_duckdb_reader.py" = ["S608"]

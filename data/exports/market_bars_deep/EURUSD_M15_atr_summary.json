@@ -1,0 +1,14 @@
+{
+  "symbol": "EURUSD",
+  "timeframe": "M15",
+  "n_bars": 100798,
+  "n_atr": 100784,
+  "atr14": {
+    "min": 9.1e-05,
+    "p01": 0.000201,
+    "p50": 0.000628,
+    "p99": 0.002073,
+    "max": 0.00761
+  },
+  "purpose": "evidence for run_fanout.SYMBOL_ATR_BOUNDS price-domain sanity bounds (card 929ae3b9)"
+}

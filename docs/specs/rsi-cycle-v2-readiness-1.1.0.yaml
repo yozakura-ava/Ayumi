@@ -1,0 +1,57 @@
+# SPEC-READINESS — rsi-cycle-v2 — spec v1.1.0
+
+```yaml
+readiness:
+  spec_version: 1.1.0
+  label: "readiness confidence — not a probability of project success"
+  assessed_at: 2026-11-23T16:15:00Z
+  assessor: Ava
+  vector:
+    - category: alignment
+      score: 4
+      evidence: {tier: T1, source: "spec v1.1.0 header anchors (verbatim 15:45/15:49/15:53/16:02Z) + REQ origin column traces every requirement"}
+    - category: functional_completeness
+      score: 4
+      evidence: {tier: T1, source: "council r1 missing-contract findings (artifact integrity, missingness, owners) all landed as RSI2-14/15/16 + §7 owner table"}
+    - category: nfr_completeness
+      score: 4
+      evidence: {tier: T1, source: "3 material NFRs; integrity/statistical controls promoted to REQs where they gate correctness"}
+    - category: feasibility
+      score: 3
+      evidence: {tier: T1, source: "throughput artifact-timed (docs/reports/ayumi-throughput-2026-11.md §0.2-0.3); gap named: exact-replay coverage unproven (A1) — bounded by graceful degradation to forward-only"}
+    - category: architectural_coherence
+      score: 4
+      evidence: {tier: T1, source: "tier C contradiction resolved (§2 knowledge-feeds-only + owner gate); temporal firewall governs both TFT consumers"}
+    - category: integration_coverage
+      score: 4
+      evidence: {tier: T1, source: "§6 dependency table: every row owner + contract; tier C gated; carry explicitly data-blocked"}
+    - category: assumption_resolution
+      score: 3
+      evidence: {tier: T1, source: "ledger §10: A1/A4/A5 open but visible with named resolution mechanisms (B0, S1, mortality)"}
+    - category: testability
+      score: 4
+      evidence: {tier: T1, source: "§9: partition immutability, calibration gate property tests, byte-identical determinism, v1 0-tolerance regression; Owner-verifiable set explicit"}
+    - category: ac_quality
+      score: 4
+      evidence: {tier: T1, source: "S2 conversion: Δ≥+0.10R + locked population + paired + all-attempts; S3 meta-test: matched allocation + endpoint + exact-binomial CI + named trigger"}
+    - category: failure_scenario_handling
+      score: 4
+      evidence: {tier: T1, source: "§8: corruption quarantine, partition-violation cycle block, mortality alarm, THESIS-NOT-SUPPORTED path"}
+    - category: builder_clarity
+      score: 4
+      evidence: {tier: T1, source: "§7 slice table: owner + deliverable contract + recovery/escalation per slice; B1 consumer-compat exit gate"}
+    - category: independent_review_uncertainty
+      score: 3
+      evidence: {tier: T2, source: "council r1 recorded (Kaito, 11 findings, all dispositioned); residual: no quant-domain outside review yet; Rin review lands at B6 by design"}
+  vetoes: []   # no category below threshold; veto list empty per 4.1 inverse rule
+  disputes: []
+  readiness_unknowns: []   # all twelve categories assessable on current evidence
+  scalar: 0.9375
+  gate: 0.96
+  gate_met: false
+  what_would_move_it:
+    - "B0 coverage manifest receipt -> A1 resolves -> feasibility 4, assumption_resolution 4 (scalar 0.9583, gate met)"
+    - "first calibration-passing mining run -> A4 resolves"
+    - "Rin review of B6 integration -> independent_review_uncertainty 4"
+  note: "The remaining 0.0225 is implementation-evidence-bound: it clears via B0/B1 receipts, not via more spec writing. Per evidence-over-time doctrine this is recorded, not waited on."
+```

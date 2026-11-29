@@ -1,0 +1,515 @@
+"""Scaled-exit ladder state machine — L2 variant (card 7ca2d6d2).
+
+Design source: ``data/reports/scaled-exit-ladder-variant-design-2026-11-25.md``
+(card ecf8b949, approved). This module implements the three NEW surfaces the
+design names:
+
+1. **Ladder state machine** (§2.3): staged exits — per-rung slice close
+   (percentage of ORIGINAL volume) + SL amend to the rung's SL level —
+   driven per tick by fillable-side prices. Idempotency via per-position
+   ``LadderState`` (mirrors the ``tp_levels_fired`` pattern, P7).
+2. **Volume-aware close classifier** (§4.2): ``classify_close`` +
+   ``LadderController.resolve_close`` — a close event for a ladder-managed
+   position is classified PARTIAL (slice close: no sizer slot release, no
+   terminal trading.db row, no streak update) or TERMINAL (existing close
+   path, byte-identical). This is the seam that stops a ladder slice from
+   releasing the whole sizer risk slot (R4 zero-tolerance telemetry).
+3. **Paired variant cell + shadow reach gate** (§7 / §6): ``PAIRED_CELL_L2``
+   cell spec and ``ReachGateShadow`` — logs would-take/would-skip per entry,
+   blocks NOTHING (shadow mode per the owner's full-force ruling resolution).
+
+No live behavior change without certification: the engine activates the
+ladder only when ``ForwardTestConfig.ladder_variant`` is set (default None
+= F1-family baseline, fully inert), and the broker slice-close/SL-amend
+executors are injected at certification time.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from .models import TradeDirection
+
+logger = logging.getLogger(__name__)
+
+# ── Config ─────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class LadderRung:
+    """One ladder rung. ``close_pct`` is a fraction of the ORIGINAL
+    position volume; ``sl_r`` is the ABSOLUTE R level the SL moves to
+    after this rung fires (design L2: rung1 SL→entry = 0.0R, rung2
+    SL→rung1 level = +0.5R)."""
+
+    trigger_r: float
+    close_pct: float
+    sl_r: float
+
+
+@dataclass(frozen=True)
+class LadderConfig:
+    """Variant-cell ladder configuration (design §2.2 — per-cell tunable)."""
+
+    name: str
+    rungs: tuple[LadderRung, ...]
+    far_tp_r: float  # broker TP placed at entry at this R level (P1: ONE TP)
+    min_lot: float = 0.01
+    spread_max: float = float("inf")  # skip-and-retry when spread exceeds this
+    merge_small_slices: bool = True  # design default: merge sub-lot slices
+    enabled: bool = True
+
+    def __post_init__(self):
+        if self.enabled and not self.rungs:
+            raise ValueError("ladder config with enabled=True needs rungs")
+        pct = sum(r.close_pct for r in self.rungs)
+        if pct > 1.0 + 1e-9:
+            raise ValueError(f"rung close_pct sums to {pct} > 1.0")
+
+
+# Design §5.2 L2 — early rung (the only variant positive on both partitions
+# under both bounds): 50% @ +0.5R → SL entry; 25% @ +1R → SL +0.5R; tail @3R.
+L2_DEFAULT_CONFIG = LadderConfig(
+    name="L2",
+    rungs=(
+        LadderRung(trigger_r=0.5, close_pct=0.50, sl_r=0.0),
+        LadderRung(trigger_r=1.0, close_pct=0.25, sl_r=0.5),
+    ),
+    far_tp_r=3.0,
+)
+
+# Design §5.2 L1 — owner default (registered companion cell; NOT the build
+# default — L2 is the card's assigned variant).
+L1_OWNER_CONFIG = LadderConfig(
+    name="L1",
+    rungs=(
+        LadderRung(trigger_r=1.0, close_pct=0.50, sl_r=0.0),
+        LadderRung(trigger_r=3.0, close_pct=0.25, sl_r=1.0),
+    ),
+    far_tp_r=5.0,
+)
+
+# Paired variant cell (design §7): same signal stream, exit management
+# diverges per arm. baseline=None → current exit geometry (TP=1R full
+# position + F1 ratchet family) untouched.
+PAIRED_CELL_L2 = {
+    "cell": "V-L2",
+    "baseline": None,
+    "variant": L2_DEFAULT_CONFIG,
+    "gate": {"min_trades": 30, "min_delta_r": 0.10},
+}
+
+
+# ── Price / R geometry ─────────────────────────────────────────────────────
+
+
+def price_at_r(entry_price: float, risk_dist: float, side: str, r: float) -> float:
+    """Price at ``r`` R-units from entry. ``risk_dist`` = |entry − SL| in
+    price units (positive). ``side`` is ``"long"``/``"short"``."""
+    if risk_dist <= 0:
+        raise ValueError(f"risk_dist must be positive, got {risk_dist}")
+    if side == "long":
+        return entry_price + r * risk_dist
+    if side == "short":
+        return entry_price - r * risk_dist
+    raise ValueError(f"side must be long/short, got {side!r}")
+
+
+def unrealized_r(
+    entry_price: float,
+    risk_dist: float,
+    side: str,
+    fillable_price: float,
+) -> float:
+    """Unrealized R evaluated on the FILLABLE side (design §8.2: rung
+    triggers evaluate bid for long / ask for short, never mid)."""
+    if risk_dist <= 0:
+        raise ValueError(f"risk_dist must be positive, got {risk_dist}")
+    delta = (fillable_price - entry_price) if side == "long" else (
+        entry_price - fillable_price
+    )
+    return delta / risk_dist
+
+
+def round_slice_volume(raw_volume: float, min_lot: float) -> float:
+    """Round a raw slice volume DOWN to whole min-lot steps (design §2.4)."""
+    if min_lot <= 0:
+        raise ValueError(f"min_lot must be positive, got {min_lot}")
+    return math.floor(round(raw_volume / min_lot, 9)) * min_lot
+
+
+# ── Close classifier (§4.2 — the blocking seam) ────────────────────────────
+
+CLOSE_PARTIAL = "partial"
+CLOSE_TERMINAL = "terminal"
+CLOSE_UNKNOWN_VOLUME = "unknown_volume"
+
+
+def classify_close(
+    close_volume: float | None,
+    position_volume: float,
+    *,
+    epsilon: float = 1e-9,
+) -> str:
+    """Classify a close event by executed volume vs (remaining) position volume.
+
+    Returns ``CLOSE_PARTIAL`` when a positive close volume is strictly less
+    than the position volume; ``CLOSE_TERMINAL`` when it covers (or exceeds)
+    the position; ``CLOSE_UNKNOWN_VOLUME`` when the close event carries no
+    usable volume (live broker wire exposes none — the caller then consults
+    the ladder's pending-slice ledger before falling back to terminal).
+    """
+    if position_volume <= 0:
+        return CLOSE_UNKNOWN_VOLUME
+    if close_volume is None or close_volume <= 0:
+        return CLOSE_UNKNOWN_VOLUME
+    if close_volume < position_volume - epsilon:
+        return CLOSE_PARTIAL
+    return CLOSE_TERMINAL
+
+
+# ── State + evaluation ─────────────────────────────────────────────────────
+
+
+@dataclass
+class LadderState:
+    """Per-position ladder state (design §2.3: rungs_fired mirrors the
+    tp_levels_fired idempotency pattern; the SL leg is tracked separately
+    so a close-confirmed/amend-pending position resumes cleanly)."""
+
+    position_id: str
+    entry_price: float
+    risk_dist: float
+    side: str
+    original_volume: float
+    remaining_volume: float
+    rungs_fired: set[int] = field(default_factory=set)
+    sl_r: float | None = None  # current broker SL level, in R
+    pending_slice: dict | None = None  # slice sent, close event not yet seen
+    pending_amend: dict | None = None  # slice confirmed, amend outstanding
+    carried_pct: float = 0.0  # merged forward from skipped sub-lot slices
+
+
+@dataclass(frozen=True)
+class LadderOrder:
+    """A slice-close order the controller wants executed (rung i, 1-based
+    ``rung_index``; close_reason feeds the partial-close telemetry)."""
+
+    kind: str  # "slice"
+    position_id: str
+    volume: float
+    rung_index: int
+    close_reason: str  # f"ladder_rung_{n}"
+    sl_target: float
+    far_tp: float
+
+
+def evaluate_rung(
+    config: LadderConfig,
+    state: LadderState,
+    bid: float,
+    ask: float,
+) -> LadderOrder | None:
+    """Evaluate the lowest unfired rung for one position against fillable
+    side prices. Pure decision function — no IO, no mutation; the caller
+    confirms execution via ``mark_slice_sent``/``on_close_event``.
+
+    Returns a :class:`LadderOrder` to execute, or ``None`` (no rung
+    reached / spread skip / sub-lot slice merged forward / tail only).
+    """
+    fillable = bid if state.side == "long" else ask
+    spread = ask - bid
+    if state.remaining_volume <= 0:
+        return None
+    if spread > config.spread_max:
+        logger.info(
+            "ladder: %s spread %.5f > max %.5f — deferring rung check",
+            state.position_id, spread, config.spread_max,
+        )
+        return None
+
+    for idx, rung in enumerate(config.rungs):
+        if idx in state.rungs_fired:
+            continue
+        r = unrealized_r(state.entry_price, state.risk_dist, state.side, fillable)
+        if r < rung.trigger_r:
+            return None  # rungs are ordered; lower unfired rung not reached
+
+        # Effective close fraction: this rung's pct + anything merged
+        # forward from earlier sub-lot slices (design §2.4 merge default).
+        effective_pct = min(1.0, rung.close_pct + state.carried_pct)
+        raw = state.original_volume * effective_pct
+        slice_vol = round_slice_volume(min(raw, state.remaining_volume), config.min_lot)
+
+        if slice_vol < config.min_lot:
+            if idx < len(config.rungs) - 1 and config.merge_small_slices:
+                # merge into the next rung, keep percentages honest
+                state.carried_pct += rung.close_pct
+                state.rungs_fired.add(idx)  # consumed without a slice
+                logger.info(
+                    "ladder: %s rung %d slice %s < min lot — merged forward",
+                    state.position_id, idx + 1, slice_vol,
+                )
+                continue
+            if idx == len(config.rungs) - 1:
+                # final rung: min_lot_guard — close the FULL remainder
+                slice_vol = state.remaining_volume
+            else:
+                return None
+
+        return LadderOrder(
+            kind="slice",
+            position_id=state.position_id,
+            volume=slice_vol,
+            rung_index=idx,
+            close_reason=f"ladder_rung_{idx + 1}",
+            sl_target=price_at_r(
+                state.entry_price, state.risk_dist, state.side, rung.sl_r
+            ),
+            far_tp=price_at_r(
+                state.entry_price, state.risk_dist, state.side, config.far_tp_r
+            ),
+        )
+    return None
+
+
+# ── Shadow reach gate (§6 — logs, never gates) ─────────────────────────────
+
+
+class ReachGateShadow:
+    """Shadow-mode reach gate: per-entry would-take/would-skip observation.
+
+    Owner rule (§6): trades are taken expecting ≥2R; the gate's job in
+    shadow mode is ONLY to record the verdict it WOULD have made, so the
+    RSI2-14 pipeline can later calibrate and convert it. ``verdict`` NEVER
+    blocks an entry (full-force ruling resolution, design §6.5).
+    """
+
+    def __init__(self, *, rung_r: float = 2.0, expected_r_bar: float = 0.10,
+                 sink: Callable[[dict], None] | None = None):
+        self.rung_r = rung_r
+        self.expected_r_bar = expected_r_bar
+        self._sink = sink
+        self._rows: list[dict] = []
+
+    def observe_entry(self, features: dict, calibrated_reach_p: float | None) -> str:
+        """Record one shadow verdict. Returns the verdict string for
+        telemetry; callers must NOT branch on it."""
+        if calibrated_reach_p is None:
+            verdict = "shadow_no_model"
+        elif calibrated_reach_p * self.rung_r >= self.expected_r_bar:
+            verdict = "would_take"
+        else:
+            verdict = "would_skip"
+        row = {
+            "features": dict(features),
+            "calibrated_reach_p": calibrated_reach_p,
+            "verdict": verdict,
+            "shadow": True,
+        }
+        self._rows.append(row)
+        if self._sink is not None:
+            try:
+                self._sink(row)
+            except Exception:  # noqa: BLE001 — telemetry must not gate
+                logger.exception("reach-gate sink write failed (non-fatal)")
+        return verdict
+
+    @property
+    def rows(self) -> list[dict]:
+        return list(self._rows)
+
+    def summary(self) -> dict:
+        takes = sum(1 for r in self._rows if r["verdict"] == "would_take")
+        skips = sum(1 for r in self._rows if r["verdict"] == "would_skip")
+        return {"n": len(self._rows), "would_take": takes, "would_skip": skips,
+                "shadow": True}
+
+
+# ── Controller (executor-injected; engine wires brokers at certification) ──
+
+
+class LadderController:
+    """Owns per-position ladder state and drives slice closes + SL amends.
+
+    Executors are injected callables so this module stays broker-agnostic
+    and unit-testable:
+      * ``slice_closer(position_id, volume) -> bool`` — broker IPC partial
+        close (P2/P3; live-verified primitive);
+      * ``sl_amender(position_id, sl, tp) -> bool`` — broker amend (P4/P5).
+    """
+
+    def __init__(
+        self,
+        config: LadderConfig,
+        slice_closer: Callable[[str, float], bool] | None,
+        sl_amender: Callable[[str, float, float], bool] | None,
+        *,
+        telemetry: Callable[[dict], None] | None = None,
+    ):
+        self.config = config
+        self._slice_closer = slice_closer
+        self._sl_amender = sl_amender
+        self._telemetry = telemetry or (lambda row: None)
+        self._states: dict[str, LadderState] = {}
+        self._lock = threading.Lock()
+
+    # ── registration ──
+    def register(self, position_id: str, entry_price: float, risk_dist: float,
+                 side: str, volume: float) -> LadderState:
+        side = side.lower()
+        if side not in ("long", "short"):
+            raise ValueError(f"side must be long/short, got {side!r}")
+        state = LadderState(
+            position_id=str(position_id),
+            entry_price=float(entry_price),
+            risk_dist=float(risk_dist),
+            side=side,
+            original_volume=float(volume),
+            remaining_volume=float(volume),
+        )
+        with self._lock:
+            self._states[str(position_id)] = state
+        return state
+
+    def is_managed(self, position_id: str) -> bool:
+        return str(position_id) in self._states
+
+    def state(self, position_id: str) -> LadderState | None:
+        return self._states.get(str(position_id))
+
+    def managed_ids(self) -> list[str]:
+        return list(self._states)
+
+    # ── per-tick drive ──
+    def on_tick(self, quotes: dict[str, tuple[float, float]]) -> list[LadderOrder]:
+        """``quotes``: {position_id: (bid, ask)}. Fires the lowest reached
+        unfired rung per position. The slice close is sent first; the rung
+        is marked pending (NOT fired) until the close event confirms — the
+        SL amend is queued and retried on subsequent ticks (design §2.3)."""
+        fired: list[LadderOrder] = []
+        with self._lock:
+            states = list(self._states.values())
+        for state in states:
+            quote = quotes.get(state.position_id)
+            if quote is None:
+                continue
+            order = self._drive_one(state, quote[0], quote[1])
+            if order is not None:
+                fired.append(order)
+        return fired
+
+    def _drive_one(self, state: LadderState, bid: float, ask: float) -> LadderOrder | None:
+        # Outstanding SL amend first (design §2.3c: slice already closed —
+        # the amend is the only outstanding leg; retry until it lands).
+        if state.pending_amend is not None:
+            amend = state.pending_amend
+            if self._sl_amender is not None and self._sl_amender(
+                state.position_id, amend["sl"], amend["tp"]
+            ):
+                state.sl_r = amend["sl_r"]
+                state.pending_amend = None
+                self._telemetry({
+                    "event": "sl_amend_ok", "position_id": state.position_id,
+                    "sl": amend["sl"], "tp": amend["tp"],
+                })
+            return None
+
+        order = evaluate_rung(self.config, state, bid, ask)
+        if order is None:
+            return None
+
+        sent = False
+        if self._slice_closer is not None:
+            sent = bool(self._slice_closer(order.position_id, order.volume))
+        if not sent:
+            # No executor (paper / not certified) or send failed — retry
+            # next tick, NO state change (design §2.3 failure semantics).
+            self._telemetry({
+                "event": "slice_send_failed", "position_id": state.position_id,
+                "rung": order.rung_index + 1, "volume": order.volume,
+            })
+            return None
+
+        state.pending_slice = {
+            "rung_index": order.rung_index,
+            "volume": order.volume,
+            "close_reason": order.close_reason,
+        }
+        state.pending_amend = {
+            "sl": order.sl_target,
+            "tp": order.far_tp,
+            "sl_r": self.config.rungs[order.rung_index].sl_r,
+        }
+        self._telemetry({
+            "event": "slice_sent", "position_id": state.position_id,
+            "rung": order.rung_index + 1, "volume": order.volume,
+            "close_reason": order.close_reason,
+            "sl_target": order.sl_target,
+        })
+        return order
+
+    # ── close-event resolution (§4.2 seam) ──
+    def resolve_close(self, position_id: str, close_volume: float | None) -> dict:
+        """Classify a close event for a managed position.
+
+        Returns ``{"kind": CLOSE_PARTIAL|CLOSE_TERMINAL, "slice_volume":…,
+        "rung":…}``. A pending slice close wins (the wire may carry no
+        volume); otherwise ``classify_close`` decides; TERMINAL drops the
+        state (position fully closed — existing close path takes over).
+        """
+        pid = str(position_id)
+        with self._lock:
+            state = self._states.get(pid)
+            if state is None:
+                return {"kind": CLOSE_TERMINAL, "slice_volume": None,
+                        "rung": None, "managed": False}
+
+            pending = state.pending_slice
+            if pending is not None:
+                state.pending_slice = None
+                state.rungs_fired.add(pending["rung_index"])
+                state.remaining_volume = max(
+                    0.0, state.remaining_volume - pending["volume"]
+                )
+                self._telemetry({
+                    "event": "slice_confirmed", "position_id": pid,
+                    "rung": pending["rung_index"] + 1,
+                    "slice_volume": pending["volume"],
+                    "remaining_volume": state.remaining_volume,
+                })
+                if state.remaining_volume <= 0:
+                    self._states.pop(pid, None)
+                    return {"kind": CLOSE_TERMINAL,
+                            "slice_volume": pending["volume"],
+                            "rung": pending["rung_index"], "managed": True}
+                return {"kind": CLOSE_PARTIAL,
+                        "slice_volume": pending["volume"],
+                        "rung": pending["rung_index"], "managed": True}
+
+            kind = classify_close(close_volume, state.remaining_volume)
+            if kind in (CLOSE_TERMINAL, CLOSE_UNKNOWN_VOLUME):
+                # No pending slice: an SL/far-TP/manual full close of the
+                # remainder — terminal, drop state (existing path runs).
+                self._states.pop(pid, None)
+                self._telemetry({
+                    "event": "terminal_close", "position_id": pid,
+                    "close_volume": close_volume,
+                    "rungs_fired": sorted(state.rungs_fired),
+                })
+                return {"kind": CLOSE_TERMINAL, "slice_volume": close_volume,
+                        "rung": None, "managed": True}
+            # Unsolicited partial close (manual slice outside the ladder):
+            # track the volume but do NOT release the slot mid-trade.
+            state.remaining_volume -= close_volume
+            self._telemetry({
+                "event": "external_partial", "position_id": pid,
+                "slice_volume": close_volume,
+                "remaining_volume": state.remaining_volume,
+            })
+            return {"kind": CLOSE_PARTIAL, "slice_volume": close_volume,
+                    "rung": None, "managed": True}
