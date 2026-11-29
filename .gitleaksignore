@@ -285,3 +285,37 @@ tests/unit/risk/test_guardrail_yaml.py:ayumi-account-bare-digits:37
 tests/unit/scripts/test_blend_harness_isolation.py:ayumi-account-bare-digits:134
 tests/unit/test_deals_history.py:ayumi-account-bare-digits:49
 tests/unit/test_fetch_trendbars.py:ayumi-account-bare-digits:52
+
+# --- rework 2026-11-29 (Rin REWORK round 1), HISTORY RESIDUE ONLY:
+# commit-qualified fingerprints for findings that exist only in historical
+# commits reachable from this branch — the pre-rework self-test literals
+# (commit 223609c, superseded by the fragment-assembled rewrite) and the
+# account-number lines in docs deleted by PR #13 / rewritten in this
+# rework. None of these lines exist at HEAD; HEAD scans clean. These
+# entries suppress nothing at HEAD.
+1547502ed79f2c714e6da2c7cbd5933eb7d8d874:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:45
+1547502ed79f2c714e6da2c7cbd5933eb7d8d874:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:50
+1547502ed79f2c714e6da2c7cbd5933eb7d8d874:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:79
+1547502ed79f2c714e6da2c7cbd5933eb7d8d874:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:45
+1547502ed79f2c714e6da2c7cbd5933eb7d8d874:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:50
+223609cb649e9cdf70fccce4e45adaa73e584342:scripts/gitleaks_selftest.sh:api-key-generic:35
+223609cb649e9cdf70fccce4e45adaa73e584342:scripts/gitleaks_selftest.sh:ayumi-account-bare-digits:25
+223609cb649e9cdf70fccce4e45adaa73e584342:scripts/gitleaks_selftest.sh:ayumi-account-bare-digits:30
+223609cb649e9cdf70fccce4e45adaa73e584342:scripts/gitleaks_selftest.sh:ayumi-email-address:41
+a8d23828ef5067e7f09043f8a0d8f82a79a8d4e9:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:45
+a8d23828ef5067e7f09043f8a0d8f82a79a8d4e9:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:50
+a8d23828ef5067e7f09043f8a0d8f82a79a8d4e9:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:79
+a8d23828ef5067e7f09043f8a0d8f82a79a8d4e9:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:45
+a8d23828ef5067e7f09043f8a0d8f82a79a8d4e9:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:50
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:20
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:45
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:50
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:63
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:78
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:79
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:20
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:45
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:50
+ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:78
+ab2818b8a24a898226606ed81c845cd560612087:docs/runbooks/ctrader-fix-connection.md:ayumi-account-bare-digits:49
+ab2818b8a24a898226606ed81c845cd560612087:tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:111
