@@ -1,0 +1,71 @@
+# FTMO 1-Step Standard — cTrader PAPER staging config (auto-generated)
+# Generated: 2026-11-02T00:45:17+00:00
+# Source summary: data/bqes2/2026-11-01-wave3-spread-aware/run_summary.json
+# PAPER MODE ONLY — no live trading, no deploy. Enabling any strategy is a
+# human decision; everything ships disabled.
+#
+# FTMO 1-Step Standard account model
+account:
+  starting_balance: 10000
+  currency: USD
+  mode: paper            # cTrader paper account — NEVER live from this file
+
+risk:
+  daily_loss_limit_pct: 0.03     # FTMO 3% daily
+  max_drawdown_pct: 0.10         # FTMO 10% total
+  max_trades_per_day: 4       # bounds worst-case daily risk to 2.0%
+  risk_per_trade_pct: 0.005   # % of baseline per trade
+  max_concurrent_positions: 2
+
+staging:
+  gate: ftmo_1step_standard
+  qualified_candidates: 6
+  note: >
+    Candidates below passed WF go/no-go + FTMO stageability gates on the
+    source fanout run. They are staged DISABLED for cTrader paper mode;
+    enable one at a time and re-verify daily/total DD telemetry before
+    considering the next.
+
+strategies:
+  killzone-mom-m15-lbl12-srng15:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout killzone-mom-m15-lbl12-srng15
+    timeframe: M15
+    mean_sharpe: 0.0465
+    mean_pf: 1.8462
+    windows_passed: 3/5
+  killzone-mom-m15-lbl12-srng25:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout killzone-mom-m15-lbl12-srng25
+    timeframe: M15
+    mean_sharpe: 0.0465
+    mean_pf: 1.8462
+    windows_passed: 3/5
+  killzone-mom-m15-lbl12-srng8:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout killzone-mom-m15-lbl12-srng8
+    timeframe: M15
+    mean_sharpe: 0.0465
+    mean_pf: 1.8462
+    windows_passed: 3/5
+  killzone-mom-m15-lbl6-srng15:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout killzone-mom-m15-lbl6-srng15
+    timeframe: M15
+    mean_sharpe: 0.0630
+    mean_pf: 1.8002
+    windows_passed: 3/5
+  killzone-mom-m15-lbl6-srng25:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout killzone-mom-m15-lbl6-srng25
+    timeframe: M15
+    mean_sharpe: 0.0630
+    mean_pf: 1.8002
+    windows_passed: 3/5
+  killzone-mom-m15-lbl6-srng8:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout killzone-mom-m15-lbl6-srng8
+    timeframe: M15
+    mean_sharpe: 0.0630
+    mean_pf: 1.8002
+    windows_passed: 3/5

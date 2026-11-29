@@ -1,0 +1,456 @@
+"""anchor_set.py — v2-anchor-set manifest (B6-1 m2, card 217e0657).
+
+The fail-closed v2 OOS anchor-set gate (council hardening amendment 4a;
+round-2 amendments 1/3/4; round-3 amendments 1-4). The v2 chain's birth is
+governed, not instructed:
+
+* **Cycle-open fails CLOSED** unless a schema-valid, hash-consistent
+  v2-anchor-set manifest exists (``gate_cycle_open``); the runner calls
+  this before consuming a cycle ordinal.
+* **Hash immutability governs the chain's life** (round-3 amendment 1,
+  RSI2-14 discipline): every cycle-open verifies the manifest hash is
+  UNCHANGED against the hash recorded by the previous cycle row — any
+  change is a LOUD cycle block naming the defect-card instruction and the
+  recorded-new-evidence re-anchor path. Absence → fail-closed; overwrite →
+  fail-closed.
+* **Manifest content is proven, not asserted** (Yuki condition): the
+  manifest embeds its own boundary evidence (per-symbol boundary close
+  timestamps, validated at intake through ``clean_boundary`` — the shared
+  sustained-clean predicate), cites the RSI2-10 ENUMERATED anchor cells
+  (``b0_gate.ANCHOR_CELL_IDS`` — all 8, with their recorded window
+  anchors), and carries the round-3 governance labeling
+  (Program-6/Ava authority, distinct from RSI2-10's owner-gated v1
+  baseline anchor-set — no cross-approval inference) plus the first-record
+  evidence requirement (watcher sustained-recovery event + freshness
+  readings, per RSI2-15 auditability of the chain's birth).
+* **Recording is orchestrator-run.** The ``record`` CLI is the ONLY way a
+  manifest comes into existence; it refuses to overwrite an existing
+  manifest (immutability by construction — re-anchoring requires recorded
+  new evidence via the defect-card process, outside this build), and it
+  refuses evidence that fails the sustained-clean predicate. The BUILDER
+  NEVER EXECUTES RECORD and no anchor values ship in this build — the
+  tests exercise the surfaces with synthetic fixtures only.
+
+Schema ``ayumi-v2-anchor-set-manifest-v1`` (schema-versioned per the
+ayumi-scorecard-v1 precedent, round-2 amendment 4):
+
+    schema, governance{authority, distinct_from}, created_at_utc,
+    predicate{module, constants...}, anchor_cells[{cell_id, window_start,
+    window_end, bar_cap}], boundary_evidence{...clean_boundary...},
+    first_record_evidence{watcher_event_ref, freshness_readings},
+    manifest_sha256  (self hash over the canonical body minus this field)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from rsi_v2 import artifacts as A  # noqa: E402
+from rsi_v2 import b0_gate as B0  # noqa: E402
+from rsi_v2 import clean_boundary as CB  # noqa: E402
+
+MANIFEST_SCHEMA = "ayumi-v2-anchor-set-manifest-v1"
+#: v2 (card 13068b42, owner decision A+D 2026-11-27): the re-recorded
+#: manifest carries ``baseline_cells`` — per-cell recorded aggregates,
+#: trade-set + prefix hashes, and the tiered drift declarations the
+#: baseline gate compares against. The self-hash contract is unchanged:
+#: ``manifest_sha256`` still covers the whole canonical body minus the
+#: self-hash field, recomputed at record time over the extended body.
+MANIFEST_SCHEMA_V2 = "ayumi-v2-anchor-set-manifest-v2"
+#: default manifest location (repo-relative to REPO_ROOT).
+DEFAULT_MANIFEST_PATH = Path("data/rsi/v2-anchor-set.json")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+#: RSI2-10 / cycle-003 recorded review carrying the anchor windows.
+ANCHOR_REVIEW_DEFAULT = REPO_ROOT / "data/rsi/cycle-003-review.json"
+
+GOVERNANCE_AUTHORITY = ("Program-6 / Ava (orchestrator-run anchor-record "
+                        "action at the first sustained-clean boundary)")
+GOVERNANCE_DISTINCT_FROM = ("RSI2-10 owner-gated v1 baseline anchor-set "
+                            "(Owner-approved; no cross-approval inference)")
+
+
+class AnchorSetError(RuntimeError):
+    """Malformed / unproven anchor-set manifest (fail-loud)."""
+
+
+class AnchorGateBlocked(RuntimeError):
+    """Cycle-open blocked by the anchor gate (missing / invalid / replaced
+    manifest). Message names the loud path + the re-anchor instruction."""
+
+
+# ---------------------------------------------------------------------------
+# canonical hash
+# ---------------------------------------------------------------------------
+def manifest_hash(payload: dict[str, Any]) -> str:
+    """sha256 over the canonical body EXCLUDING ``manifest_sha256``."""
+    body = {k: v for k, v in payload.items() if k != "manifest_sha256"}
+    blob = json.dumps(body, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# anchor-cell citation (content proof, not mere existence)
+# ---------------------------------------------------------------------------
+def _anchor_cells_from_review(review_path: Path) -> list[dict[str, Any]]:
+    """Extract the 8 RSI2-10 anchor cells' window anchors from the recorded
+    cycle-003 review (content proof: per-cell recorded windows + bar cap)."""
+    review = json.loads(Path(review_path).read_text(encoding="utf-8"))
+    cells = review.get("cells")
+    if not isinstance(cells, dict) or not cells:
+        raise AnchorSetError(
+            f"anchor review at {review_path} carries no cells to cite")
+    out: list[dict[str, Any]] = []
+    for cell_id in B0.ANCHOR_CELL_IDS:
+        cell = cells.get(cell_id)
+        if not isinstance(cell, dict):
+            raise AnchorSetError(
+                f"anchor review at {review_path} does not record enumerated "
+                f"anchor cell {cell_id!r} — refusing a partial citation")
+        bars = cell.get("bars") or {}
+        if not bars.get("window_start") or not bars.get("window_end"):
+            raise AnchorSetError(
+                f"anchor cell {cell_id!r} lacks recorded window anchors in "
+                f"{review_path} — content proof requires the windows")
+        out.append({
+            "cell_id": cell_id,
+            "window_start": bars["window_start"],
+            "window_end": bars["window_end"],
+            "bar_cap": int(bars.get("bar_cap", 0) or 0),
+        })
+    return out
+
+
+def build_manifest(*, boundary_evidence: dict[str, Any],
+                   first_record_evidence: dict[str, Any],
+                   review_path: Path = ANCHOR_REVIEW_DEFAULT,
+                   now: datetime | None = None) -> dict[str, Any]:
+    """Assemble the manifest (pure; does NOT write). Validates the boundary
+    evidence through the shared predicate FIRST — an evidence-failing
+    manifest is never assembled."""
+    verdict = CB.evaluate_sustained_clean(boundary_evidence)
+    if verdict["status"] != "ok":
+        raise AnchorSetError(
+            "boundary evidence fails the sustained-clean criterion "
+            f"({verdict['refused_symbols']}) — refusing to assemble a "
+            "manifest over an unproven boundary")
+    payload: dict[str, Any] = {
+        "schema": MANIFEST_SCHEMA,
+        "governance": {
+            "authority": GOVERNANCE_AUTHORITY,
+            "distinct_from": GOVERNANCE_DISTINCT_FROM,
+        },
+        "created_at_utc": (now or datetime.now(timezone.utc)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"),
+        "predicate": {"module": "rsi_v2.clean_boundary",
+                      **verdict["criterion"]},
+        "anchor_cells": _anchor_cells_from_review(Path(review_path)),
+        "boundary_evidence": boundary_evidence,
+        "boundary_verdict": verdict,
+        "first_record_evidence": first_record_evidence,
+    }
+    payload["manifest_sha256"] = manifest_hash(payload)
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# intake validation (runner cycle-open)
+# ---------------------------------------------------------------------------
+_REQUIRED_TOP = ("schema", "governance", "created_at_utc", "predicate",
+                 "anchor_cells", "boundary_evidence", "boundary_verdict",
+                 "first_record_evidence", "manifest_sha256")
+
+
+def validate_manifest(payload: Any) -> dict[str, Any]:
+    """Intake validation (round-2 amendment 3/4 + round-3 1/3/4; v2
+    baseline_cells per card 13068b42): schema, governance labeling,
+    enumerated-cell citation, evidence predicate, first-record evidence,
+    self-hash consistency. v2 manifests additionally require the
+    re-recorded ``baseline_cells`` (per-cell recorded aggregates +
+    trade-set hashes + tiered declarations). Raises AnchorSetError."""
+    if not isinstance(payload, dict):
+        raise AnchorSetError(f"manifest is not an object: {type(payload)!r}")
+    if payload.get("schema") not in (MANIFEST_SCHEMA, MANIFEST_SCHEMA_V2):
+        raise AnchorSetError(
+            f"manifest carries foreign schema {payload.get('schema')!r} not "
+            f"in ({MANIFEST_SCHEMA!r}, {MANIFEST_SCHEMA_V2!r})")
+    missing = [k for k in _REQUIRED_TOP if k not in payload]
+    if missing:
+        raise AnchorSetError(f"manifest missing required fields: {missing}")
+    gov = payload["governance"]
+    if (not isinstance(gov, dict) or not gov.get("authority")
+            or "Program-6" not in str(gov.get("authority"))):
+        raise AnchorSetError(
+            "manifest governance must carry the Program-6/Ava authority "
+            "labeling (round-3 amendment 3)")
+    if not gov.get("distinct_from") or "RSI2-10" not in str(
+            gov.get("distinct_from")):
+        raise AnchorSetError(
+            "manifest governance must state the RSI2-10 v1-baseline "
+            "distinction (no cross-approval inference)")
+    cited = [c.get("cell_id") for c in payload["anchor_cells"]
+             if isinstance(c, dict)]
+    if sorted(cited) != sorted(B0.ANCHOR_CELL_IDS):
+        raise AnchorSetError(
+            f"anchor_cells citation does not enumerate the RSI2-10 anchor "
+            f"set {list(B0.ANCHOR_CELL_IDS)} — got {sorted(cited)} "
+            "(content proof requires every cell)")
+    verdict = CB.evaluate_sustained_clean(payload["boundary_evidence"])
+    if verdict["status"] != "ok":
+        raise AnchorSetError(
+            "boundary evidence fails the sustained-clean criterion at "
+            f"intake ({verdict['refused_symbols']})")
+    fre = payload["first_record_evidence"]
+    if (not isinstance(fre, dict) or not fre.get("watcher_event_ref")
+            or not fre.get("freshness_readings")):
+        raise AnchorSetError(
+            "first_record_evidence must cite the watcher sustained-recovery "
+            "event + freshness readings (round-3 amendment 4, RSI2-15)")
+    if payload["schema"] == MANIFEST_SCHEMA_V2:
+        _validate_baseline_cells(payload.get("baseline_cells"))
+    recorded = payload["manifest_sha256"]
+    if recorded != manifest_hash(payload):
+        raise AnchorSetError(
+            f"manifest self-hash mismatch: recorded={recorded} "
+            f"actual={manifest_hash(payload)} — the manifest body was "
+            "edited after recording")
+    return payload
+
+
+def _validate_baseline_cells(cells: Any) -> None:
+    """v2 baseline_cells validation (card 13068b42 AC2): every enumerated
+    anchor cell carries recorded aggregates, trade-set + prefix hashes,
+    a window block, and tier-consistent declarations. IS cells must be
+    tiered:false (bit-exact); OOS cells tiered:true with band-shaped
+    declarations (validated through the gate's fail-closed normalizer)."""
+    from rsi_v2.anchor_regression import normalize_declarations
+    if not isinstance(cells, dict) or not cells:
+        raise AnchorSetError(
+            "v2 manifest requires a non-empty baseline_cells object")
+    if sorted(cells) != sorted(B0.ANCHOR_CELL_IDS):
+        raise AnchorSetError(
+            f"baseline_cells does not enumerate the RSI2-10 anchor set "
+            f"{list(B0.ANCHOR_CELL_IDS)} — got {sorted(cells)}")
+    for cell_id, cell in cells.items():
+        if not isinstance(cell, dict):
+            raise AnchorSetError(
+                f"baseline_cells[{cell_id!r}] is not an object")
+        recorded = cell.get("recorded")
+        if not isinstance(recorded, dict):
+            raise AnchorSetError(
+                f"baseline_cells[{cell_id!r}] requires recorded aggregates")
+        for metric in ("n_trades", "expectancy_r", "profit_factor",
+                       "bars_used"):
+            if recorded.get(metric) is None:
+                raise AnchorSetError(
+                    f"baseline_cells[{cell_id!r}].recorded is missing "
+                    f"{metric!r}")
+        for key in ("trades_sha256", "prefix_trades_sha256"):
+            if not isinstance(cell.get(key), str) or not cell.get(key):
+                raise AnchorSetError(
+                    f"baseline_cells[{cell_id!r}] requires a non-empty "
+                    f"{key!r}")
+        window = cell.get("window")
+        if (not isinstance(window, dict) or not window.get("start")
+                or not window.get("end")
+                or not isinstance(window.get("bars_used"), int)):
+            raise AnchorSetError(
+                f"baseline_cells[{cell_id!r}] requires a window block "
+                "(start, end, bars_used)")
+        decls = cell.get("declarations")
+        if not isinstance(decls, dict):
+            raise AnchorSetError(
+                f"baseline_cells[{cell_id!r}] requires declarations")
+        if cell_id.endswith("@IS"):
+            if decls.get("tiered") is not False:
+                raise AnchorSetError(
+                    f"baseline_cells[{cell_id!r}]: IS cells must declare "
+                    "tiered=false (bit-exact, no tolerances)")
+            continue
+        if decls.get("tiered") is not True:
+            raise AnchorSetError(
+                f"baseline_cells[{cell_id!r}]: OOS cells must declare "
+                "tiered=true (the A+D tiered compare)")
+        try:
+            normalize_declarations(cell_id, decls)
+        except ValueError as exc:
+            raise AnchorSetError(
+                f"baseline_cells[{cell_id!r}] declarations rejected: {exc}")
+
+
+def build_manifest_v2(*, boundary_evidence: dict[str, Any],
+                      first_record_evidence: dict[str, Any],
+                      baseline_cells: dict[str, dict[str, Any]],
+                      re_record_evidence: dict[str, Any],
+                      now: datetime | None = None) -> dict[str, Any]:
+    """Assemble the v2 re-recorded manifest (pure; does NOT write).
+    Card 13068b42 AC2 — the owner-gated out-of-cycle re-record's write
+    surface. Validates the boundary evidence through the shared
+    sustained-clean predicate and the baseline cells through
+    ``_validate_baseline_cells`` FIRST; carries the superseded v1 hash +
+    the re-record evidence (replay artifact digests + governance) inside
+    the hashed body, so the chain's birth stays auditable."""
+    verdict = CB.evaluate_sustained_clean(boundary_evidence)
+    if verdict["status"] != "ok":
+        raise AnchorSetError(
+            "boundary evidence fails the sustained-clean criterion "
+            f"({verdict['refused_symbols']}) — refusing to assemble a "
+            "manifest over an unproven boundary")
+    provisional: dict[str, Any] = {"schema": MANIFEST_SCHEMA_V2,
+                                   "baseline_cells": baseline_cells}
+    _validate_baseline_cells(baseline_cells)
+    if not isinstance(re_record_evidence, dict):
+        raise AnchorSetError("re_record_evidence must be an object")
+    for key in ("executed_at_utc", "governance", "run_dir_a",
+                "run_dir_b", "supersedes_manifest_sha256"):
+        if not re_record_evidence.get(key):
+            raise AnchorSetError(
+                f"re_record_evidence requires {key!r}")
+    payload: dict[str, Any] = {
+        "schema": MANIFEST_SCHEMA_V2,
+        "governance": {
+            "authority": GOVERNANCE_AUTHORITY,
+            "distinct_from": GOVERNANCE_DISTINCT_FROM,
+        },
+        "created_at_utc": (now or datetime.now(timezone.utc)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"),
+        "predicate": {"module": "rsi_v2.clean_boundary",
+                      **verdict["criterion"]},
+        "anchor_cells": [
+            {"cell_id": cid,
+             "window_start": baseline_cells[cid]["window"]["start"],
+             "window_end": baseline_cells[cid]["window"]["end"],
+             "bar_cap": int(baseline_cells[cid]["window"].get("bar_cap", 0) or 0)}
+            for cid in sorted(baseline_cells)
+        ],
+        "baseline_cells": baseline_cells,
+        "boundary_evidence": boundary_evidence,
+        "boundary_verdict": verdict,
+        "first_record_evidence": first_record_evidence,
+        "re_record_evidence": re_record_evidence,
+    }
+    payload["manifest_sha256"] = manifest_hash(payload)
+    return payload
+
+
+def load_manifest(path: Path) -> dict[str, Any]:
+    """Read + intake-validate the manifest from disk."""
+    path = Path(path)
+    if not path.exists():
+        raise AnchorGateBlocked(
+            f"v2-anchor-set manifest missing at {path} — cycle-open fails "
+            "CLOSED (hardening amendment 4a): no anchor set, no cycle")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise AnchorGateBlocked(
+            f"v2-anchor-set manifest at {path} is not valid JSON ({exc}) — "
+            "cycle-open fails CLOSED") from exc
+    try:
+        return validate_manifest(payload)
+    except AnchorSetError as exc:
+        raise AnchorGateBlocked(
+            f"v2-anchor-set manifest at {path} rejected at intake: {exc} — "
+            "cycle-open fails CLOSED (defect-card instruction: record the "
+            "new evidence + re-anchor via the orchestrator-run "
+            "anchor-record action)") from exc
+
+
+def gate_cycle_open(manifest_path: Path, prior_hash: str | None = None
+                    ) -> tuple[dict[str, Any], str]:
+    """The runner's cycle-open gate. Returns (manifest, current hash); a
+    hash different from ``prior_hash`` (the hash recorded on the previous
+    cycle row) is a LOUD block — absence-fail-closed governs the chain's
+    birth, hash-unchanged governs its life (round-3 amendment 1)."""
+    manifest = load_manifest(Path(manifest_path))
+    current = manifest["manifest_sha256"]
+    if prior_hash is not None and current != prior_hash:
+        raise AnchorGateBlocked(
+            "v2-anchor-set manifest hash CHANGED since the previous cycle "
+            f"(recorded={prior_hash} current={current}) — LOUD cycle block "
+            "(round-3 amendment 1 / RSI2-14 discipline): file a defect card "
+            "and re-anchor with recorded new evidence via the "
+            "orchestrator-run anchor-record action; never proceed on a "
+            "silently replaced anchor set")
+    return manifest, current
+
+
+# ---------------------------------------------------------------------------
+# orchestrator-run record action (the ONLY write surface; NEVER run by the
+# builder — no anchor values ship in this build)
+# ---------------------------------------------------------------------------
+def _cmd_record(args: argparse.Namespace) -> int:
+    out = Path(args.out)
+    if out.exists():
+        print(f"[anchor-set] REFUSED: manifest already exists at {out} — "
+              "immutability by construction; re-anchoring requires recorded "
+              "new evidence via the defect-card process", file=sys.stderr)
+        return 1
+    evidence = json.loads(Path(args.evidence).read_text(encoding="utf-8"))
+    first = json.loads(Path(args.first_record_evidence).read_text(
+        encoding="utf-8"))
+    try:
+        payload = build_manifest(boundary_evidence=evidence,
+                                 first_record_evidence=first,
+                                 review_path=Path(args.review))
+    except AnchorSetError as exc:
+        print(f"[anchor-set] REFUSED: {exc}", file=sys.stderr)
+        return 1
+    A.write_json_atomic(out, payload)
+    A.write_checksum_sidecar(out)
+    print(json.dumps({"manifest": str(out),
+                      "manifest_sha256": payload["manifest_sha256"]},
+                     sort_keys=True))
+    return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    try:
+        manifest, current = gate_cycle_open(
+            Path(args.manifest),
+            prior_hash=(args.prior_hash or None))
+    except AnchorGateBlocked as exc:
+        print(f"[anchor-set] BLOCKED: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps({"status": "ok",
+                      "manifest_sha256": current,
+                      "authority": manifest["governance"]["authority"]},
+                     sort_keys=True))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="v2-anchor-set manifest (record is ORCHESTRATOR-RUN; "
+                    "the builder never records)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    rec = sub.add_parser(
+        "record", help="record the manifest from sustained-clean evidence "
+                       "(orchestrator-run; refuses overwrite + unproven "
+                       "evidence)")
+    rec.add_argument("--evidence", required=True,
+                     help="sustained-clean boundary evidence JSON")
+    rec.add_argument("--first-record-evidence", required=True,
+                     help="first-record evidence JSON (watcher event + "
+                          "freshness readings)")
+    rec.add_argument("--out", default=str(REPO_ROOT / DEFAULT_MANIFEST_PATH))
+    rec.add_argument("--review", default=str(ANCHOR_REVIEW_DEFAULT))
+    rec.set_defaults(fn=_cmd_record)
+    ver = sub.add_parser("verify", help="intake-verify + hash-immutability "
+                                        "check (cycle-open semantics)")
+    ver.add_argument("--manifest", required=True)
+    ver.add_argument("--prior-hash", default=None)
+    ver.set_defaults(fn=_cmd_verify)
+    args = ap.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

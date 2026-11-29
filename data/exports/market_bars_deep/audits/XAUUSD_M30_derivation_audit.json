@@ -1,0 +1,228 @@
+{
+  "schema": "m30_derivation_audit_v1",
+  "source_csv": "/home/<user>/projects/Ayumi/wt/211aed5f-m30-h1/data/exports/market_bars_deep/XAUUSD_M15_full.csv",
+  "source_rows": 50010,
+  "derived_rows": 25013,
+  "bucket_fill": {
+    "buckets_2bar": 24997,
+    "buckets_1bar": 16
+  },
+  "first_bar_label": "2024-09-06T02:00:00",
+  "last_bar_label": "2026-10-26T20:30:00",
+  "calendar_m30_slots": 37478,
+  "expected_open_slots_weekend_maintenance_model": 25098,
+  "observed_open_slots": 25013,
+  "missing_slot_classification": {
+    "weekend_closure": 11034,
+    "daily_maintenance": 1094,
+    "unexpected_intraday": 14,
+    "unexpected_extended": 323
+  },
+  "unexpected_gaps": [
+    {
+      "after_utc": "2024-11-28T19:30:00",
+      "until_utc": "2024-11-28T23:00:00",
+      "missing_slots": 6,
+      "unexpected_slots": 2,
+      "class": "unexpected_intraday",
+      "first_unexpected_utc": "2024-11-28T20:00:00",
+      "last_unexpected_utc": "2024-11-28T20:30:00"
+    },
+    {
+      "after_utc": "2024-12-24T18:30:00",
+      "until_utc": "2024-12-25T23:00:00",
+      "missing_slots": 56,
+      "unexpected_slots": 48,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2024-12-24T19:00:00",
+      "last_unexpected_utc": "2024-12-25T20:30:00"
+    },
+    {
+      "after_utc": "2024-12-31T20:30:00",
+      "until_utc": "2025-01-01T23:00:00",
+      "missing_slots": 52,
+      "unexpected_slots": 44,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2024-12-31T23:00:00",
+      "last_unexpected_utc": "2025-01-01T20:30:00"
+    },
+    {
+      "after_utc": "2025-01-20T19:00:00",
+      "until_utc": "2025-01-20T23:00:00",
+      "missing_slots": 7,
+      "unexpected_slots": 3,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-01-20T19:30:00",
+      "last_unexpected_utc": "2025-01-20T20:30:00"
+    },
+    {
+      "after_utc": "2025-02-17T19:30:00",
+      "until_utc": "2025-02-17T23:00:00",
+      "missing_slots": 6,
+      "unexpected_slots": 2,
+      "class": "unexpected_intraday",
+      "first_unexpected_utc": "2025-02-17T20:00:00",
+      "last_unexpected_utc": "2025-02-17T20:30:00"
+    },
+    {
+      "after_utc": "2025-04-17T20:30:00",
+      "until_utc": "2025-04-20T22:00:00",
+      "missing_slots": 146,
+      "unexpected_slots": 46,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-04-17T22:00:00",
+      "last_unexpected_utc": "2025-04-18T20:30:00"
+    },
+    {
+      "after_utc": "2025-05-26T18:00:00",
+      "until_utc": "2025-05-26T22:00:00",
+      "missing_slots": 7,
+      "unexpected_slots": 5,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-05-26T18:30:00",
+      "last_unexpected_utc": "2025-05-26T20:30:00"
+    },
+    {
+      "after_utc": "2025-06-19T18:00:00",
+      "until_utc": "2025-06-19T22:00:00",
+      "missing_slots": 7,
+      "unexpected_slots": 5,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-06-19T18:30:00",
+      "last_unexpected_utc": "2025-06-19T20:30:00"
+    },
+    {
+      "after_utc": "2025-07-04T16:30:00",
+      "until_utc": "2025-07-06T22:00:00",
+      "missing_slots": 106,
+      "unexpected_slots": 8,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-07-04T17:00:00",
+      "last_unexpected_utc": "2025-07-04T20:30:00"
+    },
+    {
+      "after_utc": "2025-09-01T18:30:00",
+      "until_utc": "2025-09-01T22:00:00",
+      "missing_slots": 6,
+      "unexpected_slots": 4,
+      "class": "unexpected_intraday",
+      "first_unexpected_utc": "2025-09-01T19:00:00",
+      "last_unexpected_utc": "2025-09-01T20:30:00"
+    },
+    {
+      "after_utc": "2025-11-27T19:00:00",
+      "until_utc": "2025-11-27T23:00:00",
+      "missing_slots": 7,
+      "unexpected_slots": 3,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-11-27T19:30:00",
+      "last_unexpected_utc": "2025-11-27T20:30:00"
+    },
+    {
+      "after_utc": "2025-12-04T19:00:00",
+      "until_utc": "2025-12-04T23:00:00",
+      "missing_slots": 7,
+      "unexpected_slots": 3,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-12-04T19:30:00",
+      "last_unexpected_utc": "2025-12-04T20:30:00"
+    },
+    {
+      "after_utc": "2025-12-11T19:00:00",
+      "until_utc": "2025-12-11T23:00:00",
+      "missing_slots": 7,
+      "unexpected_slots": 3,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-12-11T19:30:00",
+      "last_unexpected_utc": "2025-12-11T20:30:00"
+    },
+    {
+      "after_utc": "2025-12-24T18:30:00",
+      "until_utc": "2025-12-25T23:00:00",
+      "missing_slots": 56,
+      "unexpected_slots": 48,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-12-24T19:00:00",
+      "last_unexpected_utc": "2025-12-25T20:30:00"
+    },
+    {
+      "after_utc": "2025-12-31T21:30:00",
+      "until_utc": "2026-01-01T23:00:00",
+      "missing_slots": 50,
+      "unexpected_slots": 44,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2025-12-31T23:00:00",
+      "last_unexpected_utc": "2026-01-01T20:30:00"
+    },
+    {
+      "after_utc": "2026-01-19T19:30:00",
+      "until_utc": "2026-01-19T23:00:00",
+      "missing_slots": 6,
+      "unexpected_slots": 2,
+      "class": "unexpected_intraday",
+      "first_unexpected_utc": "2026-01-19T20:00:00",
+      "last_unexpected_utc": "2026-01-19T20:30:00"
+    },
+    {
+      "after_utc": "2026-02-16T19:00:00",
+      "until_utc": "2026-02-16T23:00:00",
+      "missing_slots": 7,
+      "unexpected_slots": 3,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2026-02-16T19:30:00",
+      "last_unexpected_utc": "2026-02-16T20:30:00"
+    },
+    {
+      "after_utc": "2026-04-02T20:30:00",
+      "until_utc": "2026-04-05T22:00:00",
+      "missing_slots": 146,
+      "unexpected_slots": 46,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2026-04-02T22:00:00",
+      "last_unexpected_utc": "2026-04-03T20:30:00"
+    },
+    {
+      "after_utc": "2026-06-19T17:00:00",
+      "until_utc": "2026-06-21T22:00:00",
+      "missing_slots": 105,
+      "unexpected_slots": 7,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2026-06-19T17:30:00",
+      "last_unexpected_utc": "2026-06-19T20:30:00"
+    },
+    {
+      "after_utc": "2026-07-03T17:00:00",
+      "until_utc": "2026-07-05T22:00:00",
+      "missing_slots": 105,
+      "unexpected_slots": 7,
+      "class": "unexpected_extended",
+      "first_unexpected_utc": "2026-07-03T17:30:00",
+      "last_unexpected_utc": "2026-07-03T20:30:00"
+    },
+    {
+      "after_utc": "2026-09-07T18:30:00",
+      "until_utc": "2026-09-07T22:00:00",
+      "missing_slots": 6,
+      "unexpected_slots": 4,
+      "class": "unexpected_intraday",
+      "first_unexpected_utc": "2026-09-07T19:00:00",
+      "last_unexpected_utc": "2026-09-07T20:30:00"
+    }
+  ],
+  "unexpected_gap_count": 21,
+  "partial_buckets_cited": {
+    "count": 16,
+    "first": "2024-11-28T19:30:00",
+    "last": "2026-09-07T18:30:00",
+    "note": "1-bar buckets are emitted from the bar present and counted here; no bar is invented, no gap interpolated"
+  },
+  "freshness": {
+    "max_bar_age_hours": 512.65,
+    "gate_hours": 48.0,
+    "fresh_within_gate": false,
+    "note": "derived file is never fresher than its M15 source export; stale tails are the tracked-export staleness documented on card ddc7e36f (EURUSD/GBPUSD Jul-10, USDJPY Sep-15, XAUUSD Oct-26) \u2014 refresh is a separate lane"
+  },
+  "convention": "E6 weekend/maintenance closure model ported from scripts/rsi_cycle_runner_stageb.py (WINTER_MONTHS={1,2,3,11,12}; Fri close 21/22 UTC, Sun reopen 23/22 UTC; Mon-Thu maintenance 21:00-21:59 UTC + EST hour 22; 1h DST-transition slack); M30 slot step",
+  "derived_csv": "/home/<user>/projects/Ayumi/wt/211aed5f-m30-h1/data/exports/market_bars_deep/XAUUSD_M30_full.csv",
+  "derived_csv_sha256": "43e71f1613b413ec0523164dfc18ba241062aecebaf3b749044cc1b817be38dd"
+}

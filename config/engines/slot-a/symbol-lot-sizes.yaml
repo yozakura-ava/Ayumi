@@ -1,0 +1,13 @@
+# Per-symbol lot sizes (units per 1.0 lot) — card 0b27abc1 r3 (SEV-1).
+#
+# Ground truth (live fills 2026-11-20 09:25-09:30Z, journal + relay
+# corroborated): cTrader wire volume = lots × lotSize (units), NOT the
+# universal ×10^7 proto-cents scale the b761beaf r3 ruling assumed —
+# 0.01 "lots" filled as 1.0 lot EURUSD and 0.74 "lots" as 74 lots
+# USDJPY under ×10^7. FX majors are 100_000 units/lot; metals differ:
+# XAUUSD 1 lot = 100 oz, XAGUSD 1 lot = 5_000 oz.
+XAUUSD: 100
+XAGUSD: 5000
+USDJPY: 100000
+EURUSD: 100000
+GBPUSD: 100000

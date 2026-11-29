@@ -1,0 +1,20 @@
+# requirements-rsi-runner.lock -- exact pins for the authorised RSI runner
+# image (card 1a08aed2, Owner ruling 2026-11-10: tournament CLI preinstalled,
+# build-only, no registry push).  == pins ONLY — the runner is reproducible:
+# rebuilds must produce byte-identical behaviour.  Mirrors the floors in
+# requirements.txt / requirements-duckdb.txt; bump deliberately.
+numpy==2.5.1
+pandas==3.0.3
+pyarrow==25.0.0
+duckdb==1.5.4
+scipy==1.18.0
+statsmodels==0.14.6  # imported by forex_bot/quant (backtest import chain)
+python-dotenv==1.0.1
+pyyaml==6.0.3
+pytz==2024.1
+psutil==6.0.0
+ctrader-open-api==0.9.0  # imported by tests/conftest.py autouse heartbeat fixture
+requests==2.32.4         # ctrader_open_api runtime dependency
+pytest==9.1.1
+pytest-timeout==2.3.1
+pytest-memray==1.9.0

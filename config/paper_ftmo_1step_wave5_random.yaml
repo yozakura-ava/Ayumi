@@ -1,0 +1,71 @@
+# FTMO 1-Step Standard — cTrader PAPER staging config (auto-generated)
+# Generated: 2026-11-02T15:45:29+00:00
+# Source summary: data/bqes2/2026-11-02-wave5-random/run_summary.json
+# PAPER MODE ONLY — no live trading, no deploy. Enabling any strategy is a
+# human decision; everything ships disabled.
+#
+# FTMO 1-Step Standard account model
+account:
+  starting_balance: 10000
+  currency: USD
+  mode: paper            # cTrader paper account — NEVER live from this file
+
+risk:
+  daily_loss_limit_pct: 0.03     # FTMO 3% daily
+  max_drawdown_pct: 0.10         # FTMO 10% total
+  max_trades_per_day: 4       # bounds worst-case daily risk to 2.0%
+  risk_per_trade_pct: 0.005   # % of baseline per trade
+  max_concurrent_positions: 2
+
+staging:
+  gate: ftmo_1step_standard
+  qualified_candidates: 6
+  note: >
+    Candidates below passed WF go/no-go + FTMO stageability gates on the
+    source fanout run. They are staged DISABLED for cTrader paper mode;
+    enable one at a time and re-verify daily/total DD telemetry before
+    considering the next.
+
+strategies:
+  dc-rsi-m15-rnd20261102-06:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout dc-rsi-m15-rnd20261102-06
+    timeframe: M15
+    mean_sharpe: 4.3380
+    mean_pf: 1.5927
+    windows_passed: 3/5
+  dc-rsi-m15-rnd20261102-07:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout dc-rsi-m15-rnd20261102-07
+    timeframe: M15
+    mean_sharpe: 4.7841
+    mean_pf: 1.6450
+    windows_passed: 3/5
+  kz-adx-m15-rnd20261102-01:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout kz-adx-m15-rnd20261102-01
+    timeframe: M15
+    mean_sharpe: 2.5926
+    mean_pf: 1.4532
+    windows_passed: 3/5
+  kz-adx-m15-rnd20261102-09:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout kz-adx-m15-rnd20261102-09
+    timeframe: M15
+    mean_sharpe: 0.0417
+    mean_pf: 1.2982
+    windows_passed: 3/5
+  sq-vol-m15-rnd20261102-04:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout sq-vol-m15-rnd20261102-04
+    timeframe: M15
+    mean_sharpe: 1.1468
+    mean_pf: 1.4538
+    windows_passed: 3/5
+  sq-vol-m15-rnd20261102-10:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout sq-vol-m15-rnd20261102-10
+    timeframe: M15
+    mean_sharpe: 0.5826
+    mean_pf: 1.2589
+    windows_passed: 3/5

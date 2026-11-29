@@ -1,0 +1,1297 @@
+"""BrokerSpotFeed — ForwardTestEngine market+order feed riding broker IPC (CB3).
+
+RULE #1 (Owner 2026-11-17T15:36Z): ONE cTrader connection, ENTIRE SERVER.
+This adapter is a BROKER FEED CLIENT (mirrors the market_duckdb_writer
+"live acquisition VIA BROKER" pattern, card d7776922): it never opens a
+cTrader session, never builds credentials, never constructs the direct
+adapter stack. Ticks arrive via ``BrokerFeedClient`` (channels ``tick`` +
+``order``); orders are routed by the broker's ``send-order`` on THE owned
+session (session_owner.py) with fill/reject events correlated back to this
+client.
+
+Fail-closed semantics:
+  * Broker socket absent at start → loud failure (start() False), no
+    direct-connect fallback exists here by construction.
+  * Order submit without the broker → Order REJECTED (reason carries the
+    BrokerError), never a fabricated ack, never a silent drop.
+  * SL/TP gate (owner ruling, card b9f08e6f): NAKED demo orders are
+    forbidden at every tier. An order carrying ``sl`` and/or ``tp`` is
+    forwarded to the broker (``duck_order_submit`` forwards them inline;
+    a session that cannot carry them fails loud). An order with NEITHER
+    is refused (status REJECTED, reason ``broker_naked_order_forbidden``)
+    — there is no opt-out.
+
+Import discipline: ctrader_broker (stdlib-only transport) + adapter model
+types only — same rule as the broker package itself (tests/unit/
+ctrader_broker/test_failclosed.py guards the reverse direction).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from ctrader_broker import BrokerError, BrokerFeedClient
+from ctrader_broker.config import default_socket_path
+
+from .market_data_feed import SymbolInfo, Tick
+from .models import Order, OrderStatus, OrderType, TradeDirection
+
+logger = logging.getLogger("ayumi.broker.broker_feed_adapter")
+
+_ORDER_TIMEOUT_SEC = 30.0
+_INDETERMINATE_REASON = "indeterminate_awaiting_event"
+_TIMEOUT_ESCALATION_THRESHOLD = 3
+# Card 05b0d356: terminal verdicts that win over a stale tracker timeout.
+# An order event that already applied (to THIS pair, or to a sibling pair
+# keyed under the same broker order id) is authoritative — the post-wait
+# timeout block must reconcile against it before downgrading to
+# indeterminate (T0: fill applied 00:30:03Z, orphaned waiter stamped
+# indeterminate at 00:30:33Z with real latency <1s).
+_TERMINAL_ORDER_STATUSES = (
+    OrderStatus.FILLED,
+    OrderStatus.REJECTED,
+    OrderStatus.CANCELLED,
+)
+
+
+def derive_intent_id(*parts: Any) -> str:
+    """Stable broker intent id from a trade intent's identity content
+    (card af0b0301).
+
+    The roster re-dispatches the SAME trade intent on its evaluation
+    cadence while the previous attempt stays unresolved — each dispatch
+    used to mint a fresh broker clientOrderId, so the broker routed a
+    DUPLICATE wire order (T0: USDJPY opened 3× at an exact 30s cadence).
+    Keying the id on the signal's stable content (strategy, symbol,
+    direction, entry/SL/TP) makes every re-dispatch of the same intent
+    collapse onto ONE broker-side intent registry entry: the broker routes
+    the wire request exactly once and hands back the awaited/recorded
+    verdict. Content-equivalence is intentional: a same-content dispatch
+    after RESOLUTION receives the recorded verdict (never a second wire
+    order) — that is the designed duplicate-kill semantics of card
+    af0b0301.
+    """
+    payload = "|".join("" if p is None else str(p) for p in parts)
+    return "sig-" + hashlib.sha1(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _parse_ts(ts: Any) -> Optional[datetime]:
+    if isinstance(ts, (int, float)):
+        return datetime.fromtimestamp(float(ts), tz=timezone.utc)
+    if isinstance(ts, str):
+        try:
+            parsed = datetime.fromisoformat(ts)
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return None  # type: ignore[return-value]
+
+
+_SIDE_BY_VALUE = {1: "buy", 2: "sell"}
+
+
+def _coerce_position_id(value: Any) -> Optional[int]:
+    """Best-effort position-id coercion for close-seam matching (card
+    df83a7e6). Wire payloads carry ints; tolerate numeric strings. None when
+    absent/unusable — an event without a position id can never be resolved
+    to a tracked position."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_fill_like(data: dict) -> bool:
+    """True when an order event carries a terminal-fill verdict (same
+    predicate _apply_order_event maps to OrderStatus.FILLED)."""
+    kind = str(data.get("kind", ""))
+    status = str(data.get("status", "")).lower()
+    return kind == "filled" or status in ("filled", "executed")
+
+
+def _first_number(value: Any) -> Optional[float]:
+    """Float coercion that keeps absence honest (None stays None — never a
+    fabricated 0.0)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+# Card b761beaf: the SDK protoc enums are PLAIN INTS (verified:
+# ``hasattr(ProtoOAOrderType.MARKET, 'name') == False``), so the old
+# ``getattr(order_type, 'name', str(order_type))`` gate turned MARKET
+# (int 1) into the string "1" and refused EVERY order ("broker surface is
+# market open/close only"). Resolve names through the wire-value map
+# first; enum-like objects and raw strings are handled as fallbacks.
+_PROTO_ORDER_TYPE_NAMES = {
+    1: "MARKET",
+    2: "LIMIT",
+    3: "STOP",
+    4: "STOP_LOSS_TAKE_PROFIT",
+    5: "MARKET_RANGE",
+    6: "STOP_LIMIT",
+}
+
+
+def _order_type_name(order_type: Any) -> str:
+    """Resolve an order type to its canonical cTrader name.
+
+    Accepts ``ProtoOAOrderType`` members (plain ints on this SDK), raw
+    wire ints, enum-like objects with ``.name``, and plain strings.
+    """
+    if isinstance(order_type, bool):
+        return str(order_type).strip().upper()
+    if isinstance(order_type, int):
+        return _PROTO_ORDER_TYPE_NAMES.get(order_type, str(order_type).strip().upper())
+    name = getattr(order_type, "name", None)
+    if name is None:
+        try:
+            return _PROTO_ORDER_TYPE_NAMES.get(int(order_type), str(order_type).strip().upper())
+        except (TypeError, ValueError):
+            return str(order_type).strip().upper()
+    return str(name).strip().upper()
+
+
+def _side_to_wire(side: Any) -> str:
+    # ctrader_open_api pb2 enums surface as plain ints (BUY=1, SELL=2);
+    # accept ints, enum-ish objects, and plain strings.
+    if isinstance(side, bool):
+        raise ValueError(f"invalid order side {side!r}")
+    if isinstance(side, int):
+        wire = _SIDE_BY_VALUE.get(side)
+    else:
+        name = getattr(side, "name", None)
+        if name is None:
+            try:
+                wire = _SIDE_BY_VALUE.get(int(side))
+            except (TypeError, ValueError):
+                wire = None
+        else:
+            wire = str(name).strip().lower()
+    if wire not in ("buy", "sell", "long", "short"):
+        raise ValueError(f"invalid order side {side!r}")
+    return wire
+
+
+class BrokerSpotFeed:
+    """Drop-in engine feed: broker-IPC ticks in, broker-routed orders out.
+
+    Implements the OpenApiSpotFeed subset ForwardTestEngine consumes:
+    ``start(auto_subscribe=...)`` / ``stop`` / ``is_running`` /
+    ``symbols`` / ``name_to_id`` / ``resolve_symbol_id`` /
+    ``lots_to_volume`` / ``on_tick`` / ``new_order`` /
+    ``set_kill_switch`` / ``validate_wiring``.
+    """
+
+    #: Engine gate (card b9f08e6f): marks this as a broker-routed feed so
+    #: order paths accept it beside OpenApiSpotFeed.
+    broker_routed = True
+
+    def __init__(
+        self,
+        symbols: list[str],
+        *,
+        socket_path: str | Path | None = None,
+        lot_size: int = 100_000,
+        lot_sizes: dict[str, int] | None = None,
+        pip_size: float = 0.0001,
+        digits: int = 5,
+        order_timeout_s: float = _ORDER_TIMEOUT_SEC,
+        client_factory: Callable[..., Any] | None = None,
+        reconcile_interval_s: float = 30.0,
+    ) -> None:
+        self._symbol_names = [s.upper().replace("/", "") for s in symbols]
+        # Card 0b27abc1 r3: per-symbol lot sizes (units per 1.0 lot,
+        # normalized-name keys) — the engine-side mirror of the broker's
+        # ProtoOASymbolsListRes lotSize (wire authority). A symbol absent
+        # from the map falls back to the scalar ``lot_size`` (100_000 FX
+        # default) and logs LOUD below so a metals-on-default wiring
+        # mistake can never hide.
+        normalized_lots = {
+            str(k).strip().upper().replace("/", ""): int(v)
+            for k, v in (lot_sizes or {}).items()
+        }
+        seen: set[str] = set()
+        self._symbols_by_id: dict[int, SymbolInfo] = {}
+        self._name_to_id: dict[str, int] = {}
+        for idx, name in enumerate(self._symbol_names, start=1):
+            if name in seen:
+                raise ValueError(f"duplicate feed symbol {name!r}")
+            seen.add(name)
+            sid = 10_000 + idx  # engine-local id space; broker uses names
+            effective_lot = normalized_lots.get(name, lot_size)
+            self._symbols_by_id[sid] = SymbolInfo(
+                symbol_id=sid, name=name, pip_size=pip_size,
+                digits=digits, lot_size=effective_lot,
+            )
+            self._name_to_id[name] = sid
+            # r4 (rin r3 LOW-2): warn ONLY for symbols the caller did NOT
+            # map — an explicit lot_sizes entry (even 100_000) is a
+            # deliberate config, not a default; warning on it was noise
+            # that drowned the real wiring-mistake signal.
+            if name not in normalized_lots:
+                logger.warning(
+                    "BrokerSpotFeed: %s lot_size defaulted to 100000 (FX) — "
+                    "verify against the broker's ProtoOASymbolsListRes.lotSize "
+                    "(card 0b27abc1: XAUUSD=100, XAGUSD=5000)", name,
+                )
+        self._socket_path = Path(socket_path) if socket_path else default_socket_path()
+        self._lot_size = lot_size
+        self._order_timeout = order_timeout_s
+        self._client_factory = client_factory or BrokerFeedClient
+        self._client: Any = None
+        self._running = False
+        self._closed = False
+        self._executors_closed = False
+        self._connection_failed = False
+        self._connection_epoch = 0
+        self._tick_callbacks: list[Callable[[Tick], None]] = []
+        # Card df83a7e6: "on_position_closed" carries broker-side close
+        # verdicts for TRACKED positions (close-class order events whose
+        # order id was never engine-submitted, and reconcile-sweep
+        # detections) — the live-mode close path the paper_trader bypass
+        # leaves otherwise unreachable (engine _register_blend_position_
+        # mapping docstring).
+        self._callbacks: dict[str, list[Callable[..., None]]] = {
+            "on_order_filled": [],
+            "on_order_rejected": [],
+            "on_order_cancelled": [],
+            "on_position_closed": [],
+        }
+        # Order-scoped callbacks serialize registration with terminal event
+        # application under _lock. Keys use object identity so pending orders
+        # remain correlated across broker-id assignment/re-keying.
+        self._order_callbacks: dict[int, dict[str, list[Callable[..., None]]]] = {}
+        # Card df83a7e6 close-event seam: position_id → open-position meta
+        # for fills this feed observed. Broker-forged SL/TP close orders
+        # carry NEW order ids (never in _pending), so close-class events are
+        # resolved against THIS set (by position identity, not order id).
+        # Entries are removed on close delivery; the bounded reconcile sweep
+        # (below) is the seam that works against today's broker wire, where
+        # the close execution events are dropped broker-session-side
+        # (broker_order_state._handle_execution_payload unknown-entry branch).
+        self._tracked_positions: dict[int, dict] = {}
+        self._reconcile_interval_s = float(reconcile_interval_s)
+        self._reconcile_stop = threading.Event()
+        self._reconcile_thread: threading.Thread | None = None
+        self._kill_switch: Any = None
+        self._lock = threading.Lock()
+        # order_id → (Order, threading.Event)
+        self._pending: dict[str, tuple[Order, threading.Event]] = {}
+        # fill/reject events that raced ahead of the submit response
+        self._early: dict[str, dict] = {}
+        # Consecutive same-intent waits are tracked so a deduped roster retry
+        # cannot churn silently forever after the first timeout.
+        self._intent_timeout_counts: dict[str, int] = {}
+        # Strategy callbacks run on the IPC reader thread. Keep blocking
+        # order submission off that thread so replies and ticks remain
+        # deliverable while the broker waits for a verdict.
+        self._order_submitter = ThreadPoolExecutor(
+            max_workers=4, thread_name_prefix="broker-order-submit"
+        )
+        self._tick_dispatchers = tuple(
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"broker-tick-{idx}")
+            for idx in range(4)
+        )
+        self._tick_capacity = tuple(threading.BoundedSemaphore(32) for _ in range(4))
+        # Card 24e030b9: order events are applied on an ORDERED single-worker
+        # executor instead of inline on the IPC reader thread. The reader
+        # thread (BrokerFeedClient._read_loop → _handle_frame) also delivers
+        # send-order replies (reply_q correlation) and tick fanout; running
+        # slow fill/reject callbacks inline there serializes verdict
+        # application against reply delivery — at bar closes (N intents + N
+        # verdicts + M ticks in one burst) every concurrent send-order
+        # waiter's measured latency inflates toward its 30s timeout even
+        # when the broker answered instantly (T0: BrokerUnavailableError
+        # "did not answer within timeout" with the broker healthy).
+        # Single worker preserves wire arrival order (verdict authority);
+        # stop()/close() drain/shutdown it like the other feed executors.
+        self._order_event_dispatcher = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="broker-order-events"
+        )
+        # Bench/diagnostic opt-out (card 24e030b9): forces the pre-card
+        # inline application path so the contention window is measurable
+        # A/B. Production default is the dispatched (mitigated) path.
+        self._inline_order_events = (
+            os.environ.get("AYUMI_INLINE_ORDER_EVENTS", "") == "1"
+        )
+
+    # ── Lifecycle ──────────────────────────────────────────────────────────
+
+    def start(self, auto_subscribe: list[str] | None = None) -> bool:
+        if self._running:
+            return True
+        if self._closed:
+            logger.error("BrokerSpotFeed: refusing start after close")
+            return False
+        wanted = [s.upper().replace("/", "") for s in (auto_subscribe or self._symbol_names)]
+        unknown = [s for s in wanted if s not in self._name_to_id]
+        if unknown:
+            logger.error("BrokerSpotFeed: refusing unknown subscribe symbols %s", unknown)
+            return False
+        with self._lock:
+            self._connection_epoch += 1
+            self._connection_failed = False
+        self._client = self._client_factory(
+            socket_path=self._socket_path,
+            on_event=self._on_event,
+            on_disconnect=self._on_disconnect,
+            on_reconnect=self._on_reconnect,
+        )
+        try:
+            # tick + order channels: bars are engine-built from ticks.
+            self._client.subscribe(["tick", "order"], wanted)
+        except BrokerError as exc:
+            logger.critical(
+                "BrokerSpotFeed: broker refused subscription (fail-closed, no "
+                "direct-connect fallback): %s: %s", type(exc).__name__, exc,
+            )
+            self._client = None
+            self._connection_failed = True
+            return False
+        except OSError as exc:
+            logger.critical("BrokerSpotFeed: broker socket unusable at %s: %s",
+                            self._socket_path, exc)
+            self._client = None
+            self._connection_failed = True
+            return False
+        self._running = True
+        logger.info("BrokerSpotFeed: subscribed via broker IPC %s (symbols=%s, "
+                    "client_id=%s) — no direct cTrader session exists",
+                    self._socket_path, wanted, getattr(self._client, "client_id", None))
+        # Card df83a7e6: bounded reconcile sweep — the live seam that detects
+        # broker-side SL/TP closes on today's broker wire (close execution
+        # events are dropped broker-session-side before the hub ever fans
+        # them out). One positions() request per interval on the SAME
+        # persistent IPC connection (RULE #1: no second cTrader session).
+        if self._reconcile_interval_s > 0:
+            self._reconcile_stop.clear()
+            self._reconcile_thread = threading.Thread(
+                target=self._reconcile_loop, name="broker-reconcile", daemon=True,
+            )
+            self._reconcile_thread.start()
+        return True
+
+    def stop(self) -> None:
+        self._running = False
+        # Card df83a7e6: stop the reconcile sweep before tearing the client
+        # down so a sweep in flight cannot race the socket close.
+        self._reconcile_stop.set()
+        thread, self._reconcile_thread = self._reconcile_thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=3)
+        client, self._client = self._client, None
+        # Card 24e030b9: drain queued order events BEFORE failing pending
+        # orders below, so a verdict already in flight from the broker wins
+        # over the synthetic feed_stopped rejection.
+        # Card 24e030b9: drain queued order events BEFORE failing pending
+        # orders below, so a verdict already in flight from the broker wins
+        # over the synthetic feed_stopped rejection. drain_order_events logs
+        # LOUDLY itself if the drain times out (Rin r1 LOW-1).
+        self.drain_order_events(timeout_s=5.0)
+        # Executors belong to the feed object, not one broker connection.
+        # Reconnects reuse them; only close() shuts them down.
+        with self._lock:
+            self._connection_failed = True
+            self._connection_epoch += 1
+        # Close the client first so an in-flight request can fail fast before
+        # pending orders are marked and close() joins the workers.
+        if client is not None:
+            try:
+                client.close()
+            except Exception as exc:  # noqa: BLE001 — shutdown best-effort
+                logger.warning("BrokerSpotFeed: close error: %s", exc)
+        with self._lock:
+            pending = tuple(self._pending.values())
+            for order, event in pending:
+                if order.status not in (OrderStatus.FILLED, OrderStatus.REJECTED):
+                    order.status = OrderStatus.REJECTED
+                    order.reason = "feed_stopped"
+                event.set()
+            self._pending.clear()
+
+    def close(self) -> None:
+        """Permanently close the feed and its feed-lifetime executors."""
+        with self._lock:
+            if self._executors_closed:
+                return
+            self._closed = True
+        self.stop()
+        self._order_submitter.shutdown(wait=True, cancel_futures=True)
+        for dispatcher in self._tick_dispatchers:
+            dispatcher.shutdown(wait=True, cancel_futures=True)
+        self._order_event_dispatcher.shutdown(wait=True, cancel_futures=True)
+        self._executors_closed = True
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 — interpreter shutdown is best-effort
+            logger.debug("BrokerSpotFeed: destructor cleanup failed", exc_info=True)
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    @property
+    def is_connected(self) -> bool:
+        return self._running and self._client is not None
+
+    def _on_disconnect(self, reason: str) -> None:
+        # AC-5 fail-loud; BrokerFeedClient auto-reconnects + re-subscribes.
+        with self._lock:
+            self._connection_failed = True
+            self._connection_epoch += 1
+            disconnect_reason = f"broker_disconnected: {reason}"
+            pending = tuple(self._pending.items())
+            self._pending.clear()
+            for key, (order, event) in pending:
+                if order.status not in (OrderStatus.FILLED, OrderStatus.REJECTED):
+                    order.status = OrderStatus.REJECTED
+                    # Queued submissions have no wire order yet; retain the
+                    # epoch-specific reason so a later reconnect cannot send.
+                    order.reason = (
+                        "stale_submission_epoch"
+                        if key.startswith("pending-")
+                        else disconnect_reason
+                    )
+                event.set()
+        logger.critical(
+            "BrokerSpotFeed: BROKER FEED DISCONNECTED (%s) — in-flight orders "
+            "failed closed; ticks stall until re-subscribe; no direct-connect "
+            "fallback exists (RULE #1)", reason,
+        )
+
+    def _on_reconnect(self, result: dict) -> None:
+        with self._lock:
+            self._connection_failed = False
+            self._connection_epoch += 1
+        logger.warning("BrokerSpotFeed: broker feed RECOVERED (client_id=%s)",
+                       result.get("client_id"))
+
+    # ── Symbol surface ─────────────────────────────────────────────────────
+
+    @property
+    def symbols(self) -> dict[int, SymbolInfo]:
+        return self._symbols_by_id
+
+    @property
+    def name_to_id(self) -> dict[str, int]:
+        return self._name_to_id
+
+    def resolve_symbol_id(self, name: str) -> int:
+        key = str(name).upper().replace("/", "")
+        sid = self._name_to_id.get(key)
+        if sid is None:
+            raise ValueError(
+                f"Symbol '{name}' not found. Known: {sorted(self._name_to_id.keys())}"
+            )
+        return sid
+
+    def lots_to_volume(self, symbol_id: int, lots: float) -> int:
+        # Card 0b27abc1 r3: PER-SYMBOL lot size (info.lot_size); the
+        # scalar _lot_size survives only as the unknown-symbol fallback.
+        info = self._symbols_by_id.get(symbol_id)
+        lot = info.lot_size if info is not None else self._lot_size
+        return int(lots * lot)
+
+    def set_kill_switch(self, kill_switch: Any) -> None:
+        self._kill_switch = kill_switch
+
+    def validate_wiring(self) -> None:
+        """No-op: wiring is validated structurally at subscribe time."""
+
+    def get_tick(self, symbol_name: str) -> Optional[Tick]:
+        return None  # engine paths use the tick callback stream
+
+    # ── Tick fan-in ────────────────────────────────────────────────────────
+
+    def on_tick(self, callback: Callable[[Tick], None]) -> None:
+        self._tick_callbacks.append(callback)
+
+    def register_callback(
+        self,
+        event_name: str,
+        fn: Callable[..., None],
+        *,
+        order: Order | None = None,
+    ) -> None:
+        """Register a global or atomically order-scoped callback.
+
+        Order-scoped registration and terminal event application share
+        _lock. If the order is already terminal, the matching callback is
+        replayed after releasing the lock; otherwise it is stored by Order
+        identity until the terminal event dispatch consumes it.
+        """
+        callback_now = False
+        with self._lock:
+            if order is None:
+                existing = self._callbacks.setdefault(event_name, [])
+                if fn not in existing:
+                    existing.append(fn)
+                return
+
+            terminal_event = {
+                OrderStatus.FILLED: "on_order_filled",
+                OrderStatus.REJECTED: "on_order_rejected",
+                OrderStatus.CANCELLED: "on_order_cancelled",
+            }.get(order.status)
+            if terminal_event == event_name:
+                callback_now = True
+            elif terminal_event is None:
+                by_event = self._order_callbacks.setdefault(id(order), {})
+                existing = by_event.setdefault(event_name, [])
+                if fn not in existing:
+                    existing.append(fn)
+
+        if callback_now:
+            self._invoke_order_callback(event_name, fn, order, {})
+
+    def register_order_callbacks_atomic(
+        self, callbacks: dict[str, Callable[..., None]], order: Order
+    ) -> None:
+        """Install all callbacks while terminal-state application is locked."""
+        replay: tuple[str, Callable[..., None]] | None = None
+        with self._lock:
+            terminal_event = {
+                OrderStatus.FILLED: "on_order_filled",
+                OrderStatus.REJECTED: "on_order_rejected",
+                OrderStatus.CANCELLED: "on_order_cancelled",
+            }.get(order.status)
+            if terminal_event is not None:
+                callback = callbacks.get(terminal_event)
+                if callback is not None:
+                    replay = (terminal_event, callback)
+            else:
+                by_event = self._order_callbacks.setdefault(id(order), {})
+                for event_name, callback in callbacks.items():
+                    existing = by_event.setdefault(event_name, [])
+                    if callback not in existing:
+                        existing.append(callback)
+        if replay is not None:
+            self._invoke_order_callback(replay[0], replay[1], order, {})
+
+    def _invoke_order_callback(
+        self,
+        event_name: str,
+        callback: Callable[..., None],
+        order: Order,
+        data: dict,
+    ) -> None:
+        try:
+            callback(order, data)
+        except Exception:  # noqa: BLE001 — one observer must not break IPC
+            logger.exception(
+                "BrokerSpotFeed: %s callback raised for order %s",
+                event_name,
+                getattr(order, "order_id", ""),
+            )
+
+    def _emit_order_callback(self, event_name: str, order: Order, data: dict) -> None:
+        with self._lock:
+            callbacks = list(self._callbacks.get(event_name, ()))
+            by_event = self._order_callbacks.get(id(order), {})
+            callbacks.extend(by_event.get(event_name, ()))
+            if event_name in by_event:
+                self._order_callbacks.pop(id(order), None)
+        for callback in callbacks:
+            self._invoke_order_callback(event_name, callback, order, data)
+
+    def _on_event(self, kind: str, data: dict) -> None:
+        if kind == "tick":
+            self._dispatch_tick(data)
+        elif kind == "order":
+            # Card 24e030b9: keep verdict application off the reader thread
+            # (ordered single worker — wire arrival order preserved). See
+            # the executor comment in __init__ for the contention window.
+            if self._inline_order_events:
+                self._dispatch_order_event(data)
+                return
+            try:
+                self._order_event_dispatcher.submit(
+                    self._safe_dispatch_order_event, data
+                )
+            except RuntimeError:
+                # Executor already shut down (post-close teardown) — inline
+                # fallback can never lose a verdict to a missing queue.
+                self._safe_dispatch_order_event(data)
+        # "bar"/"positions": engine builds bars from ticks; positions fanout
+        # unused by this adapter (positions channel not subscribed).
+
+    def _safe_dispatch_order_event(self, data: dict) -> None:
+        """Apply one order event on the dispatcher worker; failures are
+        logged LOUDLY instead of dying silently on the worker thread."""
+        try:
+            self._dispatch_order_event(data)
+        except Exception:  # noqa: BLE001 — one event must not kill the worker
+            logger.exception("BrokerSpotFeed: order-event application failed (loud)")
+
+    def drain_order_events(self, timeout_s: float = 5.0) -> bool:
+        """Block until every queued order event has been applied.
+
+        Returns True when the queue drained (or dispatch is disabled /
+        already shut down), False on timeout or when the CALLER runs on the
+        dispatcher worker itself (a worker can never join its own executor
+        — callers there must use the queue's own completion semantics).
+        """
+        if self._inline_order_events:
+            return True
+        if threading.current_thread().name.startswith("broker-order-events"):
+            return False
+        try:
+            self._order_event_dispatcher.submit(lambda: None).result(
+                timeout=timeout_s
+            )
+            return True
+        except RuntimeError:
+            return True  # shut down: shutdown(wait=True) already drained
+        except Exception:  # noqa: BLE001 — timeout, interpreter teardown
+            # Card 24e030b9 (Rin r1 LOW-1): a drain timeout means queued verdicts
+            # can be silently cancelled by close()'s shutdown(cancel_futures=True)
+            # — log LOUDLY so the potential loss is visible. Two cases are NOT
+            # failures and must stay quiet: the caller-on-worker False above (no
+            # executor join happens), and teardown where the executor workers are
+            # already gone (no workers ⇒ no queued verdicts exist to lose; this
+            # covers GC'd feeds during interpreter shutdown, where
+            # sys.is_finalizing() is still False after threading._register_atexit
+            # joined the workers).
+            if sys.is_finalizing() or not any(
+                t.is_alive() and t.name.startswith("broker-order-events")
+                for t in threading.enumerate()
+            ):
+                return False
+            with self._lock:
+                pending_n = len(self._pending)
+            logger.error(
+                "BrokerSpotFeed: order-event drain TIMED OUT after %.1fs; "
+                "up to %d queued verdict(s) may be dropped by executor "
+                "shutdown (pending orders will be failed feed_stopped)",
+                timeout_s,
+                pending_n,
+            )
+            return False
+
+    def _dispatch_tick(self, data: dict) -> None:
+        symbol = str(data.get("symbol", "")).upper().replace("/", "")
+        sid = self._name_to_id.get(symbol)
+        if sid is None:
+            logger.error("BrokerSpotFeed: tick for unsubscribed symbol %r rejected", symbol)
+            return
+        bid = data.get("bid")
+        ask = data.get("ask")
+        price = data.get("price")
+        if bid is None:
+            bid = price
+        if ask is None:
+            ask = price
+        if bid is None or ask is None:
+            logger.error("BrokerSpotFeed: malformed tick (no bid/ask) for %s rejected", symbol)
+            return
+        ts = _parse_ts(data.get("ts", data.get("timestamp")))
+        tick = Tick(
+            symbol_id=sid,
+            bid=float(bid),
+            ask=float(ask),
+            timestamp=ts or datetime.now(timezone.utc),
+        )
+        shard = sid % len(self._tick_dispatchers)
+        dispatcher = self._tick_dispatchers[shard]
+        capacity = self._tick_capacity[shard]
+        for cb in list(self._tick_callbacks):
+            if not capacity.acquire(blocking=False):
+                logger.warning(
+                    "BrokerSpotFeed: dropping tick under callback backpressure "
+                    "(shard=%d symbol=%s depth=32)", shard, symbol,
+                )
+                continue
+            dispatcher.submit(self._run_tick_callback, cb, tick, capacity)
+
+    @staticmethod
+    def _run_tick_callback(
+        cb: Callable[[Tick], None], tick: Tick, capacity: threading.BoundedSemaphore
+    ) -> None:
+        try:
+            cb(tick)
+        except Exception:  # noqa: BLE001 — one bad consumer must not kill the stream
+            logger.exception("BrokerSpotFeed: tick callback raised")
+        finally:
+            capacity.release()
+
+    # ── Orders (routed on THE broker session) ─────────────────────────────
+
+    def new_order(
+        self,
+        symbol_id: int,
+        side: Any,
+        volume: int,
+        *,
+        order_type: Any = OrderType.MARKET,
+        price: float | None = None,
+        sl: float | None = None,
+        tp: float | None = None,
+        time_in_force: Any = None,
+        comment: str = "",
+        timeout: float | None = None,
+        intent_id: str | None = None,
+    ) -> Order:
+        info = self._symbols_by_id.get(symbol_id)
+        if info is None:
+            raise ValueError(f"unknown symbol_id {symbol_id}")
+        wire_side = _side_to_wire(side)
+        direction = TradeDirection.LONG if wire_side in ("buy", "long") else TradeDirection.SHORT
+        ot_name = _order_type_name(order_type)
+        if ot_name not in ("MARKET", "LIMIT"):
+            # Card b761beaf: MARKET and LIMIT are the supported surface;
+            # anything else is refused LOUD (no silent coercion to market).
+            order = self._make_order(info, direction, ot_name, volume, price, sl, tp, comment)
+            order.status = OrderStatus.REJECTED
+            order.reason = f"broker_order_type_unsupported: {ot_name}"
+            logger.error("BrokerSpotFeed: %s order refused (broker surface is "
+                         "market + limit only)", ot_name)
+            return order
+        if ot_name == "LIMIT" and (price is None or float(price) <= 0):
+            order = self._make_order(info, direction, ot_name, volume, price, sl, tp, comment)
+            order.status = OrderStatus.REJECTED
+            order.reason = "broker_limit_price_required"
+            logger.error("BrokerSpotFeed: LIMIT order for %s refused — a "
+                         "positive limit price is required", info.name)
+            return order
+
+        order = self._make_order(info, direction, ot_name, volume, price, sl, tp, comment)
+        if sl is None and tp is None:
+            # Owner ruling (card b9f08e6f): naked orders are NOT acceptable
+            # at any tier. duck_order_submit forwards inline sl/tp, so a
+            # protected order submits cleanly; an unprotected one fails
+            # closed here. No opt-out exists.
+            order.status = OrderStatus.REJECTED
+            order.reason = "broker_naked_order_forbidden"
+            logger.error(
+                "BrokerSpotFeed: order for %s REFUSED — naked orders are "
+                "forbidden (owner ruling); signal must carry sl and/or tp",
+                info.name,
+            )
+            return order
+
+        params: dict[str, Any] = {
+            "action": "open",
+            "symbol": info.name,
+            "side": wire_side,
+            "type": "market" if ot_name == "MARKET" else "limit",
+            # Card 0b27abc1 r3: lots via the PER-SYMBOL lot size (matches
+            # lots_to_volume and _make_order on this instance).
+            "volume_lots": volume / info.lot_size,
+            "comment": comment or "engine-cb3",
+        }
+        if ot_name == "LIMIT":
+            params["price"] = float(price)
+        if sl is not None:
+            params["sl"] = float(sl)
+        if tp is not None:
+            params["tp"] = float(tp)
+        # Card af0b0301: forward the stable intent id when the caller
+        # derived one — the broker-side registry dedupes re-dispatches of
+        # the same trade intent (no second wire order, ever).
+        if intent_id:
+            params["intent_id"] = str(intent_id)
+
+        placeholder = f"pending-{id(order)}-{params['volume_lots']}"
+        event = threading.Event()
+        with self._lock:
+            connection_epoch = self._connection_epoch
+            self._pending[placeholder] = (order, event)
+        try:
+            self._order_submitter.submit(
+                self._submit_and_await,
+                order,
+                event,
+                placeholder,
+                params,
+                timeout or self._order_timeout,
+                intent_id,
+                connection_epoch,
+            )
+        except RuntimeError as exc:
+            with self._lock:
+                self._pending.pop(placeholder, None)
+                if order.status not in (OrderStatus.FILLED, OrderStatus.REJECTED):
+                    order.status = OrderStatus.REJECTED
+                    order.reason = f"feed_stopped: {exc}"
+                event.set()
+            logger.error("BrokerSpotFeed: order submit unavailable: %s", exc)
+        return order
+
+    def _submit_and_await(
+        self,
+        order: Order,
+        event: threading.Event,
+        placeholder: str,
+        params: dict[str, Any],
+        wait_s: float,
+        intent_id: str | None,
+        connection_epoch: int,
+    ) -> None:
+        """Submit and await one order without occupying a tick worker."""
+        def reject_stale_locked() -> bool:
+            if order.status in (OrderStatus.FILLED, OrderStatus.REJECTED):
+                event.set()
+                return False
+            order.status = OrderStatus.REJECTED
+            order.reason = "stale_submission_epoch"
+            event.set()
+            return True
+
+        try:
+            with self._lock:
+                client = self._client
+                stale = (
+                    client is None
+                    or self._connection_failed
+                    or self._connection_epoch != connection_epoch
+                )
+                if stale:
+                    reject_stale_locked()
+                    return
+
+            # The epoch check immediately before the wire call prevents a
+            # queued task from sending after disconnect/reconnect.
+            result = client.send_order(params, timeout_s=wait_s)
+            with self._lock:
+                if (
+                    self._connection_failed
+                    or self._connection_epoch != connection_epoch
+                    or self._client is not client
+                ):
+                    reject_stale_locked()
+                    return
+            order_id = str(result.get("order_id", "") or "")
+            accepted = bool(result.get("accepted", bool(order_id))) and bool(order_id)
+            if not accepted:
+                with self._lock:
+                    if order.status not in (OrderStatus.FILLED, OrderStatus.REJECTED):
+                        order.status = OrderStatus.REJECTED
+                        order.reason = str(result.get("status") or "submit_refused")
+                logger.error("BrokerSpotFeed: broker refused order (status=%s)", order.reason)
+                return
+
+            order.order_id = order_id
+            with self._lock:
+                self._pending.pop(placeholder, None)
+                # Re-check the epoch after the send await before publishing
+                # the order id or accepting an early terminal event.
+                if (
+                    self._connection_failed
+                    or self._connection_epoch != connection_epoch
+                    or self._client is not client
+                ):
+                    reject_stale_locked()
+                    return
+                early = self._early.pop(order_id, None)
+                # Card 05b0d356: a duplicate dispatch resolved by the
+                # broker-side intent registry returns the SAME verdict
+                # dict (same order_id) to every waiter. The second
+                # registration used to blindly REPLACE the pair already
+                # keyed under the wire order id, orphaning the first
+                # waiter's event (T0 00:30:03Z: two same-intent dispatches,
+                # one hub order event, one orphan timed out 'indeterminate'
+                # at 00:30:33Z). When the keyed sibling is ALREADY terminal,
+                # mirror its applied verdict onto THIS order and wake THIS
+                # waiter instead of displacing it — no second callback
+                # emission (the wire event fired on_order_filled exactly
+                # once for the pair that consumed it).
+                existing = self._pending.get(order_id)
+                if (
+                    existing is not None
+                    and existing[0] is not order
+                    and existing[0].status in _TERMINAL_ORDER_STATUSES
+                ):
+                    if early is not None:
+                        logger.info(
+                            "BrokerSpotFeed: duplicate early event for order %s "
+                            "dropped — verdict already applied to keyed dispatch",
+                            order_id,
+                        )
+                    self._mirror_terminal_locked(order, existing[0], event)
+                    callback_event = None
+                else:
+                    self._pending[order_id] = (order, event)
+                    if early is not None:
+                        callback_event = self._apply_order_event(order, event, early)
+                        if callback_event == "on_order_filled" and getattr(order, "position_id", None):
+                            self._tracked_positions[int(order.position_id)] = {
+                                "order_id": order_id,
+                                "symbol": getattr(order, "symbol", ""),
+                                "entry_price": getattr(order, "filled_price", None),
+                                "direction": getattr(order, "direction", None),
+                                "opened_monotonic": time.monotonic(),
+                            }
+                    else:
+                        callback_event = None
+
+            if callback_event is not None:
+                self._emit_order_callback(callback_event, order, early)
+
+            timed_out = not event.wait(wait_s)
+            with self._lock:
+                # Fail-closed epoch precedence is UNCHANGED (card 05b0d356):
+                # a stale submission after disconnect/reconnect is rejected
+                # BEFORE any reconciliation — a resolved order is never
+                # resurrected past a connection epoch change.
+                if (
+                    self._connection_failed
+                    or self._connection_epoch != connection_epoch
+                ):
+                    reject_stale_locked()
+                    self._pending.pop(order_id, None)
+                    return
+                if timed_out:
+                    # Card 05b0d356: reconcile against APPLIED order events
+                    # BEFORE downgrading. The timed_out flag was decided
+                    # outside this lock, and the wire order's verdict may
+                    # already have applied — to THIS pair (the event raced
+                    # the wait boundary) or to a sibling pair keyed under
+                    # the same broker order id (duplicate dispatch whose
+                    # registration displaced this pair). An applied verdict
+                    # wins; only a genuinely unapplied order downgrades to
+                    # indeterminate (real stalls are never masked).
+                    if self._reconcile_applied_locked(order, order_id, event):
+                        if intent_id:
+                            self._intent_timeout_counts.pop(str(intent_id), None)
+                    else:
+                        if intent_id:
+                            intent_key = str(intent_id)
+                            count = self._intent_timeout_counts.get(intent_key, 0) + 1
+                            self._intent_timeout_counts[intent_key] = count
+                            if count >= _TIMEOUT_ESCALATION_THRESHOLD:
+                                logger.error(
+                                    "BrokerSpotFeed: escalation — intent %s has %d "
+                                    "consecutive terminal-event timeouts (deduped retry "
+                                    "loop requires operator investigation)",
+                                    intent_key, count,
+                                )
+                        # Indeterminate semantics mirror OpenApiSpotFeed (card ce6de98d):
+                        # the fill may still arrive via a later order event.
+                        order.reason = _INDETERMINATE_REASON
+                        logger.warning(
+                            "BrokerSpotFeed: no fill/reject event within %.1fs for order %s "
+                            "(status left PENDING, indeterminate)", wait_s, order_id,
+                        )
+                elif intent_id:
+                    self._intent_timeout_counts.pop(str(intent_id), None)
+        except BrokerError as exc:
+            with self._lock:
+                if order.status not in (OrderStatus.FILLED, OrderStatus.REJECTED):
+                    order.status = OrderStatus.REJECTED
+                    order.reason = f"{type(exc).__name__}: {exc}"
+            logger.error("BrokerSpotFeed: order submit failed (fail-closed): %s", order.reason)
+        except OSError as exc:
+            with self._lock:
+                if order.status not in (OrderStatus.FILLED, OrderStatus.REJECTED):
+                    order.status = OrderStatus.REJECTED
+                    order.reason = f"broker_socket_error: {exc}"
+            logger.error("BrokerSpotFeed: order submit socket error: %s", order.reason)
+        except Exception as exc:  # noqa: BLE001 — preserve errors on the Order
+            with self._lock:
+                if order.status not in (OrderStatus.FILLED, OrderStatus.REJECTED):
+                    order.status = OrderStatus.REJECTED
+                    order.reason = f"{type(exc).__name__}: {exc}"
+            logger.exception("BrokerSpotFeed: order submit failed unexpectedly")
+        finally:
+            if order.status is OrderStatus.REJECTED:
+                event.set()
+            with self._lock:
+                self._pending.pop(placeholder, None)
+
+    @staticmethod
+    def _make_order(info: SymbolInfo, direction: Any, ot_name: str, volume: int,
+                    price: float | None, sl: float | None, tp: float | None,
+                    comment: str) -> Order:
+        # Card b761beaf: resolved canonical name drives the model mapping
+        # (LIMIT → OrderType.LIMIT; MARKET → OrderType.MARKET; unsupported
+        # names fall back to LIMIT — the order is rejected before this
+        # mapping can reach the broker).
+        return Order(
+            order_id="",
+            symbol=info.name,
+            direction=direction,
+            order_type=OrderType.MARKET if ot_name == "MARKET" else OrderType.LIMIT,
+            volume=volume / info.lot_size,
+            price=price,
+            stop_loss=sl,
+            take_profit=tp,
+            comment=comment or "",
+        )
+
+    def _emit_position_closed(self, payload: dict) -> None:
+        """Fan out one close verdict for a TRACKED position (card df83a7e6).
+
+        Callbacks run OUTSIDE the adapter lock: a consumer that re-enters
+        the feed (order submission, registration) must not deadlock against
+        a concurrent fill applying under the same lock.
+        """
+        with self._lock:
+            callbacks = list(self._callbacks.get("on_position_closed", ()))
+        logger.info(
+            "BrokerSpotFeed: position close surfaced: position_id=%s reason=%s "
+            "closed_price=%s closed_pnl=%s",
+            payload.get("position_id"), payload.get("reason"),
+            payload.get("closed_price"), payload.get("closed_pnl"),
+        )
+        for callback in callbacks:
+            try:
+                callback(payload)
+            except Exception:  # noqa: BLE001 — one observer must not break IPC
+                logger.exception("BrokerSpotFeed: on_position_closed callback raised")
+
+    # ── Reconcile sweep (card df83a7e6) ────────────────────────────────────
+
+    def _reconcile_loop(self) -> None:
+        """Periodic tracked-position sweep against the broker snapshot.
+
+        Bounded by construction: ONE positions() request per interval on the
+        persistent feed connection, timeout-capped; failures are contained
+        (LOUD log, sweep continues — a broker restart must not kill the feed
+        or the sweeper).
+        """
+        interval = max(1.0, self._reconcile_interval_s)
+        while not self._reconcile_stop.wait(interval):
+            try:
+                self._reconcile_once()
+            except Exception:  # noqa: BLE001 — the sweep never kills the feed
+                logger.exception("BrokerSpotFeed: reconcile sweep failed (contained)")
+
+    def _reconcile_once(self) -> list[dict]:
+        """Run ONE reconcile pass; return the close payloads dispatched.
+
+        Lock discipline (the concurrent close+fill edge): the adapter lock
+        is taken ONLY for short state copies/mutations — the positions()
+        wire call runs entirely OUTSIDE it, so a fill applying under the
+        lock while the sweep waits on the socket cannot deadlock, and a
+        fill landing mid-sweep re-registers its position before the lock-
+        guarded absence decision can drop it.
+        """
+        client = self._client
+        if client is None or not self._running:
+            return []
+        with self._lock:
+            candidates = {
+                pid: dict(meta) for pid, meta in self._tracked_positions.items()
+            }
+        if not candidates:
+            return []
+        snap = client.request("positions", {}, timeout_s=30.0)
+        rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
+        live_ids = {str(r.get("position_id")) for r in rows}
+        # Grace window: a position must have survived at least two sweep
+        # intervals before its absence is believed — a fill whose broker
+        # position is not visible YET (submit/fill race) is never a close.
+        grace_s = max(2.0 * self._reconcile_interval_s, 60.0)
+        now = time.monotonic()
+        closed: list[tuple[int, dict]] = []
+        with self._lock:
+            for pid, meta in candidates.items():
+                if str(pid) in live_ids:
+                    continue
+                if now - float(meta.get("opened_monotonic", 0.0)) < grace_s:
+                    continue
+                if self._tracked_positions.pop(pid, None) is not None:
+                    closed.append((pid, meta))
+        payloads: list[dict] = []
+        for pid, meta in closed:
+            payload = {
+                "position_id": pid,
+                "order_id": str(meta.get("order_id", "") or ""),
+                "symbol": meta.get("symbol", ""),
+                "entry_price": meta.get("entry_price"),
+                "direction": meta.get("direction"),
+                "closed_price": None,
+                "closed_pnl": None,
+                "reason": "reconcile_absent",
+            }
+            payloads.append(payload)
+            self._emit_position_closed(payload)
+        return payloads
+
+    def _dispatch_order_event(self, data: dict) -> None:
+        oid = str(data.get("order_id", "") or "")
+        if not oid:
+            logger.error("BrokerSpotFeed: order event without order_id rejected")
+            return
+        close_payload: dict | None = None
+        order: Order | None = None
+        callback_event: str | None = None
+        with self._lock:
+            entry = self._pending.get(oid)
+            if entry is None:
+                # Card df83a7e6 close-event seam: an event for an order id
+                # this feed never submitted is a BROKER-FORGED close (SL/TP
+                # hit) when its position_id matches a tracked open position,
+                # the id differs from the tracked entry's own order id (equal
+                # id ⇒ redelivery of the entry fill itself), and the event is
+                # fill-like. Surface it as on_position_closed instead of
+                # parking it forever in _early (pre-fix behavior — the live
+                # close path never ran because such events never surfaced).
+                pid = _coerce_position_id(data.get("position_id"))
+                tracked = self._tracked_positions.get(pid) if pid is not None else None
+                if (
+                    tracked is not None
+                    and oid != str(tracked.get("order_id", "") or "")
+                    and _is_fill_like(data)
+                ):
+                    self._tracked_positions.pop(pid, None)
+                    close_payload = {
+                        "position_id": pid,
+                        "order_id": oid,
+                        "symbol": tracked.get("symbol", ""),
+                        "entry_price": tracked.get("entry_price"),
+                        "direction": tracked.get("direction"),
+                        "closed_price": _first_number(data.get("filled_price")),
+                        "closed_pnl": _first_number(
+                            data.get("closed_pnl", data.get("pnl"))
+                        ),
+                        "reason": "broker_close_event",
+                    }
+                    logger.info(
+                        "BrokerSpotFeed: broker-forged close surfaced "
+                        "(position_id=%s close_order_id=%s)", pid, oid,
+                    )
+                else:
+                    if tracked is not None:
+                        # A rejected/cancelled close leaves the position
+                        # open — LOUD, then park (no state change).
+                        logger.warning(
+                            "BrokerSpotFeed: non-fill close-class event for "
+                            "tracked position %s (order_id=%s) — position "
+                            "kept open", pid, oid,
+                        )
+                    self._early[oid] = data
+                    return
+            else:
+                order, event = entry
+                # Keep disconnect fail-closed terminal state authoritative. The
+                # event and disconnect are serialized under the same lock.
+                callback_event = self._apply_order_event(order, event, data)
+                # Card df83a7e6: a FILLED verdict with a position id registers
+                # a tracked open position (this feed only submits opens) — the
+                # identity close-class events and the reconcile sweep resolve
+                # against.
+                if callback_event == "on_order_filled" and getattr(order, "position_id", None):
+                    self._tracked_positions[int(order.position_id)] = {
+                        "order_id": oid,
+                        "symbol": getattr(order, "symbol", ""),
+                        "entry_price": getattr(order, "filled_price", None),
+                        "direction": getattr(order, "direction", None),
+                        "opened_monotonic": time.monotonic(),
+                    }
+        if close_payload is not None:
+            self._emit_position_closed(close_payload)
+        elif callback_event is not None:
+            self._emit_order_callback(callback_event, order, data)
+
+    def _reconcile_applied_locked(
+        self, order: Order, order_id: str, event: threading.Event
+    ) -> bool:
+        """Card 05b0d356: reconcile a timed-out waiter against applied verdicts.
+
+        Called under ``self._lock`` from the post-wait timeout branch ONLY.
+        Returns True when an already-applied verdict wins over the stale
+        timeout (order goes home terminal, never indeterminate):
+
+        * same-pair race — ``order.status`` is already terminal: the order
+          event applied between ``event.wait``'s timeout decision and this
+          lock (the flag is stale, the verdict is not);
+        * displaced-pair race (the T0 journal shape) — the pair currently
+          keyed under ``order_id`` is a SIBLING dispatch whose verdict
+          already applied: the single hub order event resolved it, leaving
+          this waiter's event unset; the applied verdict is mirrored onto
+          THIS order.
+
+        A genuinely unapplied order (real stall: no event anywhere) returns
+        False and the caller downgrades to indeterminate as before.
+        """
+        if order.status in _TERMINAL_ORDER_STATUSES:
+            event.set()
+            return True
+        entry = self._pending.get(order_id)
+        if entry is not None and entry[0] is not order:
+            sibling = entry[0]
+            if sibling.status in _TERMINAL_ORDER_STATUSES:
+                self._mirror_terminal_locked(order, sibling, event)
+                return True
+        return False
+
+    def _mirror_terminal_locked(
+        self, dst: Order, src: Order, event: threading.Event
+    ) -> None:
+        """Mirror a sibling dispatch's applied terminal verdict onto ``dst``.
+
+        Called under ``self._lock``. The wire order resolved once — this
+        duplicate waiter receives the SAME terminal state (status, fill
+        fields, reason) and its event is set so ``event.wait`` returns
+        True. NO callback emission runs here: the wire event already fired
+        ``on_order_filled`` exactly once for the pair that consumed it.
+        """
+        dst.status = src.status
+        dst.reason = getattr(src, "reason", None)
+        dst.filled_price = src.filled_price
+        dst.position_id = src.position_id
+        dst.filled_at = src.filled_at
+        event.set()
+        logger.info(
+            "BrokerSpotFeed: duplicate dispatch reconciled — order %s mirrors "
+            "terminal verdict %s already applied to the keyed dispatch",
+            getattr(dst, "order_id", ""),
+            getattr(dst.status, "value", dst.status),
+        )
+
+    def _apply_order_event(
+        self, order: Order, event: threading.Event, data: dict
+    ) -> str | None:
+        if order.status is OrderStatus.REJECTED:
+            event.set()
+            return None
+        if order.status is OrderStatus.FILLED:
+            event.set()
+            return None
+        kind = str(data.get("kind", ""))
+        status = str(data.get("status", "")).lower()
+        if kind == "filled" or status in ("filled", "executed"):
+            order.status = OrderStatus.FILLED
+            order.filled_at = datetime.now(timezone.utc)
+            fp = data.get("filled_price")
+            order.filled_price = float(fp) if fp is not None else None
+            pid = data.get("position_id")
+            order.position_id = int(pid) if pid is not None else None
+            # Card 05b0d356: a real fill verdict clears any stale tracker
+            # stamp — a fill that arrives after the wait window (the
+            # indeterminate downgrade) must not carry the indeterminate
+            # reason onto its FILLED state.
+            order.reason = None
+            callback_event = "on_order_filled"
+        elif kind in ("cancelled", "canceled") or status in ("cancelled", "canceled"):
+            order.status = OrderStatus.CANCELLED
+            order.reason = str(data.get("reason") or data.get("status") or f"kind={kind}")
+            callback_event = "on_order_cancelled"
+        else:
+            order.status = OrderStatus.REJECTED
+            order.reason = str(data.get("reason") or data.get("status") or f"kind={kind}")
+            callback_event = "on_order_rejected"
+        event.set()
+        logger.info(
+            "order event applied: order_id=%s status=%s position_id=%s",
+            getattr(order, "order_id", ""),
+            order.status.value,
+            getattr(order, "position_id", None),
+        )
+        return callback_event

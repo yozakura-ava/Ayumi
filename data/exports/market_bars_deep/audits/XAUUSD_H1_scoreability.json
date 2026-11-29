@@ -1,0 +1,23 @@
+{
+  "schema": "xauusd_h1_scoreability_v1",
+  "card": "211aed5f-0065-451f-8130-7ab68e6a65be",
+  "tracked_export": "/home/<user>/projects/Ayumi/wt/211aed5f-m30-h1/data/exports/market_bars_deep/XAUUSD_H1_full.csv",
+  "n_bars": 15003,
+  "covered_window_utc": {
+    "first": "2024-04-08 11:00:00",
+    "last": "2026-10-26 20:00:00"
+  },
+  "scoreability_tracked": {
+    "n_bars": 15003,
+    "admission_floor_h1": 8000,
+    "admission_pass": true,
+    "holdout_frac": 0.2,
+    "holdout_bars": 3000,
+    "wf_bars": 12003,
+    "wf_windows": 5,
+    "window_bars": 2400,
+    "test_bars_per_window": 360,
+    "verdict": "scoreable_but_thin: passes the floor but per-window depth is a small fraction of the M15 lane's \u2014 expect wide per-window confidence intervals; treat go/no-go as advisory"
+  },
+  "note": "card brief: 15k bars vs 8,000-bar floor leaves thin WF windows (~1-2 by the brief's shorthand; formally the validator still slices 5 windows of wf_bars/5 each \u2014 see window_bars/test_bars_per_window for the real depth). Verdict recorded here; H1 XAUUSD is NOT forced into any fanout wave by this card."
+}

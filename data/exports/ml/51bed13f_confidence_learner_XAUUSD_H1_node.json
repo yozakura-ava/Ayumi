@@ -1,0 +1,99 @@
+{
+  "card": "51bed13f-a5d3-43c2-ba62-99b7f4e6e7dd",
+  "sprint": "2026-10-26-ayumi-running-state phase 3",
+  "symbol": "XAUUSD",
+  "timeframe": "H1",
+  "data_source": "market_bars (TimescaleDB) -> CSV export -> node-local copy",
+  "csv_path": "/home/<user>/projects/Ayumi/data/forex/historical/XAUUSD_H1.csv",
+  "data_window": {
+    "first_bar": "2025-12-18 11:00:00",
+    "last_bar": "2026-10-26 16:00:00",
+    "n_bars": 5020
+  },
+  "execution": {
+    "host": "ava-worker-local",
+    "mode": "cpu-only",
+    "gpu_used": false
+  },
+  "generated_at_utc": "2026-10-26T19:29:34.873117+00:00",
+  "n_labeled_trades": 603,
+  "train_size": 482,
+  "test_size": 121,
+  "test_win_rate": 0.35537190082644626,
+  "test_accuracy": 0.6115702479338843,
+  "test_brier": 0.23849527713638938,
+  "top_features": [
+    [
+      "stoch_k",
+      0.10225463274761991
+    ],
+    [
+      "price_vs_sma9",
+      0.08587349797215017
+    ],
+    [
+      "price_vs_sma50",
+      0.08025600854018336
+    ],
+    [
+      "stoch_d",
+      0.07462581017618133
+    ],
+    [
+      "atr_14",
+      0.07231780840772124
+    ],
+    [
+      "bb_pct_b",
+      0.06078733198958555
+    ],
+    [
+      "macd",
+      0.05605705489913913
+    ],
+    [
+      "atr_50",
+      0.04844859095154921
+    ],
+    [
+      "rsi",
+      0.04773185348878997
+    ],
+    [
+      "macd_signal",
+      0.04251722202511751
+    ]
+  ],
+  "learned_weights": {
+    "atr_14": 0.07231780840772124,
+    "atr_50": 0.04844859095154921,
+    "atr_ratio": 0.040122483155698496,
+    "vol_pct": 0.04096208298506457,
+    "rsi": 0.04773185348878997,
+    "roc": 0.03828694224045464,
+    "stoch_k": 0.10225463274761991,
+    "stoch_d": 0.07462581017618133,
+    "macd": 0.05605705489913913,
+    "macd_signal": 0.04251722202511751,
+    "macd_hist": 0.036940061274613814,
+    "bb_pct_b": 0.06078733198958555,
+    "bb_width": 0.03320173307494974,
+    "price_vs_sma9": 0.08587349797215017,
+    "price_vs_sma21": 0.037560417350295805,
+    "price_vs_sma50": 0.08025600854018336,
+    "price_vs_ema200": 0.04077015005858081,
+    "trend_direction": 0.002831451018679953,
+    "higher_highs": 0.0020486982687833743,
+    "lower_lows": 0.00495631286456642,
+    "engulfing_bullish": 0.0007788186033352248,
+    "engulfing_bearish": 0.0075938039681940385,
+    "pin_bullish": 0.0,
+    "pin_bearish": 0.0,
+    "hour": 0.018331953510089684,
+    "day_of_week": 0.010755293348648056,
+    "killzone_london": 0.003463324025673655,
+    "killzone_ny": 0.0016530135204261337,
+    "killzone_asia": 0.0006699249303904281,
+    "outside_session": 0.008203724603517662
+  }
+}

@@ -1,0 +1,30 @@
+# Timer for the Ayumi intel capture-continuity checker (card 68d3ecee).
+#
+# STAGED, NOT INSTALLED: host enablement is an OWNER-GATED follow-up.
+# Do NOT enable before the runbook gate (docs/runbooks/
+# intel-capture-continuity.md).
+
+[Unit]
+Description=Timer for Ayumi intel capture continuity checker (REQ ayumi-intel-14, card 68d3ecee) — STAGED, do NOT enable (owner-gated follow-up)
+
+[Timer]
+# 5-minute cadence: tight enough that a capture gap alarms well within a
+# digest cycle, loose enough to stay invisible against the reader's 60s
+# debounce batching [P]. Change only via a new review round.
+OnCalendar=*-*-* *:0/5:00
+Persistent=true
+Unit=ayumi-intel-continuity-check.service
+
+[Install]
+WantedBy=timers.target
+
+# ACTIVATION (owner-gated; run only after this branch is merged so the
+# module exists at its canonical path, and the capture store path exists):
+#   mkdir -p ~/.config/systemd/user
+#   cp /home/<user>/projects/Ayumi/deploy/systemd/ayumi-intel-continuity-check.service \
+#      /home/<user>/projects/Ayumi/deploy/systemd/ayumi-intel-continuity-check.timer \
+#      ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ayumi-intel-continuity-check.timer   # <-- activation
+#   systemctl --user list-timers 'ayumi-intel-continuity-check*'
+# Rollback: systemctl --user disable --now ayumi-intel-continuity-check.timer

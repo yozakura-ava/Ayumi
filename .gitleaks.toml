@@ -1,0 +1,101 @@
+title = "Ayumi Secret Scanning"
+
+[[rules]]
+  id = "api-key-generic"
+  description = "Generic API Key"
+  regex = '''(?i)(api[_-]?key|apikey|api[_-]?secret)\s*[:=]\s*['"]?[a-zA-Z0-9_\-]{20,}['"]?'''
+  tags = ["key", "api"]
+
+[[rules]]
+  id = "private-key"
+  description = "Private Key Block"
+  regex = '''-----BEGIN (RSA |EC |DSA )?PRIVATE KEY-----'''
+  tags = ["key", "private"]
+
+[[rules]]
+  id = "github-token"
+  description = "GitHub Token"
+  regex = '''gh[pousr]_[A-Za-z0-9_]{36,}'''
+  tags = ["github", "token"]
+
+[[rules]]
+  id = "aws-key"
+  description = "AWS Access Key"
+  regex = '''AKIA[0-9A-Z]{16}'''
+  tags = ["aws", "key"]
+
+[[rules]]
+  id = "openai-key"
+  description = "OpenAI API Key"
+  regex = '''sk-[A-Za-z0-9]{48}'''
+  tags = ["openai", "key"]
+
+[[rules]]
+  id = "paperclip-key"
+  description = "Paperclip API Key"
+  regex = '''pcp_[a-f0-9]{40,}'''
+  tags = ["paperclip", "key"]
+
+# --- Hardening additions (card 61c2592b, exposure ruling 2026-11-29) ---
+# Generic patterns ONLY — no real account, identity, or credential value is
+# or may ever be written into this file.
+
+# Broker/trading account numbers in labeled form (e.g. account: 1234567).
+[[rules]]
+  id = "ayumi-account-labeled"
+  description = "Labeled broker/trading account number"
+  regex = '''(?i)\baccount[\s_-]*(?:id|no|number)?[\s_:=]+["']?[0-9]{6,12}\b'''
+  tags = ["account", "exposure"]
+
+# Bare 7-8 digit runs (cTrader/FTMO demo-account length class). Broad by
+# design: a hit means a human reviews the line. May false-positive on ports
+# and unrelated numeric IDs — tune via allowlist, never by narrowing to the
+# point where a real account number passes.
+[[rules]]
+  id = "ayumi-account-bare-digits"
+  description = "Bare 7-8 digit run (possible account number)"
+  regex = '''\b[0-9]{7,8}\b'''
+  tags = ["account", "exposure"]
+
+# Discord snowflake IDs (17-19 digits).
+[[rules]]
+  id = "ayumi-discord-id"
+  description = "Discord snowflake ID"
+  regex = '''\b[0-9]{17,19}\b'''
+  tags = ["identity", "exposure"]
+
+# Telegram handle links (t.me/<handle>).
+[[rules]]
+  id = "ayumi-telegram-handle"
+  description = "Telegram handle link"
+  regex = '''(?i)t\.me/[A-Za-z0-9_]{4,32}'''
+  tags = ["identity", "exposure"]
+
+# Any email address. RE2 has no negative lookahead, so this matches broadly;
+# generic/example addresses are excluded in the allowlist below.
+[[rules]]
+  id = "ayumi-email-address"
+  description = "Email address (identity class)"
+  regex = '''[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'''
+  tags = ["identity", "exposure"]
+
+[allowlist]
+  # 1. This file itself: every rule above IS a key/account-shaped regex.
+  #    Justified — contains patterns, never values. Retained.
+  paths = [
+    '''\.gitleaks\.toml''',
+  ]
+  # 2. .env.example: audited 2026-11-29 — every variable is an EMPTY
+  #    placeholder ("KEY="); no value ever present. Retained.
+  # 3. DROPPED from the inherited allowlist: 'tests/.*\.py'. The blanket
+  #    exemption had no recorded justification and current rules produce ZERO
+  #    hits across tests/ with it removed (verified 2026-11-29, grep probe) —
+  #    tests now get scanned like everything else, so a fake-account or
+  #    identity string cannot silently re-enter via a test file.
+  # 4. Generic non-identifying email domains for the email rule (regex form,
+  #    applies to matched content).
+  regexes = [
+    '''@(example|test)\.(invalid|com|org)''',
+    '''@(github|users\.noreply\.github)\.com''',
+    '''@(localhost|127\.0\.0\.1)''',
+  ]

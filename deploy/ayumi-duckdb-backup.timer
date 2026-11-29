@@ -1,0 +1,25 @@
+[Unit]
+Description=Nightly timer for Ayumi DuckDB backup (card db43689f) — STAGED, do NOT enable before soak closure 2026-11-16 22:35Z
+
+[Timer]
+# every-1d cadence at 05:17 UTC (quiet hour; avoids top-of-hour jobs and the
+# openclaw backup window; no other job's schedule is touched).
+OnCalendar=*-*-* 05:17:00
+Persistent=true
+Unit=ayumi-duckdb-backup.service
+
+[Install]
+WantedBy=timers.target
+
+# POST-SOAK ACTIVATION STEPS (exact; run only after 2026-11-16 22:35Z and
+# after this branch is merged so the script exists at its canonical path):
+#   mkdir -p ~/.config/systemd/user
+#   cp /home/<user>/projects/Ayumi/deploy/ayumi-duckdb-backup.service \
+#      /home/<user>/projects/Ayumi/deploy/ayumi-duckdb-backup.timer \
+#      ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ayumi-duckdb-backup.timer   # <-- activation
+#   systemctl --user list-timers 'ayumi-duckdb-backup*'
+# Optional pre-flight one-shot (also fine before enabling the timer):
+#   systemctl --user start ayumi-duckdb-backup.service
+# Rollback: systemctl --user disable --now ayumi-duckdb-backup.timer

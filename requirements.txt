@@ -1,0 +1,43 @@
+numpy>=2.5.1
+pandas>=3.0.3
+pyarrow>=25.0.0
+scikit-learn>=1.9.0
+scipy>=1.18.0
+statsmodels>=0.14.6
+python-dotenv>=1.0
+fastapi>=0.139.0
+uvicorn>=0.51.0
+httpx>=0.25
+pytest>=9.1.1
+pytest-cov>=6.0
+pytest-asyncio>=1.4.0
+optuna>=4.9.0
+# Pin modernization 2026-11-13 (card dd6018e8, security sweep): duckdb was
+# previously spike-only in requirements-duckdb.txt; the host lane runs
+# duckdb 2.0.0. Tracked here from now on.
+# duckdb==2.0.0 pin (card f636b7b0, 2026-11-29): 2.0.0 on Python 3.14.4 is
+# teardown-safe when RLIMIT_AS is unlimited (verified: 20x connect/close
+# cycles exit 0); but under a finite RLIMIT_AS/ulimit -v cap (external gate
+# wrapper), allocation failures during connect poison duckdb state and the
+# interpreter segfaults (SIGSEGV) at teardown. Supported combination:
+# duckdb 2.0.0 + Py3.14 + NO address-space cap, or a cap that duckdb's
+# configured memory_limit fits under. See tests/unit/test_duckdb_teardown.py.
+duckdb==2.0.0
+# NOTE — Python lane reality (card dd6018e8): the host lane is Python 3.14
+# (no 3.12 on this host); CI runs 3.12. All pins above must keep
+# requires_python compatible with BOTH (wheels verified cp314 where
+# binary). Avoid adding pins that drop one of the two lanes.
+# ctrader_open_api remediated fork (card dd6018e8): upstream 0.9.2 exact-pins
+# bar-violating protobuf 3.20.1 / Twisted 24.3.0 / pyOpenSSL 24.1.0, so the
+# tree carries a vendored wheel with ONLY Requires-Dist pins rewritten (code
+# bytes identical to upstream; provenance + verification in the adjacent
+# PROVENANCE.md). Replace with an upstream release once upstream metadata is
+# bar-clean.
+./src/forex_bot/adapters/ctrader/vendor/ctrader_open_api-0.9.2.post1-py3-none-any.whl
+pyyaml>=6.0.3
+pytest-memray>=1.9.0
+pytz>=2024.1
+hmmlearn>=0.3.1
+psutil>=6.0
+pytest-timeout>=2.3.1
+lightgbm>=4.0.0

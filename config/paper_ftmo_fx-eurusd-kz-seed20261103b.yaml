@@ -1,0 +1,73 @@
+# Live copy of staged yaml; ONLY kz-trend-m5-kzb20261103b-100 enabled (card 1225a417).
+# Source: data/bqes2/2026-11-03-220211-fx-eurusd-kz-seed20261103b/paper_ftmo_fx-eurusd-kz-seed20261103b.yaml
+# FTMO 1-Step Standard — cTrader PAPER staging config (auto-generated)
+# Generated: 2026-11-03T22:06:11+00:00
+# Source summary: /home/<user>/projects/Ayumi/data/bqes2/2026-11-03-220211-fx-eurusd-kz-seed20261103b/run_summary.json
+# PAPER MODE ONLY — no live trading, no deploy. Enabling any strategy is a
+# human decision; everything ships disabled.
+#
+# FTMO 1-Step Standard account model
+account:
+  starting_balance: 10000
+  currency: USD
+  mode: paper            # cTrader paper account — NEVER live from this file
+
+risk:
+  daily_loss_limit_pct: 0.03     # FTMO 3% daily
+  max_drawdown_pct: 0.10         # FTMO 10% total
+  max_trades_per_day: 4       # bounds worst-case daily risk to 2.0%
+  risk_per_trade_pct: 0.005   # % of baseline per trade
+  max_concurrent_positions: 2
+
+staging:
+  gate: ftmo_1step_standard
+  qualified_candidates: 6
+  note: >
+    Candidates below passed WF go/no-go + FTMO stageability gates on the
+    source fanout run. They are staged DISABLED for cTrader paper mode;
+    enable one at a time and re-verify daily/total DD telemetry before
+    considering the next.
+
+strategies:
+  kz-trend-m5-kzb20261103b-100:
+    enabled: true                     # card 1225a417: first qualifier enabled per owner paper authorization
+    source: fanout kz-trend-m5-kzb20261103b-100
+    timeframe: M5
+    mean_sharpe: 2.3677
+    mean_pf: 1.4770
+    windows_passed: 4/5
+  kz-trend-m5-kzb20261103b-103:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout kz-trend-m5-kzb20261103b-103
+    timeframe: M5
+    mean_sharpe: 3.1161
+    mean_pf: 1.2860
+    windows_passed: 3/5
+  kz-trend-m5-kzb20261103b-104:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout kz-trend-m5-kzb20261103b-104
+    timeframe: M5
+    mean_sharpe: 2.6453
+    mean_pf: 1.5097
+    windows_passed: 3/5
+  kz-trend-m5-kzb20261103b-105:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout kz-trend-m5-kzb20261103b-105
+    timeframe: M5
+    mean_sharpe: 3.1161
+    mean_pf: 1.2860
+    windows_passed: 3/5
+  kz-trend-m5-kzb20261103b-106:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout kz-trend-m5-kzb20261103b-106
+    timeframe: M5
+    mean_sharpe: 5.5384
+    mean_pf: 1.6049
+    windows_passed: 3/5
+  kz-trend-m5-kzb20261103b-109:
+    enabled: false                    # paper staging — disabled by default
+    source: fanout kz-trend-m5-kzb20261103b-109
+    timeframe: M5
+    mean_sharpe: 6.4563
+    mean_pf: 1.6571
+    windows_passed: 3/5

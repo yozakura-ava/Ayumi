@@ -1,0 +1,52 @@
+# CB3 collector — automatic gap_ledger drain (card 871b72b8).
+#
+# Trigger design (both card triggers, one supervised daemon):
+#   * Boot-maintenance re-point: this unit is ordered AFTER the engine and
+#     starts at boot — CB2 retired the in-engine boot-maintenance drain
+#     (writer skips it LOUDLY), so the collector picks the post-boot
+#     maintenance gap up from gap_ledger once the single-writer lock frees.
+#   * Scheduled post-stall drain: the daemon keeps polling every
+#     --interval-s (default 300 s; transient backoff caps at 900 s), so
+#     ledger rows a stall watcher records drain automatically within that
+#     window of the lock freeing. The collector CONSUMES gap_ledger — it
+#     never invents writes.
+#
+# Invariants enforced by scripts/cb3_collector.py (see its docstring):
+#   broker access = IPC only (never a second cTrader session); store access
+#   only in the lock-free window via MarketDuckDbWriter.upsert_backfill_bars
+#   (source='backfill' tagged natively); exactly-once via idempotent upsert
+#   + ledger row_key discipline.
+#
+# This is the DELIVERED UNIT FILE only. Deploy (daemon-reload, enable,
+# start) is ORCHESTRATOR-OWNED (builder touches no live services) — see
+# docs/runbooks/cb3-collector.md for the post-deploy verification plan.
+
+[Unit]
+Description=Ayumi CB3 collector — automatic gap_ledger drain (card 871b72b8)
+After=network-online.target ayumi-engine.service ayumi-ctrader-broker.service
+Wants=network-online.target
+ConditionPathExists=/home/<user>/projects/Ayumi/data/ayumi_market.duckdb
+
+[Service]
+Type=simple
+User=<user>
+WorkingDirectory=/home/<user>/projects/Ayumi
+# AYUMI_COLLECTOR=1 is the process contract: exactly one collector, named
+# by env (CB2 retirement left NO process carrying it — the collector must).
+Environment=AYUMI_COLLECTOR=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python3 scripts/cb3_collector.py \
+    --db data/ayumi_market.duckdb \
+    --interval-s 300
+# Internal errors (exit 1) restart with backoff rather than kill the
+# collector; transient cycles (exit semantics live in the script) never
+# exit the daemon — they back off in-process and keep polling.
+Restart=on-failure
+RestartSec=60
+# Hard cap: 3 restarts inside 10 min = something structurally wrong —
+# stop and page instead of crash-looping.
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Install]
+WantedBy=multi-user.target

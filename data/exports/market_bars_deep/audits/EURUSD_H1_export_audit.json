@@ -1,0 +1,43 @@
+{
+  "schema": "h1_snapshot_export_audit_v1",
+  "card": "211aed5f-0065-451f-8130-7ab68e6a65be",
+  "symbol": "EURUSD",
+  "timeframe": "H1",
+  "exported_csv": "/home/<user>/projects/Ayumi/wt/211aed5f-m30-h1/data/exports/market_bars_deep/EURUSD_H1_full.csv",
+  "exported_csv_sha256": "6879600e0fdf4c7fa335bce75a852c6ab310504fb1c47838a75e0b3cf0558a46",
+  "rows": {
+    "rows": 2591,
+    "unique": 2591,
+    "duplicates_dropped": 0,
+    "ms_epoch_rows_normalized": 0
+  },
+  "covered_window_utc": {
+    "first": "2026-06-18T05:00:00+00:00",
+    "last": "2026-11-17T04:00:00+00:00"
+  },
+  "depth_note": "the live writer holds H1 history only from mid-June 2026; this file covers exactly the snapshot's H1 span and makes NO claim on deeper history (the deep M15/M5 exports end Jul-10/Sep-15/Oct-26 per card ddc7e36f staleness) \u2014 re-export when live depth allows",
+  "scoreability": {
+    "n_bars": 2591,
+    "admission_floor_h1": 8000,
+    "admission_pass": false,
+    "holdout_frac": 0.2,
+    "holdout_bars": 518,
+    "wf_bars": 2073,
+    "wf_windows": 5,
+    "window_bars": 414,
+    "test_bars_per_window": 62,
+    "verdict": "below_floor_not_scoreable: admission gate fails; run_fanout marks these cells skipped_admission"
+  },
+  "snapshot_provenance": {
+    "snapshot_path": "/tmp/ayumi_rsi_snapshot_20261117T051059Z_3204481/ayumi_market.duckdb",
+    "snapshot_sha256": "0a2eabbb73e8d52675cd919392fc66e0e2b7f18201262a530f580ded5232c876",
+    "snapshot_bytes": 16789504,
+    "snapshot_taken_at": "2026-11-17T05:11:00.799098+00:00",
+    "torn_snapshot_guard": {
+      "attempts_used": 1,
+      "torn": false
+    },
+    "checkpointed": true
+  },
+  "generated_utc": "2026-11-17T05:11:00.819480+00:00"
+}

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# pre-push hook — blocks pushes containing secret/identity-class patterns.
+# Plain git hook; no tool installs required. Install with:
+#   git config core.hooksPath scripts/git-hooks
+# (or copy to .git/hooks/pre-push). See docs/runbooks/repo-hardening.md.
+#
+# Mode 1: if gitleaks is on PATH, run the real scan against the pushed range.
+# Mode 2 (fallback): grep the pushed commits for generic patterns from
+# .gitleaks.toml-adjacent classes. Both fail-closed.
+
+set -euo pipefail
+
+# Consume stdin (refname sha1 sha2 ...) but operate over all not-on-origin commits.
+cat >/dev/null
+
+zero=0000000000000000000000000000000000000000
+remote="origin"
+range=""
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  if [ "$remote_sha" = "$zero" ]; then
+    range="${local_sha} --not --remotes=$remote"
+  else
+    range="${remote_sha}..${local_sha}"
+  fi
+done
+
+if [ -z "$range" ]; then
+  exit 0
+fi
+
+if command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-push: gitleaks scan (git log -p of pushed commits)"
+  tmpfile=$(mktemp "${TMPDIR:-/tmp}/ayumi-prepush.XXXXXX")
+  trap 'rm -f "$tmpfile"' EXIT
+  git log -p --no-merges $range > "$tmpfile"
+  if gitleaks detect --no-git --redact --config "$(git rev-parse --show-toplevel)/.gitleaks.toml" --source "$tmpfile"; then
+    echo "pre-push: clean"
+    exit 0
+  else
+    echo "pre-push: BLOCKED — secret/identity pattern in pushed commits." >&2
+    exit 1
+  fi
+fi
+
+echo "pre-push: gitleaks not installed; fallback pattern grep" >&2
+violations=0
+for pattern_re in \
+  'gh[pousr]_[A-Za-z0-9_]{36,}' \
+  'AKIA[0-9A-Z]{16}' \
+  'sk-[A-Za-z0-9]{48}' \
+  'pcp_[a-f0-9]{40,}' \
+  '-----BEGIN (RSA |EC |DSA )?PRIVATE KEY-----' \
+  '(?i)(api[_-]?key|apikey|api[_-]?secret)[[:space:]]*[:=][[:space:]]*["]?[A-Za-z0-9_-]{20,}' \
+  '(?i)\baccount[\s_-]*(id|no|number)?[\s_:=]+["]?[0-9]{6,12}\b'; do
+  if git log -p --no-merges $range | grep -Eiq -- "$pattern_re"; then
+    echo "pre-push: BLOCKED — pattern matched: $pattern_re" >&2
+    violations=$((violations + 1))
+  fi
+done
+
+if [ "$violations" -gt 0 ]; then
+  echo "pre-push: $violations pattern class(es) hit. Install gitleaks for the full scan, or fix the flagged content." >&2
+  exit 1
+fi
+
+echo "pre-push: fallback grep clean"
+exit 0
