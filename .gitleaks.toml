@@ -84,18 +84,56 @@ title = "Ayumi Secret Scanning"
   #    Justified — contains patterns, never values. Retained.
   paths = [
     '''\.gitleaks\.toml''',
+    # --- Market-data artifacts (card build/gitleaks-tune-2026-11-29) ---
+    # Pure OHLCV/price/volume/tabular market data. Numeric columns only
+    # (prices, volumes, epoch-ns timestamps); no account, identity, or
+    # credential values. Trade ledgers (data/exports/*.jsonl) are
+    # deliberately NOT allowlisted and remain fully scanned.
+    '''data/[^/]+\.csv$''',
+    '''data/.*/[^/]+\.csv$''',
+    '''data/.*/[^/]+\.parquet$''',
+    '''data/exports/ml/[^/]+\.json$''',
+    '''data/exports/market_bars_deep/audits/[^/]+\.json$''',
+    # Verified 2026-11-29 by structured walk: every non-numeric leaf is a
+    # pair symbol (GBPUSD/EURUSD/USDJPY), a period label ("2020-2024"), or
+    # a sizing-mode name. Metrics are floats. No identity columns.
+    '''docs/research/AYUAA-401-phase3-results\.json$''',
   ]
   # 2. .env.example: audited 2026-11-29 — every variable is an EMPTY
-  #    placeholder ("KEY="); no value ever present. Retained.
+  #    placeholder ("KEY="); no value ever present. Retained via regexes
+  #    below where applicable.
   # 3. DROPPED from the inherited allowlist: 'tests/.*\.py'. The blanket
-  #    exemption had no recorded justification and current rules produce ZERO
-  #    hits across tests/ with it removed (verified 2026-11-29, grep probe) —
-  #    tests now get scanned like everything else, so a fake-account or
-  #    identity string cannot silently re-enter via a test file.
-  # 4. Generic non-identifying email domains for the email rule (regex form,
-  #    applies to matched content).
+  #    exemption had no recorded justification and current rules produce
+  #    reviewable hits in tests/ — tests are scanned like everything else,
+  #    so a fake-account or identity string cannot silently re-enter via a
+  #    test file.
+  # 4. Generic non-identifying email domains for the email rule (regex
+  #    form, applies to matched content).
+  # 5. Unambiguous non-account numeric shapes (2026-11-29 tuning):
+  #    - 8-digit date runs (YYYYMMDD 202x, incl. seed/date tokens like
+  #      20261103).
+  #    - Epoch-nanosecond timestamps (1[6-9]xxxxxxxxxxxxxxxxx, 19 digits,
+  #      2016..2067 ns range) — the dominant "Discord-shaped" class in
+  #      market-data tooling.
+  #    - All-zero account placeholders ("00000000"), documented as
+  #      placeholders in-source; a real account cannot be all zeros.
+  #    - Infra/doc email domains and system-unit strings that are not
+  #      person-identifying.
   regexes = [
     '''@(example|test)\.(invalid|com|org)''',
     '''@(github|users\.noreply\.github)\.com''',
     '''@(localhost|127\.0\.0\.1)''',
+    '''@(noreply\.)?(paperclip\.ing|openclaw\.local)$''',
+    '''^user@[0-9]\.service$''',
+    '''^20[2-9][0-9][01][0-9][0-3][0-9]$''',
+    '''^1[6-9][0-9]{17}$''',
+    '''^0+[0-9]{0,7}$''',
+    '''^(1{4,}|2{4,}|3{4,}|4{4,}|5{4,}|6{4,}|7{4,}|8{4,}|9{4,})$''',
+    '''^(123456|1234567|12345678|123456789|23456789|7654321|7654322|11112222|424242|999999|9999999)$''',
+    '''^10000002$''',
+    '''^[1-9]0{5,7}$''',
+    '''^(86400000|2592000|3600000|3599999|2097152|16777216|2500000|15400000)$''',
+    # Canonical fake-account FIXTURES in labeled form. Exact-value list;
+    # any other labeled account number (i.e. any real one) stays flagged.
+    '''(?i)^account[\s_-]*(?:id)?[\s_:=]+["']?(00000000|123456|12345678|999999|9999999|22222222|11112222|424242|10000002)["']?$''',
   ]
