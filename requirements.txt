@@ -9,7 +9,7 @@ fastapi>=0.139.0
 uvicorn>=0.51.0
 httpx>=0.25
 pytest>=9.1.1
-pytest-cov>=6.0
+pytest-cov>=7.1.0
 pytest-asyncio>=1.4.0
 optuna>=4.9.0
 # Pin modernization 2026-11-13 (card dd6018e8, security sweep): duckdb was
