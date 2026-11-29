@@ -3,7 +3,7 @@
 Uses the official ctrader-open-api Python package (protobuf over TCP)
 to download OHLCV bars from cTrader's live servers.
 
-Card 377b2bab auth-follow-up (2026-10-04, Craig-binding correction):
+Card 377b2bab auth-follow-up (2026-10-04, Owner-binding correction):
 The historical client MUST consume the live-maintained credential store
 (``adapters/ctrader/credential_store.py``) — the same path the live
 forward test uses, kept fresh by ``token_lifecycle.manage()``. It must
@@ -86,7 +86,7 @@ SYMBOL_NAME_MAP = {
 }
 
 OAUTH_TOKEN_URL = "https://openapi.ctrader.com/apps/token"  # noqa: S105
-# DEPRECATED (card 377b2bab auth-follow-up, Craig binding 2026-10-04):
+# DEPRECATED (card 377b2bab auth-follow-up, Owner binding 2026-10-04):
 # the historical client is forbidden from minting its own OAuth tokens.
 # It must consume the access token that the live path maintains via
 # ``token_lifecycle`` + ``credential_store``. The constant is kept here
@@ -189,7 +189,7 @@ def _run_reactor(coro):
 class CTraderHistoricalClient:
     """Client for downloading historical OHLCV bars from cTrader Open API v2.
 
-    Card 377b2bab auth-follow-up (2026-10-04, Craig binding): the
+    Card 377b2bab auth-follow-up (2026-10-04, Owner binding): the
     historical client MUST consume the live-maintained
     :class:`~adapters.ctrader.credential_store.CredentialStore`. It must
     NEVER mint its own access token via the OAuth refresh grant. The
@@ -269,7 +269,7 @@ class CTraderHistoricalClient:
         else:
             # DEPRECATED legacy path — only used by tests that inject
             # placeholder credentials. Production callers must use
-            # ``credential_store`` per the Craig binding. No refresh
+            # ``credential_store`` per the Owner binding. No refresh
             # grant is issued from here regardless.
             missing = [
                 name
@@ -362,7 +362,7 @@ class CTraderHistoricalClient:
     async def _auth(self, client: Client) -> None:
         """Authenticate: app auth → account auth using OAuth2 access token.
 
-        Card 377b2bab auth-follow-up (2026-10-04, Craig binding): the
+        Card 377b2bab auth-follow-up (2026-10-04, Owner binding): the
         historical client MUST consume the access token the live path
         maintains via ``token_lifecycle`` + ``credential_store``. We
         never mint our own. Before sending ``AccountAuth`` we re-read

@@ -21,7 +21,7 @@ for _p in (str(REPO_ROOT / "src" / "forex_bot"), str(REPO_ROOT / "src")):
 
 import run_wave5_paper_demo as runner  # noqa: E402
 
-REAL_ROSTER = REPO_ROOT / "config" / "engines" / "ACCT_SLOT_A" / "demo-roster.yaml"
+REAL_ROSTER = REPO_ROOT / "config" / "engines" / "slot-a" / "demo-roster.yaml"
 
 
 # ── args + canonical root ────────────────────────────────────────────────────

@@ -14,7 +14,7 @@ data layer. The adapter emits OHLCV bars in a shape compatible with
 plus typed snapshots for open-interest and funding rate — the input
 format the crypto-extension signal factors (CRYPTO-A3) consume.
 
-Hard egress constraint (Craig, 2026-10-04, see card comment)
+Hard egress constraint (Owner, 2026-10-04, see card comment)
 ============================================================
 
 - ``api.binance.com`` and ``fapi.binance.com`` return **HTTP 451**
