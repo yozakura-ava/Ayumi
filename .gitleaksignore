@@ -9,16 +9,6 @@
 # value is re-flagged.
 config/engines/slot-a/demo-roster.yaml:ayumi-account-bare-digits:102
 conftest.py:ayumi-account-bare-digits:8
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:20
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:45
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:50
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:63
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:78
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:79
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:20
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:45
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:50
-docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:78
 docs/design/hayate-checkpoint-design-2026-07-08.md:ayumi-account-bare-digits:253
 docs/design/hayate-checkpoint-design-2026-07-08.md:ayumi-account-bare-digits:259
 docs/designs/hayate-checkpoint-design-2026-07-08.md:ayumi-account-bare-digits:253
@@ -63,7 +53,6 @@ docs/roadmaps/strategy-factory-pipeline.md:ayumi-account-bare-digits:139
 docs/roadmaps/strategy-factory-pipeline.md:ayumi-account-bare-digits:33
 docs/roadmaps/strategy-factory/rd-hopper-engine-design.md:ayumi-account-bare-digits:514
 docs/runbooks/ayumi-rsi-cycle-runbook.md:ayumi-account-bare-digits:149
-docs/runbooks/ctrader-fix-connection.md:ayumi-account-bare-digits:49
 docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:14
 docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:3
 docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:37
@@ -118,7 +107,6 @@ tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:62
 tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:94
 tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:1038
 tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:1050
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:111
 tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:157
 tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:166
 tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:175
@@ -251,3 +239,49 @@ tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:203
 # constant (MAX_TERMINAL_UPLOAD_BYTES); on fix/ci-test-collection-2026-11-29
 # the constant at this line changes to another 8-digit byte cap. Line-scoped.
 scripts/offload/transport.py:ayumi-account-bare-digits:225
+
+# --- rework 2026-11-29 (Rin REWORK round 1): previously blanket-suppressed
+# repeated-digit / round-number SYNTHETIC test fixtures, now individually
+# fingerprinted file:rule:line. Values verified in-situ as fake test
+# constants (demo accounts in tests/ only). No real-shaped value may be
+# added here — a real-looking account must stay flagged.
+tests/factory/test_deploy_roster.py:ayumi-account-bare-digits:44
+tests/hopper/test_autojoin.py:ayumi-account-bare-digits:28
+tests/hopper/test_brief_schema.py:ayumi-account-bare-digits:9
+tests/hopper/test_demo_wiring_handoff.py:ayumi-account-bare-digits:38
+tests/hopper/test_edge_adapter.py:ayumi-account-bare-digits:67
+tests/hopper/test_edge_adapter.py:ayumi-account-bare-digits:136
+tests/hopper/test_edge_adapter.py:ayumi-account-bare-digits:140
+tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:168
+tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:869
+tests/integration/test_ctrader_order_manager.py:ayumi-account-bare-digits:85
+tests/integration/test_open_api_client.py:ayumi-account-bare-digits:93
+tests/scripts/test_ctrader_deal_history.py:ayumi-account-bare-digits:43
+tests/scripts/test_fetch_binance_history_2yr.py:ayumi-account-bare-digits:255
+tests/scripts/test_reconcile_trade_ledger.py:ayumi-account-bare-digits:39
+tests/test_ame_boot.py:ayumi-account-bare-digits:36
+tests/test_ame_hot_toggle.py:ayumi-account-bare-digits:27
+tests/test_ame_hot_toggle.py:ayumi-account-bare-digits:280
+tests/test_ame_order_transport.py:ayumi-account-bare-digits:40
+tests/test_canonical_trades.py:ayumi-account-bare-digits:141
+tests/test_ftmo_broker_validation.py:ayumi-account-bare-digits:41
+tests/test_ftmo_broker_validation.py:ayumi-account-bare-digits:42
+tests/test_ftmo_broker_validation.py:ayumi-account-bare-digits:43
+tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:30
+tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:50
+tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:51
+tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:140
+tests/unit/ctrader_broker/test_account_method.py:ayumi-account-bare-digits:36
+tests/unit/ctrader_broker/test_dual_account.py:ayumi-account-bare-digits:27
+tests/unit/ctrader_broker/test_dual_account.py:ayumi-account-bare-digits:29
+tests/unit/ctrader_broker/test_emit_tick_json_safe.py:ayumi-account-bare-digits:27
+tests/unit/ctrader_broker/test_failclosed.py:ayumi-account-bare-digits:34
+tests/unit/ctrader_broker/test_session_owner.py:ayumi-account-bare-digits:25
+tests/unit/data/test_cot_fetcher.py:ayumi-account-bare-digits:265
+tests/unit/data/test_cot_fetcher.py:ayumi-account-bare-digits:266
+tests/unit/data/test_cot_fetcher.py:ayumi-account-bare-digits:267
+tests/unit/data/test_ctrader_client_auth_followup.py:ayumi-account-bare-digits:56
+tests/unit/risk/test_guardrail_yaml.py:ayumi-account-bare-digits:37
+tests/unit/scripts/test_blend_harness_isolation.py:ayumi-account-bare-digits:134
+tests/unit/test_deals_history.py:ayumi-account-bare-digits:49
+tests/unit/test_fetch_trendbars.py:ayumi-account-bare-digits:52
