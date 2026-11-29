@@ -118,10 +118,21 @@ def test_fallback_risk_bound(symbol: str, mode: str) -> None:
     assert lots > 0.0
     assert lots <= cfg.max_lot_size
 
-    # Recompute the bound with the canonical metadata the fallback uses.
+    # Recompute the bound with the pip value the engine's resolver actually
+    # used (card f460505e Rin F1: bound from the resolver, not from metadata
+    # the fallback may not have taken).
+    from utils.pip_value import resolve_pip_value_per_lot  # noqa: E402
+
     info = get_symbol_info(symbol)
     sl_pips = abs(_ROSTER[symbol][0] - _ROSTER[symbol][1]) / info.pip_size
-    dollar_per_pip = info.pip_value_per_lot
+    _pv = resolve_pip_value_per_lot(
+        symbol,
+        venue_value=None,
+        venue_lot_size=None,
+        price=_ROSTER[symbol][0],
+        computed_static=info.pip_value_per_lot,
+    )
+    dollar_per_pip = _pv.pip_value_per_lot
     risk_spent = lots * sl_pips * dollar_per_pip
 
     if lots >= cfg.max_lot_size - TOL:
@@ -163,3 +174,65 @@ def test_lookup_success_path_uses_broker_metadata(symbol: str) -> None:
         assert risk_spent <= RISK_AMOUNT * (1.0 + TOL)
     else:
         assert lots == pytest.approx(cfg.max_lot_size)
+
+
+# ── Card f460505e: USDJPY pip value must track the live rate ──────────────
+# The frozen 6.5 constant is now only a last-resort fallback; the sizing
+# path resolves venue-derived pip value (1000 / rate per lot).
+
+
+@pytest.mark.parametrize("rate", [110.0, 150.0, 159.5])
+def test_usdjpy_rate_derived_sizing_tracks_live_rate(rate: float) -> None:
+    """10-pip SL at a 10k balance risks 50 within 0.5% at every rate."""
+    feed = _RaisingFeed()  # force the fallback branch (no broker metadata)
+    engine = _make_engine(feed)
+    engine._position_config = PositionSizeConfig(max_lot_size=100.0)
+    sig = _make_signal("USDJPY")
+    sig.entry_price = rate
+    sig.stop_loss = rate - 0.10  # 10 pips at pip_size 0.01
+    lots = engine._calculate_live_volume(sig)
+
+    # venue-derived pip value = 100000 * 0.01 / rate = 1000 / rate
+    pip_value = 1000.0 / rate
+    expected_lots = RISK_AMOUNT / (10.0 * pip_value)
+    assert lots == pytest.approx(expected_lots, rel=0.005)
+
+    risk = lots * 10.0 * pip_value
+    assert risk == pytest.approx(RISK_AMOUNT, rel=0.005)
+
+
+def test_usdjpy_sizing_no_longer_uses_frozen_constant() -> None:
+    """At 159.5 the frozen 6.5 constant would under-size; rate-derived wins."""
+    engine = _make_engine(_RaisingFeed())
+    engine._position_config = PositionSizeConfig(max_lot_size=100.0)
+    sig = _make_signal("USDJPY")
+    sig.entry_price = 159.5
+    sig.stop_loss = 159.40
+    lots = engine._calculate_live_volume(sig)
+    frozen_constant_lots = RISK_AMOUNT / (10.0 * 6.5)  # 0.769... the old bug
+    assert lots != pytest.approx(frozen_constant_lots, rel=0.005)
+    assert lots == pytest.approx(RISK_AMOUNT / (10.0 * (1000.0 / 159.5)), rel=0.005)
+
+
+def test_usdjpy_missing_symbol_entry_still_rate_derived() -> None:
+    """Broker resolves the id but the symbol map lacks the entry."""
+    engine = _make_engine(_MissingEntryFeed())
+    engine._position_config = PositionSizeConfig(max_lot_size=100.0)
+    sig = _make_signal("USDJPY")
+    sig.entry_price = 150.0
+    sig.stop_loss = 149.90
+    lots = engine._calculate_live_volume(sig)
+    assert lots == pytest.approx(RISK_AMOUNT / (10.0 * (1000.0 / 150.0)), rel=0.005)
+
+
+def test_xauusd_fallback_never_fabricates_fx_lot() -> None:
+    """Rin F1 regression: no venue lot -> metals fall to computed_static
+    ($10/pip/lot), never the FX 100k fabrication (old bug: 10000/lot ->
+    min-lot clamp, 25x undersized)."""
+    engine = _make_engine(_RaisingFeed())
+    engine._position_config = PositionSizeConfig(max_lot_size=100.0)
+    lots = engine._calculate_live_volume(_make_signal("XAUUSD"))
+    # XAUUSD roster SL = 2.0 price = 20 pips at pip_size 0.1; $10/pip/lot.
+    assert lots == pytest.approx(RISK_AMOUNT / (20.0 * 10.0), rel=0.005)
+    risk = lots * 20.0 * 10.0
+    assert risk == pytest.approx(RISK_AMOUNT, rel=0.005)

@@ -255,3 +255,29 @@ def get_symbol_info(symbol: str) -> SymbolInfo:
         lot_size=_DEFAULT_SYMBOL_INFO.lot_size,
         contract_size=_DEFAULT_SYMBOL_INFO.contract_size,
     )
+
+
+def resolve_symbol_pip_value_per_lot(
+    symbol: str,
+    venue_value: float | None = None,
+    venue_pip_size: float | None = None,
+    venue_lot_size: float | None = None,
+    price: float | None = None,
+) -> "PipValueResolution":
+    """Venue-first pip-value-per-lot resolution (card e08cbbda).
+
+    Delegates to :func:`utils.pip_value.resolve_pip_value_per_lot`, passing
+    the static ``SYMBOL_METADATA`` value (e.g. USDJPY 6.5) as the computed
+    fallback. Venue first per the 2026-11-25T13:45Z owner ruling.
+    """
+    from utils.pip_value import resolve_pip_value_per_lot as _resolve
+
+    info = SYMBOL_METADATA.get(symbol.upper())
+    return _resolve(
+        symbol,
+        venue_value=venue_value,
+        venue_pip_size=venue_pip_size,
+        venue_lot_size=venue_lot_size,
+        price=price,
+        computed_static=info.pip_value_per_lot if info is not None else None,
+    )

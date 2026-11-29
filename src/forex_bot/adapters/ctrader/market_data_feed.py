@@ -319,19 +319,18 @@ class SymbolInfo:
     min_volume: int = 0  # minimum cTrader volume (0 = unspecified)
     max_volume: int = 0  # maximum cTrader volume (0 = unlimited)
     step_volume: int = 1  # volume step increment
+    # Card e08cbbda: venue pip-value-per-lot is NOT fabricatable from symbol
+    # metadata alone — cTrader's ProtoOASymbol carries pip size (via digits)
+    # and lotSize but no per-lot USD pip value. None ⇒ downstream resolution
+    # must go venue-DERIVED (venue pip size + lot size + prevailing rate) or
+    # computed-static fallback. The previous hardcoded 10.0 property silently
+    # mis-sized USDJPY (~6.5 true).
+    pip_value_per_lot: float | None = None
 
     @property
     def contract_size(self) -> float:
         """Alias for lot_size as float (backward compat with models.py consumers)."""
         return float(self.lot_size)
-
-    @property
-    def pip_value_per_lot(self) -> float:
-        """Approximate pip value per standard lot (USD).
-
-        Standard forex default; override in SYMBOL_METADATA for non-FX.
-        """
-        return 10.0
 
 
 DEFAULT_SYMBOLS: dict[int, str] = {
