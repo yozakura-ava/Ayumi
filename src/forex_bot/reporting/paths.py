@@ -1,10 +1,10 @@
 """Private report roots (card b3a20b79, 2026-11-29).
 
 P/L and evaluation reports live OUTSIDE the repo at
-``/home/<user>/private/ayumi-reports/<orig-dir>`` (gitignored; owner
+``~/.local/state/ayumi-reports`` style paths (see :data:`DEFAULT_ROOT`)
 ruling 2026-11-29: P/L must stay private). The root is env-configurable:
 
-    AYUMI_REPORTS_DIR=/home/<user>/private/ayumi-reports
+    AYUMI_REPORTS_DIR=~/private/ayumi-reports
 
 Original repo-relative prefixes are preserved under the private root, so
 ``reports/walk_forward`` maps to ``<root>/reports/walk_forward`` and
@@ -20,7 +20,9 @@ from pathlib import Path
 ENV_VAR = "AYUMI_REPORTS_DIR"
 
 #: default private root (outside any repo).
-DEFAULT_ROOT = "/home/<user>/private/ayumi-reports"
+#: default private root (outside any repo); resolved relative to the
+#: current user's home so it works for any account.
+DEFAULT_ROOT = str(Path.home() / "private" / "ayumi-reports")
 
 #: prefixes that moved out of the repo (card b3a20b79 §3.1).
 PRIVATE_PREFIXES = (

@@ -150,11 +150,11 @@ def make_tree(tmp_path, *, roster=True, ame=True, probe="ok", fills=False):
         "def x():\n" + RUNNER_OVERRIDE + "\n"
     )
     if roster:
-        path = repo / "config" / "engines" / "ACCT_SLOT_A" / "demo-roster.yaml"
+        path = repo / "config" / "engines" / "slot-a" / "demo-roster.yaml"
         path.parent.mkdir(parents=True)
         path.write_text(ROSTER_YAML)
     if ame:
-        path = broker_root / "config" / "engines" / "ACCT_SLOT_A" / "watched" / "manifest.yaml"
+        path = broker_root / "config" / "engines" / "slot-a" / "watched" / "manifest.yaml"
         path.parent.mkdir(parents=True)
         path.write_text(AME_YAML)
     if probe == "ok":

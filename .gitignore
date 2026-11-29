@@ -216,7 +216,8 @@ data/assessments/
 data/forex/dukascopy/
 tick_vault_data/
 reports/optuna_studies/
-src/forex_bot/data/
+# src/forex_bot/data/ is SOURCE CODE (imported as `data.*` via pythonpath),
+# not runtime data — it must be tracked (fix for CI 12 collection errors, 2026-11-29).
 data/forward_test_health*.json
 *.db-shm
 *.db-wal
@@ -237,3 +238,8 @@ data/reports/
 data/audits/ayumi-public-sweep/replacement-map.env
 config/engines/*/account.local.yaml
 config/engines/*/account.local.env
+
+# Generated artifacts that leaked into the first import (2026-11-29) — do NOT track
+data/ayumi_market_migration.parity.tsv
+data/build-reports-*.txt
+data/tick_stall_state.json

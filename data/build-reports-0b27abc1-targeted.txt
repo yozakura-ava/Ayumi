@@ -1,4 +1,0 @@
-  <string>:11: UserWarning: risk_per_trade_pct (0.005) * max_trades_per_day (10) = 0.0500 exceeds daily_loss_limit_pct (0.03). The runtime circuit breaker enforces the daily limit dynamically.
-
--- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-93 passed, 1 warning in 32.34s
