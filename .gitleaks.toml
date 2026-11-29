@@ -84,6 +84,10 @@ title = "Ayumi Secret Scanning"
   #    Justified — contains patterns, never values. Retained.
   paths = [
     '''\.gitleaks\.toml''',
+    # Scanner self-test: contains ONLY synthetic, obviously fake probe strings that
+    # the self-test asserts are caught when scanned as content. Scanning the script
+    # file itself would always fail. Verified: no real value (2026-11-29).
+    '''scripts/gitleaks_selftest\.sh''',
     # --- Market-data artifacts (card build/gitleaks-tune-2026-11-29) ---
     # Pure OHLCV/price/volume/tabular market data. Numeric columns only
     # (prices, volumes, epoch-ns timestamps); no account, identity, or
