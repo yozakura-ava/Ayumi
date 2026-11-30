@@ -212,6 +212,8 @@ def _exit_price(bars, sig: tuple, trade: dict) -> float | None:
         return tp
     if reason == "max_hold":
         return float(bars[exit_bar].open)
+    if reason == "eod":
+        return float(bars[-1].close)
     return None  # unknown future reason: null, never guessed
 
 
