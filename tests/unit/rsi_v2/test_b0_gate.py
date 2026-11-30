@@ -27,9 +27,8 @@ def test_c5_precedent_certifies_exactly_the_8_anchor_cells():
     assert len(certified) == 8
 
 
-def test_c5_precedent_refused_when_verdict_not_pass(tmp_path):
-    payload = json.loads((REPO / "data" / "rsi" / "cycle-005-baseline-regression.json")
-                         .read_text())
+def test_c5_precedent_refused_when_verdict_not_pass(tmp_path, c5_payload):
+    payload = c5_payload
     payload["verdict"] = "FAIL"
     p = tmp_path / "c5.json"
     p.write_text(json.dumps(payload))
@@ -37,9 +36,8 @@ def test_c5_precedent_refused_when_verdict_not_pass(tmp_path):
         b0_gate.load_c5_precedent(REPO, p)
 
 
-def test_c5_precedent_refuses_widening(tmp_path):
-    payload = json.loads((REPO / "data" / "rsi" / "cycle-005-baseline-regression.json")
-                         .read_text())
+def test_c5_precedent_refuses_widening(tmp_path, c5_payload):
+    payload = c5_payload
     # one anchor loses its match.all=True: certified set != enumerated set
     payload["cells"]["lbo@OOS"]["match"]["all"] = False
     p = tmp_path / "c5.json"

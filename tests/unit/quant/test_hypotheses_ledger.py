@@ -41,7 +41,14 @@ class TestRegistration:
         from pathlib import Path
 
         repo = Path(__file__).resolve().parents[3]
-        data = json.loads((repo / "data/rsi/hypotheses-ledger.json").read_text())
+        seed = repo / "data/rsi/hypotheses-ledger.json"
+        if not seed.exists():
+            # The seeded hypotheses ledger is a private artifact
+            # (deliberately excluded from the public repo); its content
+            # assertions (>=15 hypotheses, lens coverage) cannot run here.
+            pytest.skip("requires private seed ledger artifact "
+                        "(data/rsi/hypotheses-ledger.json)")
+        data = json.loads(seed.read_text())
         assert data["schema"] == LEDGER_SCHEMA
         assert len(data["hypotheses"]) >= 15
         lenses = {h["style_lens"] for h in data["hypotheses"]}

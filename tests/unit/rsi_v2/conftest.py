@@ -15,6 +15,8 @@ defect cannot silently return empty here.
 
 from __future__ import annotations
 
+import copy
+import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -24,6 +26,53 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPTS = REPO / "scripts"
+
+#: Synthetic stand-in for the private ``data/rsi/
+#: cycle-005-baseline-regression.json`` record (deliberately excluded from
+#: the public repo). Structurally identical to the recorded artifact: schema
+#: ``ayumi-rsi-cycle5-baseline-regression-v1``, verdict PASS, 0-tolerance,
+#: certifying exactly the 8 RSI2-10 anchor cells. The autouse fixture below
+#: redirects ``b0_gate.C5_DEFAULT_PATH`` at it when the real record is not
+#: present, so every gate/replay/TFT assertion still runs on a fixture
+#: instead of erroring on missing private data.
+C5_RECORD = {
+    "schema": "ayumi-rsi-cycle5-baseline-regression-v1",
+    "cycle": "cycle-005",
+    "verdict": "PASS",
+    "tolerance": "0",
+    "cells": {
+        f"{fam}@{win}": {"match": {"all": True}}
+        for fam in ("kz-adx", "dc-rsi", "sq-vol", "lbo")
+        for win in ("IS", "OOS")
+    },
+}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def synth_c5_precedent(tmp_path_factory):
+    """Point the B0 gate at a synthetic cycle-005 record when the private
+    recorded artifact is absent (public checkout / CI)."""
+    from rsi_v2 import b0_gate
+
+    real = REPO / "data" / "rsi" / "cycle-005-baseline-regression.json"
+    if real.exists():
+        yield None
+        return
+    p = tmp_path_factory.mktemp("c5") / "cycle-005-baseline-regression.json"
+    p.write_text(json.dumps(C5_RECORD), encoding="utf-8")
+    saved = b0_gate.C5_DEFAULT_PATH
+    b0_gate.C5_DEFAULT_PATH = str(p)
+    try:
+        yield p
+    finally:
+        b0_gate.C5_DEFAULT_PATH = saved
+
+
+@pytest.fixture(scope="function")
+def c5_payload():
+    """A mutable deep copy of the synthetic cycle-005 payload (for tests
+    that deliberately corrupt it and expect fail-closed refusals)."""
+    return copy.deepcopy(C5_RECORD)
 for _p in (str(SCRIPTS), str(REPO / "src"), str(REPO / "src" / "forex_bot")):
     if _p not in sys.path:
         sys.path.insert(0, _p)

@@ -6,6 +6,7 @@ under the cpu_guard fence) — these tests pin the comparator semantics:
 baseline loader.
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -55,10 +56,25 @@ def test_compare_none_profit_factor_matches_none():
     assert v["match"]["all"] is True
 
 
-def test_load_recorded_extracts_8_cells_and_2_windows():
-    baselines, anchors = load_recorded(REPO / "data/rsi/cycle-003-review.json")
+def test_load_recorded_extracts_8_cells_and_2_windows(tmp_path):
+    # The recorded cycle-003 review is a private artifact (excluded from the
+    # public repo); rebuild its shape synthetically so the loader's contract
+    # is still tested without the private data.
     anchor_ids = [f"{fam}@{w}" for fam in ("kz-adx", "dc-rsi", "sq-vol", "lbo")
                   for w in ("IS", "OOS")]
+    cells = {}
+    for cid in anchor_ids:
+        window = ("2024-09-06", "2026-03-31", 60000) if cid.endswith("@IS") \
+            else ("2026-04-01", "2026-10-27", 60000)
+        cells[cid] = {
+            "bars": {"window_start": window[0], "window_end": window[1],
+                     "bar_cap": window[2], "bars_used": 1234},
+            "trades": {"count": 10, "expectancy_r": 0.1, "profit_factor": 1.5},
+        }
+    review_path = tmp_path / "cycle-003-review.json"
+    review_path.write_text(json.dumps({"cells": cells}))
+
+    baselines, anchors = load_recorded(review_path)
     for cid in anchor_ids:
         assert cid in baselines, cid
         assert set(baselines[cid]) == {"n_trades", "expectancy_r",
