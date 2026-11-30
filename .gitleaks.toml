@@ -232,7 +232,7 @@ title = "Ayumi Secret Scanning"
     # names (FAKE_ACCT / account[_id]), so a real labeled account is still
     # flagged; proven by scripts/gitleaks_selftest.sh every push.
     '''(?i)^FAKE_?ACCT[\s_]*=[\s_]*["']?(00000000|22222222|11112222|10000002)["']?[\s,#]*(?:#.*)?''',
-    '''(?i)^account(?:_id)?[\s_]*=[\s_]*["']?(22222222|11112222|10000002)["']?[\s,#]*(?:#.*)?''',,
+    '''(?i)^account(?:_id)?[\s_]*=[\s_]*["']?(22222222|11112222|10000002)["']?[\s,#]*(?:#.*)?''',
   ]
   paths = [
     '''\.gitleaks\.toml''',
