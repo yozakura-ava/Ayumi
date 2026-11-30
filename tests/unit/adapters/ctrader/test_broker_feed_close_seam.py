@@ -152,6 +152,14 @@ def _build_live_engine(tmp_path, monkeypatch):
     fake IPC client, plus a recording blend_runner stub."""
     import adapters.ctrader.broker_feed_adapter as bfa
     monkeypatch.setattr(bfa, "BrokerFeedClient", FakeFeedClient)
+    # Card 62a741f3 follow-up: the guard probes status via a one-shot
+    # BrokerClient (module-global, resolved at call time) — patch it with
+    # a fake that answers the house fake id held + connected. Without
+    # this, the real probe hits the default socket and start() is False.
+    _fake_status_client = SimpleNamespace(
+        request=lambda method: {"accounts_held": [FAKE_ACCT],
+                                "accounts": {str(FAKE_ACCT): {"connected": True}}})
+    monkeypatch.setattr(bfa, "BrokerClient", lambda *a, **k: _fake_status_client)
     cfg = ForwardTestConfig(
         symbols=["EURUSD"], broker_feed=True, live_mode=True,
         account=str(FAKE_ACCT),  # card 4ae2b460: broker transport is fail-closed without an account
