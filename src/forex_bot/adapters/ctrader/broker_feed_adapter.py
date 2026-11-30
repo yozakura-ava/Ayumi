@@ -40,7 +40,9 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ctrader_broker import BrokerError, BrokerFeedClient
+from ctrader_broker.client import account_binding_ok
 from ctrader_broker.config import default_socket_path
+from ctrader_broker.errors import BrokerProtocolError
 
 from .market_data_feed import SymbolInfo, Tick
 from .models import Order, OrderStatus, OrderType, TradeDirection
@@ -48,6 +50,12 @@ from .models import Order, OrderStatus, OrderType, TradeDirection
 logger = logging.getLogger("ayumi.broker.broker_feed_adapter")
 
 _ORDER_TIMEOUT_SEC = 30.0
+# Card 3ebc5f12 (boot race, fold cbab32c7): bounded subscribe retry — the
+# second roster may reach start() before the broker socket is serving.
+# Total bound ≈ 6 × 5 s = 30 s, then fail loud (one-shot fail was the
+# cbab32c7 outage shape).
+_SUBSCRIBE_ATTEMPTS = 6
+_SUBSCRIBE_RETRY_DELAY_S = 5.0
 _INDETERMINATE_REASON = "indeterminate_awaiting_event"
 _TIMEOUT_ESCALATION_THRESHOLD = 3
 # Card 05b0d356: terminal verdicts that win over a stale tracker timeout.
@@ -212,7 +220,24 @@ class BrokerSpotFeed:
         order_timeout_s: float = _ORDER_TIMEOUT_SEC,
         client_factory: Callable[..., Any] | None = None,
         reconcile_interval_s: float = 30.0,
+        account_id: int | str | None = None,
     ) -> None:
+        # Card 3ebc5f12: per-account routing — the roster's configured
+        # account id binds subscribe-feed AND every order/position route
+        # on THE single shared broker connection (RULE #1). None = legacy
+        # primary binding (behavior unchanged). Digit-strings (slot-token
+        # resolution output) coerce to int; anything non-numeric fails
+        # loud — the wire contract is params.account_id: int.
+        if account_id is None:
+            self._account_id: int | None = None
+        else:
+            _text = str(account_id).strip()
+            if not _text.isdigit():
+                raise ValueError(
+                    f"BrokerSpotFeed: unsafe account_id {_text!r} — must be a "
+                    "numeric ctid account id (card 3ebc5f12 fail-closed)"
+                )
+            self._account_id = int(_text)
         self._symbol_names = [s.upper().replace("/", "") for s in symbols]
         # Card 0b27abc1 r3: per-symbol lot sizes (units per 1.0 lot,
         # normalized-name keys) — the engine-side mirror of the broker's
@@ -351,27 +376,63 @@ class BrokerSpotFeed:
             on_disconnect=self._on_disconnect,
             on_reconnect=self._on_reconnect,
         )
-        try:
-            # tick + order channels: bars are engine-built from ticks.
-            self._client.subscribe(["tick", "order"], wanted)
-        except BrokerError as exc:
-            logger.critical(
-                "BrokerSpotFeed: broker refused subscription (fail-closed, no "
-                "direct-connect fallback): %s: %s", type(exc).__name__, exc,
-            )
+        # Card 3ebc5f12: fail-closed account binding guard — BEFORE the
+        # subscribe handshake, verify the configured account is in the
+        # broker's accounts_held AND connected. Anything else (unknown id,
+        # held-but-disconnected, status missing the aggregate fields) is a
+        # LOUD refusal with start() False — never a silent fallback to the
+        # broker default (primary). That fallback is exactly the
+        # research-account cross-trade this guard exists to prevent.
+        if self._account_id is not None and not self._verify_account_binding(self._client):
+            try:
+                self._client.close()
+            except Exception:  # noqa: BLE001 — best-effort teardown
+                pass
             self._client = None
-            self._connection_failed = True
+            with self._lock:
+                self._connection_failed = True
             return False
-        except OSError as exc:
-            logger.critical("BrokerSpotFeed: broker socket unusable at %s: %s",
-                            self._socket_path, exc)
+        # Card 3ebc5f12 (fold cbab32c7): bounded subscribe retry instead of
+        # one-shot fail — transport-level trouble (socket absent/refused/
+        # timeout) is retried within the bound above; a broker PROTOCOL
+        # refusal (e.g. unknown symbols) is NOT retried (fail loud now).
+        last_exc: Exception | None = None
+        for attempt in range(1, _SUBSCRIBE_ATTEMPTS + 1):
+            try:
+                # tick + order channels: bars are engine-built from ticks.
+                if self._account_id is not None:
+                    self._client.subscribe(
+                        ["tick", "order"], wanted, account_id=self._account_id)
+                else:
+                    self._client.subscribe(["tick", "order"], wanted)
+                last_exc = None
+                break
+            except BrokerProtocolError:
+                raise
+            except (BrokerError, OSError) as exc:
+                last_exc = exc
+                if attempt < _SUBSCRIBE_ATTEMPTS:
+                    logger.warning(
+                        "BrokerSpotFeed: subscribe attempt %d/%d failed (%s: %s) "
+                        "— retrying in %ss (bounded, card 3ebc5f12)",
+                        attempt, _SUBSCRIBE_ATTEMPTS, type(exc).__name__, exc,
+                        _SUBSCRIBE_RETRY_DELAY_S,
+                    )
+                    time.sleep(_SUBSCRIBE_RETRY_DELAY_S)
+        if last_exc is not None:
+            logger.critical(
+                "BrokerSpotFeed: broker refused subscription after %d attempts "
+                "(fail-closed, no direct-connect fallback): %s: %s",
+                _SUBSCRIBE_ATTEMPTS, type(last_exc).__name__, last_exc,
+            )
             self._client = None
             self._connection_failed = True
             return False
         self._running = True
         logger.info("BrokerSpotFeed: subscribed via broker IPC %s (symbols=%s, "
-                    "client_id=%s) — no direct cTrader session exists",
-                    self._socket_path, wanted, getattr(self._client, "client_id", None))
+                    "client_id=%s, account_id=%s) — no direct cTrader session exists",
+                    self._socket_path, wanted, getattr(self._client, "client_id", None),
+                    self._account_id)
         # Card df83a7e6: bounded reconcile sweep — the live seam that detects
         # broker-side SL/TP closes on today's broker wire (close execution
         # events are dropped broker-session-side before the hub ever fans
@@ -444,6 +505,44 @@ class BrokerSpotFeed:
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def account_id(self) -> int | None:
+        """The account this feed is bound to (None = legacy primary)."""
+        return self._account_id
+
+    def _verify_account_binding(self, client: Any) -> bool:
+        """Fail-closed pre-subscribe guard (card 3ebc5f12).
+
+        One ``status`` request on the fresh feed client; the configured
+        account must be in ``accounts_held`` AND its snapshot must carry
+        ``connected == true``. Refusal is LOUD (critical) and the caller
+        fails the start — no fallback to the broker default (primary).
+        """
+        try:
+            status = client.request("status", {}, timeout_s=30.0)
+        except (BrokerError, OSError) as exc:
+            logger.critical(
+                "BrokerSpotFeed: account binding guard could not read broker "
+                "status (fail-closed, refusing to trade): %s: %s",
+                type(exc).__name__, exc,
+            )
+            return False
+        ok, why = account_binding_ok(status, self._account_id)
+        if not ok:
+            logger.critical(
+                "BrokerSpotFeed: account binding REFUSED (fail-closed, card "
+                "3ebc5f12): configured account is %s — this roster would "
+                "otherwise silently trade the broker default (primary). "
+                "Fix the roster config / broker holdings; do NOT restart "
+                "around this guard.", why,
+            )
+            return False
+        logger.info(
+            "BrokerSpotFeed: account binding verified (card 3ebc5f12): "
+            "account held + connected (%s)", why,
+        )
+        return True
 
     @property
     def is_connected(self) -> bool:
@@ -805,6 +904,10 @@ class BrokerSpotFeed:
         # the same trade intent (no second wire order, ever).
         if intent_id:
             params["intent_id"] = str(intent_id)
+        # Card 3ebc5f12: per-account routing — every order rides the feed's
+        # configured account (never the broker default = primary).
+        if self._account_id is not None:
+            params["account_id"] = self._account_id
 
         placeholder = f"pending-{id(order)}-{params['volume_lots']}"
         event = threading.Event()
@@ -1090,7 +1193,11 @@ class BrokerSpotFeed:
             }
         if not candidates:
             return []
-        snap = client.request("positions", {}, timeout_s=30.0)
+        snap = client.request(
+            "positions",
+            {"account_id": self._account_id} if self._account_id is not None else {},
+            timeout_s=30.0,
+        )
         rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
         live_ids = {str(r.get("position_id")) for r in rows}
         # Grace window: a position must have survived at least two sweep
