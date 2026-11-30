@@ -306,16 +306,22 @@ class TestSeedPrep:
     def test_xauusd_session_break_tolerance_is_symbol_specific(self):
         # At 23:02Z the XAUUSD tail can still be inside its 21:00-22:00Z
         # daily break, so a 21:55Z tail must not abort warmup.  The same
-        # timestamp is stale for a continuously-traded FX symbol.
-        now = datetime(2026, 11, 20, 23, 2, tzinfo=timezone.utc)
-        rows = m5_seed_rows([[21, 55]])
+        # timestamp is stale for a continuously-traded FX symbol — checked
+        # on a WEDNESDAY, because after card cbdfbcad a Friday-evening tail
+        # legitimately seeds across the 22:00Z weekend-close seam.
+        wed = datetime(2026, 11, 18, 23, 2, tzinfo=timezone.utc)
+        rows = [(ts_of(21, 55) - 2 * 86400, 1.0, 2.0, 0.0, 1.25, 7.5)]  # Wed 21:55
         prep = warmup_seed.prepare_seed_rows(
-            rows, period_minutes=5, now=now, symbol="XAUUSD"
+            rows, period_minutes=5, now=wed, symbol="XAUUSD"
         )
-        assert prep.last_ts == ts_of(21, 55)
+        wed_last = ts_of(21, 55) - 2 * 86400
+        prep = warmup_seed.prepare_seed_rows(
+            [(wed_last, 1.0, 2.0, 0.0, 1.25, 7.5)], period_minutes=5, now=wed, symbol="XAUUSD"
+        )
+        assert prep.last_ts == wed_last
         with pytest.raises(warmup_seed.ParityError):
             warmup_seed.prepare_seed_rows(
-                rows, period_minutes=5, now=now, symbol="EURUSD"
+                rows, period_minutes=5, now=wed, symbol="EURUSD"
             )
 
     @pytest.mark.parametrize(
@@ -335,8 +341,11 @@ class TestSeedPrep:
         ) == allowance
 
     def test_xauusd_gap_beyond_break_still_fails_closed(self):
-        now = datetime(2026, 11, 20, 23, 2, tzinfo=timezone.utc)
-        rows = m5_seed_rows([[20, 55]])
+        # Wednesday: no closure seam involved, so a break-plus gap beyond
+        # the allowance still fails closed. (Post-cbdfbcad a Friday-evening
+        # version of this gap legitimately seeds across the weekend seam.)
+        now = datetime(2026, 11, 18, 23, 2, tzinfo=timezone.utc)
+        rows = [(ts_of(20, 55) - 2 * 86400, 1.0, 2.0, 0.0, 1.25, 7.5)]  # Wed 20:55
         with pytest.raises(warmup_seed.ParityError):
             warmup_seed.prepare_seed_rows(
                 rows, period_minutes=5, now=now, symbol="XAUUSD"

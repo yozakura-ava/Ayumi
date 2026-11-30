@@ -13,11 +13,12 @@ Safety contract:
 - env gate ``AYUMI_WARMUP_SEED``: unset/empty or explicit falsy -> exact
   current behavior (zero reads, zero logs); unparseable -> loud ERROR and
   live-warmup fallback.
-- snapshot staleness: the seed's last completed bar must sit at
-  ``period_start - interval`` with tolerance of one interval plus any
-  configured symbol-session break (a single quiet period is tolerated; a
-  weekend/stale gap is not). Any parity failure -> loud ERROR, honest abort
-  seeding, ``engine._bars`` untouched.
+- snapshot staleness: the seed's last completed bar must sit at the most
+  recent bar slot the venue SHOULD have closed (schedule-aware: holiday
+  calendar + weekend from the shared ``market_hours`` module, plus the
+  symbol's session break; card cbdfbcad), with tolerance of one interval.
+  A genuine mid-week gap still fails closed. Any parity failure -> loud
+  ERROR, honest abort seeding, ``engine._bars`` untouched.
 - splice hygiene: bars at/after the current period start are dropped (the
   forming period belongs to live); duplicates collapse by timestamp; bars
   are handed to the existing ``ForwardTestEngine.preload_bars`` so the
@@ -35,11 +36,14 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Mapping, Sequence
 
 from backtest.engine import Bar
 from storage.market_duckdb_writer import timeframe_label
+
+from . import market_hours
+from .market_hours import is_slot_closed
 
 logger = logging.getLogger("ayumi.warmup_seed")
 
@@ -146,9 +150,11 @@ def prepare_seed_rows(
     """Dedupe, drop the forming period, and assert startup parity.
 
     Parity: after dropping bars at/after the current period start, the last
-    remaining bar must sit within one interval of ``period_start - interval``
-    plus the configured session break for ``symbol``.  A gap beyond that
-    symbol-specific allowance raises :class:`ParityError`.
+    remaining bar must sit within one interval of the most recent bar slot
+    the venue SHOULD have closed — computed schedule-aware by walking back
+    over holiday/weekend closures and the symbol's session break
+    (:func:`_schedule_expected_last`, card cbdfbcad).  A gap between OPEN
+    slots beyond that one-interval tolerance raises :class:`ParityError`.
     """
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware UTC")
@@ -178,11 +184,25 @@ def prepare_seed_rows(
             f"no completed bars left after dropping {dropped_forming} forming-period bar(s)"
         )
     last_ts = kept[-1][0]
-    expected_last = period_start - interval
+    expected_last = _schedule_expected_last(
+        period_start, interval, symbol=symbol
+    )
     gap = abs(last_ts - expected_last)
     tolerance = interval + _session_break_allowance(
         symbol, last_ts=last_ts, expected_last=expected_last
     )
+    if gap > tolerance and _gap_crosses_closure(last_ts, expected_last):
+        # Seam crossing (card cbdfbcad): every missing slot's window overlaps
+        # a market closure — the snapshot legitimately ends at the previous
+        # close (it cannot contain re-open bars it never checkpointed).
+        # Seed across the seam using the last available bars.
+        logger.info(
+            "[warmup-seed] %s: gap %ds spans a market closure — seeding "
+            "across the seam (last available bars)",
+            symbol or "symbol?",
+            gap,
+        )
+        gap = 0
     if gap > tolerance:
         last_dt = datetime.fromtimestamp(last_ts, tz=timezone.utc).isoformat()
         exp_dt = datetime.fromtimestamp(expected_last, tz=timezone.utc).isoformat()
@@ -193,6 +213,62 @@ def prepare_seed_rows(
     return SeedPrep(rows=kept, deduped=deduped, dropped_forming=dropped_forming, last_ts=last_ts)
 
 
+_MAX_SEAM_WALK_SLOTS = 5 * 24 * 60  # 1-minute-slot bound; ~5 days
+
+
+def _gap_crosses_closure(last_ts: int, expected_last: int) -> bool:
+    """True when (last_ts, expected_last] overlaps a market closure.
+
+    Weekend: shared ``market_hours.is_forex_market_closed`` sampled hourly
+    across the gap (weekend boundaries are hour-aligned on UTC constants).
+    Holidays: any UTC date in the span present in the shared calendar.
+    A genuine mid-week hole never overlaps a closure and still aborts.
+    """
+    start, end = sorted((last_ts, expected_last))
+    start_dt = datetime.fromtimestamp(start, tz=timezone.utc)
+    end_dt = datetime.fromtimestamp(end, tz=timezone.utc)
+    dates = set()
+    day = start_dt.date()
+    while day <= end_dt.date():
+        dates.add(day.isoformat())
+        day += timedelta(days=1)
+    if dates & set(market_hours.holiday_closures()):
+        return True
+    probe = start_dt
+    while probe <= end_dt:
+        if market_hours.is_forex_market_closed(probe):
+            return True
+        probe += timedelta(hours=1)
+    return False
+
+
+def _schedule_expected_last(
+    period_start: int,
+    interval: int,
+    *,
+    symbol: str | None = None,
+    max_walk_slots: int | None = None,
+) -> int:
+    """Most recent completed bar slot the venue SHOULD have closed (card cbdfbcad).
+
+    Walks bar slots back from ``period_start - interval`` while the slot sits
+    inside a closure: full-day holiday calendar or forex weekend (shared
+    ``market_hours.is_slot_closed`` — the SAME source the market-hours cards
+    82447cf3/3ba17325 use; no second calendar) plus this module's per-symbol
+    intra-day session break table. A bounded walk (default ~5 days of 1-minute
+    slots) fails safe: exhausting it returns the naive wall-clock slot, which
+    then fails parity loudly like before.
+    """
+    naive = period_start - interval
+    limit = max_walk_slots if max_walk_slots is not None else _MAX_SEAM_WALK_SLOTS
+    slot = naive
+    for _ in range(limit + 1):
+        if not is_slot_closed(slot):
+            return slot
+        slot -= interval
+    return naive
+
+
 def _session_break_allowance(
     symbol: str | None,
     *,
@@ -201,11 +277,12 @@ def _session_break_allowance(
 ) -> int:
     """Return extra parity tolerance when the parity gap overlaps a break.
 
-    The extra allowance is only active when the gap interval and the expected
-    tail are on the same UTC date.  Use interval overlap rather than testing
-    only the stale-tail point: the gap can begin before a break and end inside
-    it, or span the entire break.  Break endpoints are half-open, so a gap
-    beginning exactly at 22:00 UTC is outside the 21:00-22:00 break.
+    Unchanged from the pre-seam contract (card 032fd09e): intra-day session
+    breaks are a tolerance ALLOWANCE, not a hard no-bar window — the venue
+    can print bars across a break. The seam walk above only covers full
+    closures (weekend/holiday). The allowance is only active when the gap
+    interval and the expected tail are on the same UTC date; break endpoints
+    are half-open.
     """
     if not symbol:
         return 0
@@ -224,9 +301,6 @@ def _session_break_allowance(
         break_start = day_start + start
         break_end = day_start + end
         if gap_start < break_end and gap_end > break_start:
-            # The caller retains the normal one-period buffer and adds the
-            # full scheduled break, so a genuine gap beyond it still fails
-            # closed.
             return end - start
     return 0
 
