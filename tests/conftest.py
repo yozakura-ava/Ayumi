@@ -24,6 +24,20 @@ os.environ["TRADING_DB_PATH"] = os.environ.get("TRADING_DB_PATH") or os.path.joi
     tempfile.gettempdir(), "ayumi_pytest_trading.db"
 )
 
+# PR #19 CI follow-up 2 (card 751c5268, CI run 46501199426): the session
+# scratch path is created ONCE here, under the SYSTEM temp root — never
+# under pytest's basetemp (/tmp/pytest-of-runner/...). The previous
+# teardown called ``tmp_path_factory.mktemp("trading_db_scratch")`` per
+# test; pytest's make_numbered_dir performs cwd-dependent path resolution
+# (and enumerates basetemp entries), so tests that deliberately break or
+# delete cwd (tests/unit/test_signal_stats_cwd_hardening.py) made that
+# teardown mktemp raise (FileNotFoundError 'cwd deleted' / numbered-dir
+# exhaustion), cascading ERRORs into neighbouring tests. The teardown
+# below is now pure assignment and cannot fail. Nothing here is ever
+# rmtree'd by us.
+_SESSION_SCRATCH_DIR = tempfile.mkdtemp(prefix="ayumi-test-trading-db-")
+_SESSION_SCRATCH_DB = os.path.join(_SESSION_SCRATCH_DIR, "trading.db")
+
 
 @pytest.fixture(autouse=True)
 def _no_db_persist_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -68,7 +82,7 @@ def _restore_cwd_env():
 
 
 @pytest.fixture(autouse=True)
-def _pin_trading_db_path(tmp_path, tmp_path_factory):
+def _pin_trading_db_path(tmp_path):
     """Card 751c5268: no unit test may write the production trading.db.
 
     ``data/trading_db.py`` resolves ``_DB_PATH`` from ``TRADING_DB_PATH``
@@ -111,12 +125,13 @@ def _pin_trading_db_path(tmp_path, tmp_path_factory):
     try:
         yield
     finally:
-        scratch_path = (
-            tmp_path_factory.mktemp("trading_db_scratch") / "trading.db"
-        )
-        os.environ["TRADING_DB_PATH"] = str(scratch_path)
+        # PR #19 CI follow-up 2: pure assignment to the conftest-import-time
+        # session scratch (system temp root, OUTSIDE pytest basetemp). No
+        # tmp_path_factory call here — see _SESSION_SCRATCH_DB above for
+        # the failure mechanism this replaces.
+        os.environ["TRADING_DB_PATH"] = _SESSION_SCRATCH_DB
         if trading_db is not None:
-            trading_db._DB_PATH = scratch_path
+            trading_db._DB_PATH = _SESSION_SCRATCH_DB
 
 
 # ---------------------------------------------------------------------------
