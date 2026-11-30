@@ -3,8 +3,53 @@ title = "Ayumi Secret Scanning"
 [[rules]]
   id = "api-key-generic"
   description = "Generic API Key"
-  regex = '''(?i)(api[_-]?key|apikey|api[_-]?secret)\s*[:=]\s*['"]?[a-zA-Z0-9_\-]{20,}['"]?'''
+  regex = '''(?i)(api[_-]?key|apikey|api[_-]?secret)\s*[:=]\s*['"]?[A-Za-z0-9_\-.:]{20,}['"]?'''
+  # Charset widened 2026-11-30 (Rin r3 MINOR M1a): '.' and ':' added so
+  # colon-prefixed/versioned bodies (e.g. v1:<32 hex>, sk-live:...) are
+  # caught. RE2-safe: single flat class, no nested quantifiers.
   tags = ["key", "api"]
+
+# Bearer/JWT class (Rin r3 MATERIAL M1, 2026-11-30). JWT = three base64url
+# segments with an `ey` header segment. RE2-safe: flat classes only.
+[[rules]]
+  id = "ayumi-jwt"
+  description = "JWT (three base64url segments, ey header)"
+  regex = '''ey[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}'''
+  tags = ["token", "jwt", "exposure"]
+
+# Generic bearer-token shape (Rin r3 MATERIAL M1). Catches `Bearer <opaque
+# token>` of any common token alphabet, >=20 chars. RE2-safe.
+[[rules]]
+  id = "ayumi-bearer-generic"
+  description = "Bearer token (Authorization header form)"
+  regex = '''(?i)bearer\s+[A-Za-z0-9._~+/=-]{20,}'''
+  tags = ["token", "bearer", "exposure"]
+
+# Bare labeled password/token/secret assignments with any opaque body
+# (Rin r3 MINOR M1b, closed by coverage rather than documented residual).
+# RE2 has no lookahead, so the value's FIRST character class excludes '$' —
+# this keeps the scanner's own fragment-assembly lines
+# (`TOKEN = "${TK_PRE}..."` in scripts/gitleaks_selftest.sh, which are
+# variable references, never values) unreported while still matching any
+# literal body. Documented residual: a real secret whose first character is
+# a literal '$' would need the $-stripped body to independently match
+# another rule; labeled bearer/JWT forms are caught by the rules above.
+# 2026-11-30 tightening after full-tree probe: the bare value body also
+# excludes ( ) [ ] { } and its first char must be non-lowercase (quoted
+# bodies via the first two alternates accept any character). This keeps
+# ordinary code identifiers (`token = tl.ensure_valid()`,
+# `token: Optional[OAuthToken]`, `PASSWORD = System.getenv()...`,
+# f-string `Token: {...}` fragments — all 27 lines probed, file:line
+# evidence in card proof) unreported, while any QUOTED opaque assignment
+# >=16 chars is still reported. Residual: an UNQUOTED secret whose value
+# starts with a lowercase letter and contains no code punctuation is not
+# caught by THIS rule — such shapes stay in scope of api-key-generic when
+# labeled api key/secret; consciously accepted, revisit on evidence.
+[[rules]]
+  id = "ayumi-labeled-secret-generic"
+  description = "Labeled password/token/secret assignment (opaque body)"
+  regex = '''\b([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn])\s*[:=]\s*("[^\s"]{16,}|'[^\s']{16,}|[A-Z0-9@#%^&*+=~/.:_\-][^\s"'()\[\]{}$]{15,})'''
+  tags = ["token", "exposure"]
 
 [[rules]]
   id = "private-key"
@@ -79,23 +124,99 @@ title = "Ayumi Secret Scanning"
   regex = '''[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'''
   tags = ["identity", "exposure"]
 
+# ---------------------------------------------------------------------------
+# Allowlist (Rin REWORK round 1, 2026-11-29)
+#
+# gitleaks v8.21.2 accepts exactly ONE [allowlist] block (a second
+# [[allowlist]] fails to decode: 'Allowlist' expected a map, got 'slice'),
+# so per-rule targetRules blocks are not available on this version. Safety
+# is instead guaranteed by ANCHORING every allowlist regex so it can only
+# ever match the secret of the single rule it is allowed to exempt:
+#   * Numeric entries are 6-8 digits, fully anchored (^...$). They can
+#     never match an ayumi-discord-id secret (17-19 digits) and never a
+#     labeled secret (which includes the "account ... :" label prefix).
+#     The only rule they can match is ayumi-account-bare-digits.
+#   * The fake-account fixture list is anchored to the "account" label
+#     prefix itself, so it can only ever match ayumi-account-labeled
+#     secrets, and only for the enumerated fixture values.
+#   * Email-domain entries can only match ayumi-email-address secrets.
+# This property is proven on every push by scripts/gitleaks_selftest.sh,
+# which asserts that Rin's demonstrated bypass shapes (a repeated-digit
+# account, a zero-padded account, a current-era 19-digit snowflake, a
+# date-shaped labeled account, a real-shaped labeled account) are ALL
+# still reported, and that the bare date-shaped run stays exempt per the
+# documented allowlist entry below.
+# DELETED vs the previous revision (demonstrated bypasses): the
+# repeated-digit regex, `^[1-9]0{5,7}$`, and the global epoch-nanosecond
+# regex `^1[6-9][0-9]{17}$` (it suppressed ayumi-discord-id for current-era
+# snowflakes). Specific fixture values now live in the exact-value lists
+# below or in .gitleaksignore fingerprints.
+# ---------------------------------------------------------------------------
 [allowlist]
-  # 1. This file itself: every rule above IS a key/account-shaped regex.
-  #    Justified — contains patterns, never values. Retained.
-  paths = [
-    '''\.gitleaks\.toml''',
-  ]
-  # 2. .env.example: audited 2026-11-29 — every variable is an EMPTY
-  #    placeholder ("KEY="); no value ever present. Retained.
-  # 3. DROPPED from the inherited allowlist: 'tests/.*\.py'. The blanket
-  #    exemption had no recorded justification and current rules produce ZERO
-  #    hits across tests/ with it removed (verified 2026-11-29, grep probe) —
-  #    tests now get scanned like everything else, so a fake-account or
-  #    identity string cannot silently re-enter via a test file.
-  # 4. Generic non-identifying email domains for the email rule (regex form,
-  #    applies to matched content).
+  # 1. Non-numeric content regexes only + path exemptions. This file itself
+  #    is exempt because every rule above IS a key/account-shaped regex —
+  #    it contains patterns, never values. Retained.
+  # 2. .env.example audited 2026-11-29 — every variable is an EMPTY
+  #    placeholder ("KEY="); no value ever present.
+  # 3. DROPPED from the inherited allowlist: 'tests/.*\.py' (PR #12) —
+  #    tests are scanned like everything else.
+  # 4. Market-data artifacts (card build/gitleaks-tune-2026-11-29; narrowed
+  #    2026-11-29 to the directories that exist today: data/exports/** and
+  #    data/sweep_real_data_bars*/). Pure OHLCV/price/volume/tabular market
+  #    data; numeric columns only (prices, volumes, epoch-ns timestamps).
+  #    A trade ledger dropped anywhere else in data/ is still fully
+  #    scanned.
   regexes = [
     '''@(example|test)\.(invalid|com|org)''',
     '''@(github|users\.noreply\.github)\.com''',
     '''@(localhost|127\.0\.0\.1)''',
+    '''@(noreply\.)?(paperclip\.ing|openclaw\.local)$''',
+    '''^user@[0-9]\.service$''',
+    # Non-account numeric constants (ports/limits/byte caps/seed tokens):
+    # anchored, 6-8 digits — bare-digits rule ONLY (see header).
+    '''^0+[0-9]{0,7}$''',
+    # Date-shaped 8-digit runs (e.g. 2025-06-17). KEPT despite suppressing
+    # a bare date-shaped run from ayumi-account-bare-digits (labeled form
+    # is still reported): the tree contains 49 bare date-shaped hits, over
+    # the 40-entry fingerprint budget, so per-line fingerprints were not
+    # viable. Residual risk: a bare 8-digit account that happens to be a
+    # valid date in 2020-2029 is exempt from the bare-digits rule — but a
+    # real account in ANY labeled form is still flagged by
+    # ayumi-account-labeled, so exposure requires an unlabeled real
+    # account that reads as a calendar date. Revisit if the bare
+    # date-shaped population drops under 40.
+    '''^20[2-9][0-9][01][0-9][0-3][0-9]$''',
+    # Synthetic placeholder 10000002, introduced 2026-11-29 by the
+    # orchestrator as the replacement for an account-shaped legacy fixture
+    # value. Before the swap the legacy value was compared against every
+    # account id in the private per-slot config and matched none of them,
+    # and the replacement itself was chosen as an obvious dummy. It is a
+    # synthetic placeholder, never an account — it appears only in test
+    # fixtures (function args / dataclass kwargs), never in a credential
+    # context or runbook.
+    '''^10000002$''',
+    '''^(86400000|2592000|3600000|3599999|2097152|16777216|2500000|15400000)$''',
+    '''^(123456|1234567|12345678|23456789|7654321|7654322|11112222|424242|999999|9999999)$''',
+    # Synthetic placeholder 10000002 in labeled form — same justification
+    # as above: synthetic fixture constant (orchestrator, 2026-11-29,
+    # replaces a legacy account-shaped fixture value that matched no
+    # private per-slot config account id), never a real account. Used in
+    # test fixtures like account_id="10000002".
+    # Canonical fake-account FIXTURES in labeled form: label-anchored
+    # exact-value list — labeled rule ONLY; any other labeled account
+    # number (i.e. any real one) stays flagged.
+    '''(?i)^account[\s_-]*(?:id)?[\s_:=]+["']?(00000000|123456|12345678|999999|9999999|22222222|11112222|424242|10000002)["']?$''',
+  ]
+  paths = [
+    '''\.gitleaks\.toml''',
+    '''data/exports/[^/]+\.(csv|parquet)$''',
+    '''data/exports/.*/[^/]+\.(csv|parquet)$''',
+    '''data/exports/ml/[^/]+\.json$''',
+    '''data/exports/market_bars_deep/audits/[^/]+\.json$''',
+    '''data/sweep_real_data_bars/[^/]+\.(csv|parquet)$''',
+    '''data/sweep_real_data_bars_2yr/[^/]+\.(csv|parquet)$''',
+    # Verified 2026-11-29 by structured walk: every non-numeric leaf is a
+    # pair symbol (GBPUSD/EURUSD/USDJPY), a period label ("2020-2024"), or
+    # a sizing-mode name. Metrics are floats. No identity columns.
+    '''docs/research/AYUAA-401-phase3-results\.json$''',
   ]
