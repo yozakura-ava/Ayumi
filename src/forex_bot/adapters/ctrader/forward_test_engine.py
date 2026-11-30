@@ -276,6 +276,17 @@ class ForwardTestConfig:
     # executors wire at certification time; without them the controller
     # classifies + logs only (no live behavior change, AC3).
     ladder_variant: Optional[str] = None
+    # ── Per-account routing (card 3ebc5f12) ──────────────────────────────
+    # Broker account this roster trades on: a slot alias token
+    # (``ACCT_SLOT_*``) or a numeric account id. ``None`` keeps the
+    # legacy wire shape (broker default = primary account). Resolution
+    # order: this field, then env ``AYUMI_ROSTER_ACCOUNT`` (set by the
+    # per-account systemd unit). Slot aliases resolve via
+    # ``forex_bot.slot_accounts.resolve_account`` (fail-closed on a
+    # missing gitignored local config). A resolved id is ENFORCED by the
+    # feed's fail-closed binding guard (BrokerSpotFeed._verify_account_binding)
+    # before any subscribe/order — never a silent primary fallback.
+    account: Optional[str] = None
 
     def __post_init__(self):
         # Consistency check: live_mode=True implies execution_mode="live"
@@ -1581,6 +1592,39 @@ class ForwardTestEngine:
         )
         return None
 
+    def _resolve_broker_account_id(self) -> int | None:
+        """Resolve the roster's configured broker account (card 3ebc5f12).
+
+        Source order: ``ForwardTestConfig.account``, then env
+        ``AYUMI_ROSTER_ACCOUNT`` (set by the per-account unit). Slot
+        alias tokens resolve through ``slot_accounts.resolve_account``
+        against the repo root — a missing gitignored local config raises
+        (caller fails closed, no primary fallback). Returns ``None``
+        only when nothing is configured (legacy primary wire shape).
+        """
+        raw = getattr(self._config, "account", None)
+        raw = str(raw).strip() if raw is not None else ""
+        if not raw:
+            raw = os.environ.get("AYUMI_ROSTER_ACCOUNT", "").strip()
+        if not raw:
+            return None
+        if raw.upper().startswith("ACCT_SLOT_"):
+            from forex_bot.slot_accounts import resolve_account
+
+            repo_root = Path(__file__).resolve().parents[4]
+            try:
+                raw = resolve_account(repo_root, raw.upper())
+            except (FileNotFoundError, ValueError) as exc:
+                raise ValueError(
+                    "roster account slot alias failed to resolve "
+                    f"(fail-closed, card 3ebc5f12): {exc}") from exc
+        try:
+            return int(raw)
+        except ValueError as exc:
+            raise ValueError(
+                "unsafe roster account id — must be a slot alias or "
+                f"numeric id, got {raw!r} (card 3ebc5f12)") from exc
+
     def _start_broker_feed(self) -> bool:
         """Start the BrokerSpotFeed adapter (CB3, card b9f08e6f).
 
@@ -1614,11 +1658,28 @@ class ForwardTestEngine:
                     logger.warning("Error stopping replaced direct feed: %s", exc)
                 self._market_feed = None
             socket_path = getattr(self._config, "broker_socket", None)
+            # Card 3ebc5f12: resolve the configured account BEFORE the
+            # feed exists. A configured-but-unresolvable id fails closed
+            # here (loud, start False) — it must never fall through to
+            # the broker default (primary).
+            try:
+                roster_account_id = self._resolve_broker_account_id()
+            except ValueError as exc:
+                logger.critical(
+                    "broker_feed=True but the roster account could not be "
+                    "resolved — refusing to start (fail-closed, card "
+                    "3ebc5f12): %s", exc,
+                )
+                return False
             self._market_feed = BrokerSpotFeed(
                 list(self._config.symbols or [self._config.symbol]),
                 socket_path=socket_path,
                 # Card 0b27abc1 r3: per-symbol wire scale from config.
                 lot_sizes=getattr(self._config, "symbol_lot_sizes", None),
+                # Card 3ebc5f12: per-account routing — subscribe + every
+                # order route ride THIS id; the feed's binding guard
+                # verifies accounts_held + connected before subscribing.
+                account_id=roster_account_id,
             )
             self._market_feed.set_kill_switch(self._kill_switch)
             if self._position_monitor is not None:
@@ -1632,6 +1693,25 @@ class ForwardTestEngine:
             logger.info("Broker feed connected via broker IPC for %s "
                         "(feed=%s, orders routed on THE broker session)",
                         self._config.symbols, feed_class)
+            if getattr(self._config, "account", None) is not None or (
+                    os.environ.get("AYUMI_ROSTER_ACCOUNT", "").strip()):
+                bound = getattr(self._market_feed, "account_id", None)
+                if bound is None:
+                    logger.critical(
+                        "roster account configured but the started feed is "
+                        "NOT account-bound — refusing (fail-closed, card "
+                        "3ebc5f12); this would trade the broker default "
+                        "(primary)")
+                    try:
+                        self._market_feed.stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._market_feed = None
+                    return False
+                logger.info(
+                    "roster account binding active (card 3ebc5f12): "
+                    "subscribe + orders route to the configured account "
+                    "(verified against accounts_held pre-subscribe)")
             if not getattr(self._market_feed, "broker_routed", False):
                 logger.error(
                     "broker_feed=True but started feed %s is NOT broker_routed "

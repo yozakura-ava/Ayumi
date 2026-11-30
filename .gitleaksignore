@@ -335,3 +335,13 @@ ab2818b8a24a898226606ed81c845cd560612087:tests/integration/ctrader/test_account_
 # ayumi-labeled-secret-generic quoted-body alternate no longer matches it; this
 # fingerprint covers only the historical copy of that same line.
 scripts/gitleaks_selftest.sh:ayumi-labeled-secret-generic:49
+# Card 3ebc5f12 (roster per-account routing): fake-account fixture ids in the
+# new two-client/two-account regression tests — the same synthetic dummy
+# values and card-b3a20b79 convention as the existing
+# test_dual_account/test_account_method entries above (literals not repeated
+# here: bare-digit runs inside this file are themselves scan findings).
+# Never real accounts.
+8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/ctrader_broker/test_roster_account_routing.py:ayumi-account-bare-digits:29
+8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/ctrader_broker/test_roster_account_routing.py:ayumi-account-bare-digits:30
+8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/adapters/ctrader/test_broker_feed_account_id.py:ayumi-account-bare-digits:27
+8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/adapters/ctrader/test_broker_feed_account_id.py:ayumi-account-bare-digits:28

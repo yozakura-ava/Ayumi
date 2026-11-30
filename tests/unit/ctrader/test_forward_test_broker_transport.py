@@ -161,7 +161,9 @@ class TestHonestBanner:
         """If the serving feed lacks broker_routed, the engine must fail loud."""
 
         class ImpostorFeed:  # NOTE: deliberately no broker_routed attribute
-            def __init__(self, symbols, socket_path=None, lot_sizes=None):
+            # account_id accepted-and-ignored: card 3ebc5f12 passes the
+            # configured account to every feed constructor.
+            def __init__(self, symbols, socket_path=None, lot_sizes=None, account_id=None):
                 # lot_sizes accepted-and-ignored: card 0b27abc1 r3 passes
                 # per-symbol wire scale to every feed constructor.
                 self._tick_callbacks = []

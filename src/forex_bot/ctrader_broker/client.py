@@ -62,6 +62,43 @@ DEFAULT_MAX_TRENDBARS_PAGES = 64
 DEFAULT_MAX_DEALS_PAGES = 500
 
 
+# ── per-account binding guard (card 3ebc5f12) ────────────────────────────────
+
+def account_binding_ok(
+    status: dict[str, Any], account_id: int
+) -> tuple[bool, str]:
+    """Fail-closed check (card 3ebc5f12): is ``account_id`` held AND connected?
+
+    Pure function over the aggregate ``status`` payload (card adeb77e3
+    shape: ``accounts_held`` sorted ids + ``accounts`` str(id) → snapshot
+    with a ``connected`` flag). The roster's startup guard refuses to
+    trade unless this returns ``(True, ...)`` — an unknown/unheld id, a
+    held-but-disconnected id, or a status payload missing either field
+    ALL fail closed (never fall back to the primary account).
+
+    Returns ``(ok, reason)``; ``reason`` is a short machine-ish tag with
+    context for the loud log on refusal.
+    """
+    held_raw = status.get("accounts_held")
+    if not isinstance(held_raw, (list, tuple)):
+        return False, "status_missing_accounts_held"
+    try:
+        held = {int(h) for h in held_raw}
+    except (TypeError, ValueError):
+        return False, "status_malformed_accounts_held"
+    if int(account_id) not in held:
+        return False, "account_not_held"
+    accounts = status.get("accounts")
+    if not isinstance(accounts, dict):
+        return False, "status_missing_accounts_map"
+    snap = accounts.get(str(int(account_id)))
+    if not isinstance(snap, dict):
+        return False, "account_snapshot_missing"
+    if not snap.get("connected"):
+        return False, "account_not_connected"
+    return True, "account_held_and_connected"
+
+
 class BrokerClient:
     """Small request/response client over the broker's unix socket."""
 

@@ -79,6 +79,38 @@ except Exception:  # pragma: no cover — honest degrade in the yaml sections
 UNIT_NAME = "ayumi-demo-roster"
 ROSTER_REL = Path("config/engines/slot-a/demo-roster.yaml")
 AME_MANIFEST_REL = Path("config/engines/slot-a/watched/manifest.yaml")
+# Card 3ebc5f12: --account <slot> retargets the whole surface at a
+# second roster: config/engines/<slot>/demo-roster.yaml + the templated
+# unit ayumi-demo-roster@<slot>.service. Default (no flag) = slot-a /
+# ayumi-demo-roster, byte-identical behavior.
+_ACCOUNT_RE = __import__("re").compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+
+def roster_rel_for(account: str | None) -> Path:
+    """Per-account roster yaml path (card 3ebc5f12)."""
+    if not account:
+        return ROSTER_REL
+    if not _ACCOUNT_RE.fullmatch(account):
+        raise ValueError(f"unsafe --account slot {account!r}")
+    return Path("config/engines") / account / "demo-roster.yaml"
+
+
+def ame_manifest_rel_for(account: str | None) -> Path:
+    """Per-account AME watched manifest (falls back to the slot-a path)."""
+    if not account:
+        return AME_MANIFEST_REL
+    if not _ACCOUNT_RE.fullmatch(account):
+        raise ValueError(f"unsafe --account slot {account!r}")
+    return Path("config/engines") / account / "watched/manifest.yaml"
+
+
+def unit_name_for(account: str | None) -> str:
+    """Per-account unit name (templated unit, card 3ebc5f12)."""
+    if not account:
+        return UNIT_NAME
+    if not _ACCOUNT_RE.fullmatch(account):
+        raise ValueError(f"unsafe --account slot {account!r}")
+    return f"{UNIT_NAME}@{account}"
 FILLS_DIR_NAME = Path("logs/wave5_demo_paper")
 #: systemd WorkingDirectory of ayumi-demo-roster.service (service checkout).
 SERVICE_CWD_REL = Path("wt/36b7e91f-service")
@@ -207,9 +239,12 @@ def unit_state(unit: str = UNIT_NAME) -> dict[str, Any]:
 # ── 3. roster config ───────────────────────────────────────────────────────
 
 
-def load_roster_config(repo_root: Path, broker_root: Path) -> dict[str, Any]:
-    path = first_existing(repo_root / ROSTER_REL, broker_root / ROSTER_REL)
-    tried = [str(repo_root / ROSTER_REL), str(broker_root / ROSTER_REL)]
+def load_roster_config(
+    repo_root: Path, broker_root: Path, *, account: str | None = None,
+) -> dict[str, Any]:
+    roster_rel = roster_rel_for(account)
+    path = first_existing(repo_root / roster_rel, broker_root / roster_rel)
+    tried = [str(repo_root / roster_rel), str(broker_root / roster_rel)]
     if path is None:
         return {
             "available": False, "path": None, "searched": tried,
@@ -266,10 +301,13 @@ def load_roster_config(repo_root: Path, broker_root: Path) -> dict[str, Any]:
 # ── 4. AME watched manifest ────────────────────────────────────────────────
 
 
-def load_ame_manifest(repo_root: Path, broker_root: Path) -> dict[str, Any]:
+def load_ame_manifest(
+    repo_root: Path, broker_root: Path, *, account: str | None = None,
+) -> dict[str, Any]:
     """Watched slot manifest at its canonical drop path; honest none."""
-    path = first_existing(broker_root / AME_MANIFEST_REL, repo_root / AME_MANIFEST_REL)
-    searched = [str(broker_root / AME_MANIFEST_REL), str(repo_root / AME_MANIFEST_REL)]
+    ame_rel = ame_manifest_rel_for(account)
+    path = first_existing(broker_root / ame_rel, repo_root / ame_rel)
+    searched = [str(broker_root / ame_rel), str(repo_root / ame_rel)]
     if path is None:
         return {
             "available": False, "path": None, "searched": searched,
@@ -671,15 +709,16 @@ def collect_status(
     now: datetime | None = None,
     probe_broker_fn: Callable[[], dict[str, Any]] | None = None,
     unit_fn: Callable[[str], dict[str, Any]] | None = None,
+    account: str | None = None,
 ) -> dict[str, Any]:
     now = now or _utcnow()
     repo_root = repo_root or REPO_ROOT
     broker_root = broker_root or resolve_broker_root()
 
     broker = (probe_broker_fn or probe_broker)()
-    unit = (unit_fn or unit_state)(UNIT_NAME)
-    roster = load_roster_config(repo_root, broker_root)
-    ame = load_ame_manifest(repo_root, broker_root)
+    unit = (unit_fn or unit_state)(unit_name_for(account))
+    roster = load_roster_config(repo_root, broker_root, account=account)
+    ame = load_ame_manifest(repo_root, broker_root, account=account)
     fills_dir, searched = find_fills_dir(repo_root, broker_root)
     fills = read_fills(fills_dir) if fills_dir else empty_fills(searched, "no trade journal found")
     limits = read_ftmo_limits(repo_root)
@@ -698,6 +737,7 @@ def collect_status(
     return {
         "schema": "demo_roster_status/1",
         "card": "efccc5b9",
+        "account_slot": account,
         "generated_at": now.isoformat(),
         "verdict": "healthy" if exit_code == EXIT_OK else "unhealthy",
         "exit_code": exit_code,
@@ -897,9 +937,20 @@ def main(argv: list[str] | None = None) -> int:
                         help="also write the markdown report here (default: stdout only)")
     parser.add_argument("--json", metavar="JSON_PATH", default=None,
                         help="also write the JSON report here")
+    parser.add_argument("--account", metavar="SLOT", default=None,
+                        help=("target a second roster: config/engines/<SLOT>/"
+                              "demo-roster.yaml + unit ayumi-demo-roster@<SLOT> "
+                              "(default: slot-a / ayumi-demo-roster, unchanged; "
+                              "card 3ebc5f12)"))
     args = parser.parse_args(argv)
+    if args.account:
+        try:
+            roster_rel_for(args.account)
+        except ValueError as exc:
+            print(f"FATAL: {exc}", file=sys.stderr)
+            return EXIT_UNIT
 
-    report = collect_status(repo_root=REPO_ROOT)
+    report = collect_status(repo_root=REPO_ROOT, account=args.account)
     markdown = render_markdown(report)
 
     if args.out:

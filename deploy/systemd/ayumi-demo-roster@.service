@@ -1,0 +1,65 @@
+# Ayumi demo roster paper runner — SECOND roster (templated per-account
+# instance, card 3ebc5f12). SHIPPED IN-REPO ONLY — NOT INSTALLED on any
+# host. Enabling is the Wed 2026-12-02 deploy window with the owner
+# present (plan: docs/plans/ayumi-dual-account-one-connection-plan-2026-11-30.md).
+#
+#   systemctl --user enable --now ayumi-demo-roster@slot-b
+#
+# Instance name %i = roster slot directory under config/engines/ (e.g.
+# slot-b), which carries that account's demo-roster.yaml (its `account:`
+# key — slot alias or numeric id — is what the roster sends to the broker
+# on subscribe + every order; enforced fail-closed by the feed's
+# accounts_held/connected binding guard, card 3ebc5f12).
+#
+# Boot order (cbab32c7 fold): this unit Requires= + After= the broker and
+# WAITS (bounded) for the broker socket before ExecStart — the second
+# roster must never race the broker into a one-shot subscribe failure.
+# The roster side ALSO retries subscribe bounded (6x5s) so both layers
+# are bounded, never unbounded.
+#
+# Service-tree PYTHONPATH matches the LIVE installed ayumi-demo-roster.service
+# (primary): code runs from /home/<user>/services/ayumi-engine; AYUMI_BROKER_ROOT
+# stays anchored at the canonical checkout (creds/.env + data/ socket).
+# (Rin HIGH-1 fix, card 3ebc5f12: do NOT copy the stale in-repo unit's
+# wt/36b7e91f-service worktree paths — Wed install would boot a dev worktree
+# that may lack the routing code.)
+# Credentials: canonical store via AYUMI_BROKER_ROOT — no secret values
+# here. The broker holds the second account only when its owner-set env
+# (AYUMI_CTRADER_ACCOUNT_STORES) is present; if it is not, this roster's
+# binding guard REFUSES to start (fail-closed, exit 2) — it can never
+# silently trade the primary account.
+#
+# Exit contract: same as ayumi-demo-roster.service (0 clean, 1 duplicate
+# lock, 2 human-required/restart-prevented, 3 transient).
+
+[Unit]
+Description=Ayumi demo roster paper runner (per-account instance %i, card 3ebc5f12)
+# Bind to the broker: start after it, and require it to be up.
+Requires=ayumi-ctrader-broker.service
+After=ayumi-ctrader-broker.service
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/<user>/services/ayumi-engine
+Environment=PYTHONPATH=/home/<user>/services/ayumi-engine/src/forex_bot:/home/<user>/services/ayumi-engine/src
+Environment=AYUMI_BROKER_ROOT=/home/<user>/projects/Ayumi
+Environment=AYUMI_REPORTS_DIR=/home/<user>/private/ayumi-reports
+Environment=PYTHONUNBUFFERED=1
+# Bounded socket wait (cbab32c7 fold): up to ~30s for the broker socket,
+# then fail this start (systemd restart policy applies). Never unbounded.
+ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 30 ]; do [ -S /home/<user>/projects/Ayumi/data/ctrader-broker.sock ] && exit 0; i=$((i+1)); sleep 1; done; echo "broker socket absent after 30s" >&2; exit 1'
+ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python -m run_wave5_paper_demo --config /home/<user>/projects/Ayumi/config/engines/%i/demo-roster.yaml
+Restart=on-failure
+RestartPreventExitStatus=2 1
+RestartSec=10s
+KillSignal=SIGTERM
+TimeoutStopSec=45
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ayumi-demo-roster-%i
+
+[Install]
+WantedBy=default.target
