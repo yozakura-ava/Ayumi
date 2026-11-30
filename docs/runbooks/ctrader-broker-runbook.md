@@ -487,7 +487,12 @@ broker default = primary. Card 3ebc5f12 wires that client side:
 * `BrokerSpotFeed` sends `params.account_id` on subscribe-feed, every
   `new_order`, and its positions sweep.
 * Fail-closed binding guard (pre-subscribe): the feed requests `status`
-  and refuses to start (loud CRITICAL, `start() False` → runner exits 2,
+  via a ONE-SHOT `ctrader_broker.client.BrokerClient` on the same socket
+  path (card 62a741f3, 2026-11-30: the feed client does not connect its
+  socket until subscribe, so the guard must own its own connection —
+  probing the feed client pre-subscribe failed loud with
+  `broker feed client not connected` on every roster with a configured
+  account) and refuses to start (loud CRITICAL, `start() False` → runner exits 2,
   restart-prevented) unless the configured id is in `accounts_held` AND
   `connected == true`. NO primary fallback, ever. Slot alias that cannot
   resolve (missing gitignored `config/engines/<slot>/account.local.yaml`)

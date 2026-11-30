@@ -358,3 +358,10 @@ tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:4
 tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:527
 tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:533
 tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:152
+
+# Card 62a741f3: full-history CI scan (fetch-depth 0) sweeps every pushed
+# ref, so an unmerged branch's own ignore-file edit (0e67d8f0, card
+# 751c5268, bare digits inside .gitleaksignore itself) reds every PR until
+# that branch lands or is deleted. Pre-existing red on main (PR #20 CI,
+# 20:41Z) — suppressed here, NOT introduced by this branch.
+0e67d8f0beb4ec5eb053807b5f27bb3167a46015:.gitleaksignore:ayumi-account-bare-digits:352
