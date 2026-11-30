@@ -409,9 +409,9 @@ def test_main_writes_both_outputs_and_returns_exit_code(tmp_path, monkeypatch):
     orig_fills_dir = drs.find_fills_dir
     orig_limits = drs.read_ftmo_limits
     monkeypatch.setattr(drs, "load_roster_config",
-                        lambda r, b: orig_roster(repo, broker_root))
+                        lambda r, b, **kw: orig_roster(repo, broker_root))
     monkeypatch.setattr(drs, "load_ame_manifest",
-                        lambda r, b: orig_ame(repo, broker_root))
+                        lambda r, b, **kw: orig_ame(repo, broker_root))
     monkeypatch.setattr(drs, "find_fills_dir",
                         lambda r, b: orig_fills_dir(repo, broker_root))
     monkeypatch.setattr(drs, "read_ftmo_limits",

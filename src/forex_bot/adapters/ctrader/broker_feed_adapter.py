@@ -407,8 +407,25 @@ class BrokerSpotFeed:
                     self._client.subscribe(["tick", "order"], wanted)
                 last_exc = None
                 break
-            except BrokerProtocolError:
-                raise
+            except BrokerProtocolError as exc:
+                # Card 3ebc5f12 + CI regression fix: a broker PROTOCOL refusal
+                # is NOT retried and stays LOUD-FALSE (the pre-existing
+                # guarded contract, test_feed_subscription_refusal_is_loud_false)
+                # — critical log, teardown, start() False. Never re-raised
+                # past the roster loop, never a fallback to primary.
+                logger.critical(
+                    "BrokerSpotFeed: broker refused subscription (protocol, "
+                    "fail-closed, no direct-connect fallback): %s: %s",
+                    type(exc).__name__, exc,
+                )
+                try:
+                    self._client.close()
+                except Exception:  # noqa: BLE001 — best-effort teardown
+                    pass
+                self._client = None
+                with self._lock:
+                    self._connection_failed = True
+                return False
             except (BrokerError, OSError) as exc:
                 last_exc = exc
                 if attempt < _SUBSCRIBE_ATTEMPTS:
