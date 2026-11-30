@@ -2060,10 +2060,14 @@ class ForwardTestEngine:
         balance = self._config.starting_balance
         risk_amount = balance * cfg.risk_per_trade_pct
 
-        # Determine pip size and pip value per lot from SymbolInfo when available
-        # so that crypto and other non-FX symbols calculate correct position sizes.
-        pip_value = 0.0001  # forex default (1 pip = 0.0001)
-        dollar_per_pip_per_lot = 10.0  # standard FX lot pip value in USD
+        # Determine pip size and pip value per lot. Card 06cfc9e4: the old
+        # ``0.0001 / 10.0`` unconditional fallback mis-sized XAUUSD (~1000x)
+        # and JPY pairs — start from the canonical symbol metadata instead,
+        # then refine with live broker symbol info when the market feed can
+        # resolve the symbol.
+        default_info = get_symbol_info(signal.symbol)  # logs a warning on unknown symbols
+        pip_value = default_info.pip_size
+        dollar_per_pip_per_lot = default_info.pip_value_per_lot
         if self._market_feed is not None:
             sym_id = None
             try:
@@ -2075,6 +2079,14 @@ class ForwardTestEngine:
                 if sym_info is not None:
                     pip_value = sym_info.pip_size
                     dollar_per_pip_per_lot = sym_info.pip_value_per_lot
+                else:
+                    logging.getLogger(__name__).warning(
+                        "No broker symbol info for %s — using canonical metadata "
+                        "defaults (pip_size=%.5g, $%.4g/pip/lot)",
+                        signal.symbol,
+                        pip_value,
+                        dollar_per_pip_per_lot,
+                    )
 
         sl_pips = sl_distance / pip_value
         if sl_pips <= 0:
