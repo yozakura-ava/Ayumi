@@ -29,6 +29,9 @@ from adapters.ctrader.open_api_spot_feed import OpenApiSpotFeed
 
 _BROKER_CLIENT = "adapters.ctrader.broker_feed_adapter.BrokerFeedClient"
 _BROKER_FEED = "adapters.ctrader.broker_feed_adapter.BrokerSpotFeed"
+# Card 62a741f3: the binding guard probes status via a one-shot BrokerClient
+# (the feed client doesn't connect until subscribe), so tests must patch it too.
+_BROKER_STATUS_CLIENT = "adapters.ctrader.broker_feed_adapter.BrokerClient"
 
 # Card 4ae2b460: the engine now REFUSES broker transport with no account
 # configured (fail-closed, never the broker default = primary). These
@@ -69,9 +72,14 @@ def _start_broker(engine):
     ``status`` payload when an account is configured, so the fake client
     answers with the house fake id held + connected.
     """
+    status_client = MagicMock()
+    status_client.request.return_value = dict(_STATUS_OK)
     client = MagicMock()
     client.request.return_value = dict(_STATUS_OK)
-    with patch(_BROKER_CLIENT, MagicMock(return_value=client)):
+    with (
+        patch(_BROKER_CLIENT, MagicMock(return_value=client)),
+        patch(_BROKER_STATUS_CLIENT, MagicMock(return_value=status_client)),
+    ):
         return engine._start_broker_feed()
 
 

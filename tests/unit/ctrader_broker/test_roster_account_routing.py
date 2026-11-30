@@ -70,9 +70,12 @@ def _status(held, connected_ids):
 
 
 def _feed(client, account_id):
+    # Card 62a741f3: the guard probes status via a one-shot status client
+    # (NOT the pre-connect feed client); the fake doubles as both here.
     return BrokerSpotFeed(
         ["EURUSD"], lot_size=100_000, account_id=account_id,
         client_factory=lambda **kw: client,
+        status_client_factory=lambda: client,
     )
 
 

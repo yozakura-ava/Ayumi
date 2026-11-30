@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from ctrader_broker import BrokerError, BrokerFeedClient
+from ctrader_broker import BrokerClient, BrokerError, BrokerFeedClient
 from ctrader_broker.client import account_binding_ok
 from ctrader_broker.config import default_socket_path
 from ctrader_broker.errors import BrokerProtocolError
@@ -219,6 +219,7 @@ class BrokerSpotFeed:
         digits: int = 5,
         order_timeout_s: float = _ORDER_TIMEOUT_SEC,
         client_factory: Callable[..., Any] | None = None,
+        status_client_factory: Callable[[], Any] | None = None,
         reconcile_interval_s: float = 30.0,
         account_id: int | str | None = None,
     ) -> None:
@@ -277,6 +278,15 @@ class BrokerSpotFeed:
         self._lot_size = lot_size
         self._order_timeout = order_timeout_s
         self._client_factory = client_factory or BrokerFeedClient
+        # Card 62a741f3: the binding guard's one-shot status probe runs on
+        # a REAL BrokerClient (fresh connection per probe) — the feed
+        # client does NOT connect its socket until subscribe(), so asking
+        # the feed client pre-subscribe always failed loud with
+        # 'broker feed client not connected' (live-verified 2026-11-30).
+        # Injectable for tests; production default is the real client.
+        self._status_client_factory = status_client_factory or (
+            lambda: BrokerClient(self._socket_path, timeout_s=30.0)
+        )
         self._client: Any = None
         self._running = False
         self._closed = False
@@ -531,13 +541,17 @@ class BrokerSpotFeed:
     def _verify_account_binding(self, client: Any) -> bool:
         """Fail-closed pre-subscribe guard (card 3ebc5f12).
 
-        One ``status`` request on the fresh feed client; the configured
-        account must be in ``accounts_held`` AND its snapshot must carry
-        ``connected == true``. Refusal is LOUD (critical) and the caller
-        fails the start — no fallback to the broker default (primary).
+        One ``status`` request via a ONE-SHOT BrokerClient on the same
+        socket path (card 62a741f3): the feed client does not connect
+        until subscribe(), so the probe must own its own connection.
+        The configured account must be in ``accounts_held`` AND its
+        snapshot must carry ``connected == true``. Refusal is LOUD
+        (critical) and the caller fails the start — no fallback to the
+        broker default (primary).
         """
         try:
-            status = client.request("status", {}, timeout_s=30.0)
+            status_client = self._status_client_factory()
+            status = status_client.request("status")
         except (BrokerError, OSError) as exc:
             logger.critical(
                 "BrokerSpotFeed: account binding guard could not read broker "

@@ -80,10 +80,13 @@ class FakeAcctClient:
 
 
 def _make_feed(client, *, account_id=None):
+    # Card 62a741f3: the guard probes status via a one-shot status client
+    # (NOT the pre-connect feed client); the fake doubles as both here.
     feed = BrokerSpotFeed(
         ["EURUSD"], lot_size=100_000,
         account_id=account_id,
         client_factory=lambda **kw: client,
+        status_client_factory=lambda: client,
     )
     return feed
 
@@ -209,3 +212,228 @@ def test_account_binding_ok_truth_table():
                 {"accounts_held": held_both, "accounts": {}}):
         ok, _ = account_binding_ok(bad, ACCT_SECOND)
         assert ok is False, bad
+
+
+# ── card 62a741f3: real-socket pre-connect guard regression ───────────────
+# The mock-client tests above are exactly what missed the live bug: a
+# BrokerFeedClient does NOT connect its socket until subscribe(), so the
+# old guard (client.request('status') on the fresh feed client) always
+# failed loud with 'broker feed client not connected'. These tests run
+# the guard against a REAL unix socket server.
+
+
+import socket as _socket  # noqa: E402
+import threading as _threading  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+from ctrader_broker import BrokerFeedClient as _RealBrokerFeedClient
+from ctrader_broker import protocol as _protocol
+
+
+class _StatusThreadServer:
+    """Real AF_UNIX threadserver answering protocol request frames.
+
+    Serves ``status`` with the configured payload and records every
+    ``subscribe-feed`` request (params include account_id when present).
+    """
+
+    def __init__(self, path, *, status_payload):
+        self.path = _Path(path)
+        self.status_payload = status_payload
+        self.subscribe_requests: list[dict] = []
+        self._stop = _threading.Event()
+        self._srv = None
+        self._conns: list = []
+
+    def start(self):
+        if self.path.exists():
+            self.path.unlink()
+        self._srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        self._srv.bind(str(self.path))
+        self._srv.listen(8)
+        self._srv.settimeout(0.2)
+        t = _threading.Thread(target=self._serve, daemon=True)
+        t.start()
+        return self
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                continue
+            self._conns.append(conn)
+            _threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn):
+        conn.settimeout(5.0)
+        buf = b""
+        try:
+            while not self._stop.is_set():
+                try:
+                    chunk = conn.recv(65536)
+                except _socket.timeout:
+                    continue
+                if not chunk:
+                    return
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    method, _params, req_id = _protocol.parse_request(line)
+                    if method == "status":
+                        reply = _protocol.encode_response_ok(
+                            dict(self.status_payload), req_id=req_id)
+                    elif method == "subscribe-feed":
+                        self.subscribe_requests.append(dict(_params or {}))
+                        reply = _protocol.encode_response_ok(
+                            {"client_id": 7, **dict(_params or {})}, req_id=req_id)
+                    else:
+                        reply = _protocol.encode_response_ok({}, req_id=req_id)
+                    conn.sendall(reply)
+        except OSError:
+            return
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def stop(self):
+        self._stop.set()
+        for c in self._conns:
+            try:
+                c.close()
+            except OSError:
+                pass
+        if self._srv is not None:
+            try:
+                self._srv.close()
+            except OSError:
+                pass
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
+
+
+def _ok_status(acct):
+    return _status_payload(held=[acct], connected=lambda h: True)
+
+
+def _make_real_feed(tmp_path, *, account_id, status_payload):
+    """Fresh pre-connect REAL BrokerFeedClient + real one-shot guard probe.
+
+    Neither the feed client nor the guard probe has touched the socket
+    before start() — this is the exact live failure shape (run 7).
+    """
+    server = _StatusThreadServer(tmp_path / "broker.sock",
+                                 status_payload=status_payload).start()
+    feed = BrokerSpotFeed(
+        ["EURUSD"], lot_size=100_000,
+        socket_path=str(server.path),
+        account_id=account_id,
+        client_factory=lambda **kw: _RealBrokerFeedClient(**kw),
+        # status_client_factory left at the PRODUCTION default: real
+        # one-shot ctrader_broker.client.BrokerClient on socket_path.
+    )
+    return feed, server
+
+
+def test_real_socket_guard_ok_with_fresh_pre_connect_client(tmp_path):
+    feed, server = _make_real_feed(
+        tmp_path, account_id=ACCT_SECOND, status_payload=_ok_status(ACCT_SECOND))
+    try:
+        assert feed.start() is True
+        # the feed client only connected during subscribe, AFTER the guard
+        assert feed._client._sock is not None
+        assert server.subscribe_requests, "subscribe never attempted"
+        assert server.subscribe_requests[0].get("account_id") == ACCT_SECOND
+    finally:
+        feed.stop()
+        server.stop()
+
+
+def test_real_socket_guard_refused_unheld_account(tmp_path):
+    feed, server = _make_real_feed(
+        tmp_path, account_id=ACCT_SECOND, status_payload=_ok_status(ACCT_PRIMARY))
+    try:
+        assert feed.start() is False
+        # loud fail-closed: subscribe NEVER attempted, feed client socket
+        # never even opened
+        assert server.subscribe_requests == []
+        assert feed._client is None
+    finally:
+        server.stop()
+
+
+def test_real_socket_guard_refused_held_but_disconnected(tmp_path):
+    held = [ACCT_PRIMARY, ACCT_SECOND]
+    status = _status_payload(held=held, connected=lambda h: h == ACCT_PRIMARY)
+    feed, server = _make_real_feed(tmp_path, account_id=ACCT_SECOND,
+                                   status_payload=status)
+    try:
+        assert feed.start() is False
+        assert server.subscribe_requests == []
+    finally:
+        server.stop()
+
+
+def test_real_socket_guard_refused_when_socket_absent(tmp_path):
+    feed = BrokerSpotFeed(
+        ["EURUSD"], lot_size=100_000,
+        socket_path=str(tmp_path / "missing.sock"),
+        account_id=ACCT_SECOND,
+        client_factory=lambda **kw: _RealBrokerFeedClient(**kw),
+    )
+    # one-shot BrokerClient hits an absent socket -> BrokerUnavailableError
+    # -> guard fail-closed, start() False
+    assert feed.start() is False
+    assert feed._client is None
+
+
+def test_primary_shape_yaml_numeric_account_engine_to_feed_start(tmp_path):
+    """Runner yaml seam -> engine -> BrokerSpotFeed.start(), REAL socket.
+
+    The PRIMARY roster shape: a numeric account loaded from the roster
+    yaml reaches ForwardTestConfig.account and the engine's binding guard
+    passes against a real broker socket (primary now carries the same
+    code overlay — this is the restart-at-risk path).
+    """
+    import yaml
+
+    roster_yaml = tmp_path / "demo-roster.yaml"
+    roster_yaml.write_text(
+        "symbols: [EURUSD]\n"
+        f"account: '{ACCT_SECOND}'\n"
+        "broker_socket: ''\n")
+    roster_cfg = yaml.safe_load(roster_yaml.read_text()) or {}
+    # the runner's exact yaml->config seam (run_wave5_paper_demo.py)
+    account = (str(roster_cfg.get("account")
+                   or roster_cfg.get("account_id") or "").strip() or None)
+
+    from types import SimpleNamespace as _NS
+    from adapters.ctrader.forward_test_engine import ForwardTestEngine
+
+    server = _StatusThreadServer(tmp_path / "broker.sock",
+                                 status_payload=_ok_status(ACCT_SECOND)).start()
+    engine = ForwardTestEngine.__new__(ForwardTestEngine)
+    engine._config = _NS(
+        account=account, broker_socket=str(server.path),
+        symbols=["EURUSD"], symbol=None, symbol_lot_sizes=None)
+    engine._market_feed = None
+    engine._kill_switch = None          # set_kill_switch(None) is a no-op
+    engine._position_monitor = None     # guarded: monitor rewire skipped
+    try:
+        assert engine._resolve_broker_account_id() == ACCT_SECOND
+        assert engine._start_broker_feed() is True
+        feed = engine._market_feed
+        assert feed.account_id == ACCT_SECOND
+        assert server.subscribe_requests, "subscribe never attempted"
+        assert server.subscribe_requests[0].get("account_id") == ACCT_SECOND
+    finally:
+        if engine._market_feed is not None:
+            try:
+                engine._market_feed.stop()
+            except Exception:
+                pass
+        server.stop()
