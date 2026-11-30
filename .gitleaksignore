@@ -365,3 +365,16 @@ tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:152
 # that branch lands or is deleted. Pre-existing red on main (PR #20 CI,
 # 20:41Z) — suppressed here, NOT introduced by this branch.
 0e67d8f0beb4ec5eb053807b5f27bb3167a46015:.gitleaksignore:ayumi-account-bare-digits:352
+
+# Card 15e0c31a follow-up (01dba7e3): the first card-2 commit (26028042)
+# hard-coded the live primary account id in new tests; gitleaks caught it
+# (run 46521149353, rule ayumi-account-bare-digits). Content replaced with
+# a synthetic id; the literal remains in git history, so the fetch-depth 0
+# full-history scan needs these commit-bound fingerprints suppressed.
+26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:436
+26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:441
+26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:446
+26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:450
+26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:463
+26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:475
+26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:510

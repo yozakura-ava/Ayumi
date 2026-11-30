@@ -428,26 +428,30 @@ def test_main_writes_both_outputs_and_returns_exit_code(tmp_path, monkeypatch):
 
 
 # ── card 15e0c31a: primary-account unit-name fallback ────────────────────
+# Synthetic primary account id — NEVER the live account literal (HR55 /
+# ayumi-account-bare-digits rule; the live id is masked in card records).
+PRIMARY_ID = "acct-primary-1"
+
 
 
 def test_unit_name_for_primary_account_falls_back_to_plain_unit():
     """The broker's primary account id resolves to the PLAIN unit, not the template."""
     # numeric primary id (the live shape: ayumi-demo-roster.service)
-    assert drs.unit_name_for("49738376", primary_account_id="49738376") == drs.UNIT_NAME
+    assert drs.unit_name_for(PRIMARY_ID, primary_account_id=PRIMARY_ID) == drs.UNIT_NAME
     # broker IPC ids are not CLI-pattern-constrained — uppercase still matches
     assert drs.unit_name_for("ACCT_SLOT_A", primary_account_id="ACCT_SLOT_A") == drs.UNIT_NAME
     # no account → plain unit (unchanged default behavior)
     assert drs.unit_name_for(None) == drs.UNIT_NAME
-    assert drs.unit_name_for(None, primary_account_id="49738376") == drs.UNIT_NAME
+    assert drs.unit_name_for(None, primary_account_id=PRIMARY_ID) == drs.UNIT_NAME
 
 
 def test_unit_name_for_non_primary_uses_template():
     """Any account that is NOT the primary keeps the template instance name."""
-    assert drs.unit_name_for("slot-b", primary_account_id="49738376") == f"{drs.UNIT_NAME}@slot-b"
+    assert drs.unit_name_for("slot-b", primary_account_id=PRIMARY_ID) == f"{drs.UNIT_NAME}@slot-b"
     assert drs.unit_name_for("slot-b") == f"{drs.UNIT_NAME}@slot-b"
     # unsafe slot names still refused when they don't match the primary
     try:
-        drs.unit_name_for("BAD_SLOT!", primary_account_id="49738376")
+        drs.unit_name_for("BAD_SLOT!", primary_account_id=PRIMARY_ID)
         raise AssertionError("expected ValueError")
     except ValueError:
         pass
@@ -460,7 +464,7 @@ def test_collect_status_primary_account_uses_plain_unit(tmp_path, monkeypatch):
     class BrokerPrimaryNumeric(BrokerConnected):
         def status(self):
             st = super().status()
-            st["account_id"] = "49738376"
+            st["account_id"] = PRIMARY_ID
             return st
 
     patch_broker(monkeypatch, BrokerPrimaryNumeric)
@@ -472,7 +476,7 @@ def test_collect_status_primary_account_uses_plain_unit(tmp_path, monkeypatch):
 
     report = drs.collect_status(
         repo_root=repo, broker_root=broker_root, now=NOW,
-        unit_fn=unit_recorder, account="49738376",
+        unit_fn=unit_recorder, account=PRIMARY_ID,
     )
     assert seen_units == [drs.UNIT_NAME]
     assert report["unit"]["active_state"] == "active"
@@ -507,7 +511,7 @@ def test_collect_status_explicit_unit_overrides(tmp_path, monkeypatch):
 
     drs.collect_status(
         repo_root=repo, broker_root=broker_root, now=NOW,
-        unit_fn=unit_recorder, account="49738376", unit_override="my-custom.service",
+        unit_fn=unit_recorder, account=PRIMARY_ID, unit_override="my-custom.service",
     )
     assert seen_units == ["my-custom.service"]
 
