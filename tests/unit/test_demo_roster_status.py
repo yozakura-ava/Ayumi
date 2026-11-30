@@ -425,3 +425,107 @@ def test_main_writes_both_outputs_and_returns_exit_code(tmp_path, monkeypatch):
     loaded = json.loads(json_path.read_text())
     assert loaded["verdict"] == "healthy"
     assert "Broker health (PRIMARY): CONNECTED" in md_path.read_text()
+
+
+# ── card 15e0c31a: primary-account unit-name fallback ────────────────────
+
+
+def test_unit_name_for_primary_account_falls_back_to_plain_unit():
+    """The broker's primary account id resolves to the PLAIN unit, not the template."""
+    # numeric primary id (the live shape: ayumi-demo-roster.service)
+    assert drs.unit_name_for("49738376", primary_account_id="49738376") == drs.UNIT_NAME
+    # broker IPC ids are not CLI-pattern-constrained — uppercase still matches
+    assert drs.unit_name_for("ACCT_SLOT_A", primary_account_id="ACCT_SLOT_A") == drs.UNIT_NAME
+    # no account → plain unit (unchanged default behavior)
+    assert drs.unit_name_for(None) == drs.UNIT_NAME
+    assert drs.unit_name_for(None, primary_account_id="49738376") == drs.UNIT_NAME
+
+
+def test_unit_name_for_non_primary_uses_template():
+    """Any account that is NOT the primary keeps the template instance name."""
+    assert drs.unit_name_for("slot-b", primary_account_id="49738376") == f"{drs.UNIT_NAME}@slot-b"
+    assert drs.unit_name_for("slot-b") == f"{drs.UNIT_NAME}@slot-b"
+    # unsafe slot names still refused when they don't match the primary
+    try:
+        drs.unit_name_for("BAD_SLOT!", primary_account_id="49738376")
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass
+
+
+def test_collect_status_primary_account_uses_plain_unit(tmp_path, monkeypatch):
+    """--account <primary id> probes the plain unit (was exit 2 assuming the template)."""
+    repo, broker_root = make_tree(tmp_path, probe="ok", fills=True)
+
+    class BrokerPrimaryNumeric(BrokerConnected):
+        def status(self):
+            st = super().status()
+            st["account_id"] = "49738376"
+            return st
+
+    patch_broker(monkeypatch, BrokerPrimaryNumeric)
+    seen_units = []
+
+    def unit_recorder(unit):
+        seen_units.append(unit)
+        return {"active_state": "active", "sub_state": "running"}
+
+    report = drs.collect_status(
+        repo_root=repo, broker_root=broker_root, now=NOW,
+        unit_fn=unit_recorder, account="49738376",
+    )
+    assert seen_units == [drs.UNIT_NAME]
+    assert report["unit"]["active_state"] == "active"
+
+
+def test_collect_status_non_primary_account_uses_template_unit(tmp_path, monkeypatch):
+    """A second-roster slot still probes the template instance unit."""
+    repo, broker_root = make_tree(tmp_path, probe="ok", fills=True)
+    patch_broker(monkeypatch, BrokerConnected)
+    seen_units = []
+
+    def unit_recorder(unit):
+        seen_units.append(unit)
+        return {"active_state": "active", "sub_state": "running"}
+
+    drs.collect_status(
+        repo_root=repo, broker_root=broker_root, now=NOW,
+        unit_fn=unit_recorder, account="slot-b",
+    )
+    assert seen_units == [f"{drs.UNIT_NAME}@slot-b"]
+
+
+def test_collect_status_explicit_unit_overrides(tmp_path, monkeypatch):
+    """--unit wins over both the primary fallback and the template name."""
+    repo, broker_root = make_tree(tmp_path, probe="ok", fills=True)
+    patch_broker(monkeypatch, BrokerConnected)
+    seen_units = []
+
+    def unit_recorder(unit):
+        seen_units.append(unit)
+        return {"active_state": "active", "sub_state": "running"}
+
+    drs.collect_status(
+        repo_root=repo, broker_root=broker_root, now=NOW,
+        unit_fn=unit_recorder, account="49738376", unit_override="my-custom.service",
+    )
+    assert seen_units == ["my-custom.service"]
+
+
+def test_main_unit_flag_passthrough(tmp_path, monkeypatch, capsys):
+    """--unit flows from the CLI into collect_status."""
+    repo, broker_root = make_tree(tmp_path, probe="ok", fills=True)
+    monkeypatch.setattr(drs, "REPO_ROOT", repo)
+    monkeypatch.setattr(drs, "resolve_broker_root", lambda: broker_root)
+    captured = {}
+
+    def fake_collect(*, repo_root, account=None, unit_override=None, **kw):
+        captured["account"] = account
+        captured["unit_override"] = unit_override
+        return {"exit_code": 0, "verdict": "healthy"}
+
+    monkeypatch.setattr(drs, "collect_status", fake_collect)
+    monkeypatch.setattr(drs, "render_markdown", lambda report: "md")
+    rc = drs.main(["--unit", "ayumi-demo-roster@slot-b"])
+    assert rc == 0
+    assert captured["unit_override"] == "ayumi-demo-roster@slot-b"
