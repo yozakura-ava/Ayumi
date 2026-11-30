@@ -17,7 +17,12 @@
 # The roster side ALSO retries subscribe bounded (6x5s) so both layers
 # are bounded, never unbounded.
 #
-# Service-tree PYTHONPATH matches ayumi-demo-roster.service (primary).
+# Service-tree PYTHONPATH matches the LIVE installed ayumi-demo-roster.service
+# (primary): code runs from /home/<user>/services/ayumi-engine; AYUMI_BROKER_ROOT
+# stays anchored at the canonical checkout (creds/.env + data/ socket).
+# (Rin HIGH-1 fix, card 3ebc5f12: do NOT copy the stale in-repo unit's
+# wt/36b7e91f-service worktree paths — Wed install would boot a dev worktree
+# that may lack the routing code.)
 # Credentials: canonical store via AYUMI_BROKER_ROOT — no secret values
 # here. The broker holds the second account only when its owner-set env
 # (AYUMI_CTRADER_ACCOUNT_STORES) is present; if it is not, this roster's
@@ -38,8 +43,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-WorkingDirectory=/home/<user>/projects/Ayumi/wt/36b7e91f-service
-Environment=PYTHONPATH=/home/<user>/projects/Ayumi/wt/36b7e91f-service/src/forex_bot:/home/<user>/projects/Ayumi/wt/36b7e91f-service/src
+WorkingDirectory=/home/<user>/services/ayumi-engine
+Environment=PYTHONPATH=/home/<user>/services/ayumi-engine/src/forex_bot:/home/<user>/services/ayumi-engine/src
 Environment=AYUMI_BROKER_ROOT=/home/<user>/projects/Ayumi
 Environment=AYUMI_REPORTS_DIR=/home/<user>/private/ayumi-reports
 Environment=PYTHONUNBUFFERED=1
