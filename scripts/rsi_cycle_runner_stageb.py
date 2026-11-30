@@ -53,9 +53,13 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-for _p in (str(REPO_ROOT / "src"), str(REPO_ROOT / "src" / "forex_bot")):
+for _p in (str(REPO_ROOT / "src"), str(REPO_ROOT / "src" / "forex_bot"),
+           str(Path(__file__).resolve().parent)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+# Card 1b852817 Part A: per-trade JSONL emission beside the review JSON.
+from rsi_v2 import per_trade_emission as PTE  # noqa: E402
 
 SYMBOL = "XAUUSD"
 # AC4 (card ddc7e36f, ANOMALY-2 stale-metadata class): CYCLE_ID is
@@ -999,7 +1003,12 @@ def family_of(strategy_id: str) -> str:
 
 
 # -- trades + metrics ---------------------------------------------------------
-def run_cell(strategy_id: str, label: str, diff: dict, timeframe: str, window: str, cap):
+def run_cell(strategy_id: str, label: str, diff: dict, timeframe: str, window: str, cap,
+             trade_sink: list | None = None):
+    """Run one cell; when ``trade_sink`` is a list, ALSO append one per-trade
+    row per closed trade (card 1b852817 Part A).  Emission is additive: it
+    consumes (bars, signals, trades, cost model) already produced and never
+    alters any aggregate — pinned by tests/unit/rsi_v2/test_per_trade_emission.py."""
     from tournament.harness import _simulate_trades, cost_model_for
 
     bars, bmeta = load_bars(timeframe, *WINDOWS[window], cap)
@@ -1046,6 +1055,17 @@ def run_cell(strategy_id: str, label: str, diff: dict, timeframe: str, window: s
     sig_by_bar = {int(s[0]): s for s in signals}
     mfe_r = [_mfe_r(bars, t, sig_by_bar) for t in trades]
     mfe_r_excl_exit = [_mfe_r(bars, t, sig_by_bar, include_exit_bar=False) for t in trades]
+    if trade_sink is not None:
+        cost_model = cost_model_for(SYMBOL)
+        for _t, _m in zip(trades, mfe_r):
+            trade_sink.append(PTE.build_trade_row(
+                cell_id=f"{strategy_id}@{window}",
+                family=family_of(strategy_id), symbol=SYMBOL, timeframe=timeframe,
+                window=window, bars=bars, sig=sig_by_bar[int(_t["entry_bar"])],
+                trade=_t, mfe_r=_m,
+                mae_r=PTE.true_mae_r(bars, _t, sig_by_bar),
+                cost_model=cost_model, risk_per_trade=RISK_PER_TRADE,
+                code_commit=PTE.repo_commit()))
     outcomes_r = [t["pnl_fraction"] / RISK_PER_TRADE for t in trades]
     outcomes_r_gross = [t["pnl_fraction_gross"] / RISK_PER_TRADE for t in trades]
     wins = [r for r in outcomes_r if r > 0]
@@ -1062,7 +1082,7 @@ def run_cell(strategy_id: str, label: str, diff: dict, timeframe: str, window: s
     n_exit_bar_only = sum(1 for a, b in zip(mfe_r, mfe_r_excl_exit) if a > 0 and b == 0)
     mfe_excl_nonzero = [b for b in mfe_r_excl_exit if b > 0]
     cell = {
-        "strategy_id": strategy_id, "label": label or "baseline", "timeframe": timeframe,
+        "strategy_id": strategy_id, "label": label or "baseline", "timeframe": timeframe,  # noqa: E501
         "window": window, "bars": bmeta,
         "signal_count": len(signals),
         "trades": {"count": len(trades), "win_rate": (len(wins) / len(trades)) if trades else None,
@@ -1204,7 +1224,11 @@ def main() -> int:
     ap.add_argument("--csv-justification", default="",
                     help="REQUIRED non-empty with --bars-source csv: why the duckdb "
                          "snapshot is unusable for this run")
+    ap.add_argument("--no-trade-emission", action="store_true",
+                    help="disable per-trade JSONL emission (card 1b852817 Part A; "
+                         "emission is additive and never changes cell aggregates)")
     args = ap.parse_args()
+    trade_rows: list[dict] = []
     cap = 300 if args.smoke else args.max_bars
     cycle_id, cycle_id_source = _resolve_cycle_id(args.cycle_id)
     market = MarketBars(source=args.bars_source, csv_justification=args.csv_justification)
@@ -1224,11 +1248,18 @@ def main() -> int:
         for window in WINDOWS:
             key = f"{sid}@{window}"
             t0 = time.perf_counter()
-            cell, _ctx = run_cell(sid, label, diff, "M15", window, cap)
+            cell, _ctx = run_cell(sid, label, diff, "M15", window, cap,
+                                  trade_sink=None if args.no_trade_emission else trade_rows)
             cell["seconds"] = round(time.perf_counter() - t0, 1)
             cells[key] = cell
             print(f"[cell] {key} trades={cell['trades']['count']} "
                   f"expR={cell['trades']['expectancy_r']} {cell['seconds']}s", flush=True)
+
+    if not args.no_trade_emission:
+        _out = Path(args.out)
+        trades_path = _out.with_name(_out.stem.replace("-review", "") + "-trades.jsonl")
+        n_rows = PTE.write_rows(trades_path, trade_rows)
+        print(f"[emission] {n_rows} per-trade rows -> {trades_path}", flush=True)
 
     # per-window bars (loaded once, reused by independence + attribution)
     window_bars: dict[str, Any] = {}
