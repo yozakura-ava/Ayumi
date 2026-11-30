@@ -72,6 +72,7 @@ from .models import (
     TradeDirection,
     cTraderCredentials,
     get_symbol_info,
+    resolve_symbol_pip_value_per_lot,
 )
 from .open_api_spot_feed import OpenApiSpotFeed
 from .order_manager import PositionSizeConfig
@@ -2155,16 +2156,15 @@ class ForwardTestEngine:
         balance = self._config.starting_balance
         risk_amount = balance * cfg.risk_per_trade_pct
 
-        # Determine pip size and pip value per lot. Card 06cfc9e4: the old
-        # ``0.0001 / 10.0`` unconditional fallback mis-sized XAUUSD (~1000x)
-        # and JPY pairs — start from the canonical symbol metadata instead,
-        # then refine with live broker symbol info when the market feed can
-        # resolve the symbol.
+        # Determine pip size and pip value per lot. Card 06cfc9e4: start
+        # from the canonical symbol metadata instead of the old unconditional
+        # ``0.0001 / 10.0`` fallback, then refine with live broker symbol info.
         default_info = get_symbol_info(signal.symbol)  # logs a warning on unknown symbols
         pip_value = default_info.pip_size
-        dollar_per_pip_per_lot = default_info.pip_value_per_lot
+        venue_pv = None
+        venue_lot = None
+        sym_id = None
         if self._market_feed is not None:
-            sym_id = None
             try:
                 sym_id = self._market_feed.resolve_symbol_id(signal.symbol)
             except Exception:  # noqa: S110 — best-effort symbol lookup; falls back to default pip_value below
@@ -2173,15 +2173,28 @@ class ForwardTestEngine:
                 sym_info = self._market_feed.symbols.get(sym_id)
                 if sym_info is not None:
                     pip_value = sym_info.pip_size
-                    dollar_per_pip_per_lot = sym_info.pip_value_per_lot
-                else:
-                    logging.getLogger(__name__).warning(
-                        "No broker symbol info for %s — using canonical metadata "
-                        "defaults (pip_size=%.5g, $%.4g/pip/lot)",
-                        signal.symbol,
-                        pip_value,
-                        dollar_per_pip_per_lot,
-                    )
+                    # Card e08cbbda: venue numeric pip value (None when the
+                    # venue does not publish one) is authoritative; computed
+                    # fallback + divergence visibility happen in the resolver.
+                    venue_pv = getattr(sym_info, "pip_value_per_lot", None)
+                    venue_lot = getattr(sym_info, "lot_size", None)
+            else:
+                logging.getLogger(__name__).warning(
+                    "No broker symbol info for %s — falling back to venue-first "
+                    "pip-value resolution (canonical metadata as computed fallback)",
+                    signal.symbol,
+                )
+        # Card e08cbbda (venue-first, Craig ruling 2026-11-25): resolve the
+        # USD pip value per lot — venue numeric/derived wins, static metadata
+        # (e.g. USDJPY 6.5) is fallback only, divergence is logged.
+        _pv_res = resolve_symbol_pip_value_per_lot(
+            signal.symbol,
+            venue_value=venue_pv,
+            venue_pip_size=pip_value if sym_id is not None else None,
+            venue_lot_size=venue_lot,
+            price=float(signal.entry_price or 0.0) or None,
+        )
+        dollar_per_pip_per_lot = _pv_res.pip_value_per_lot
 
         sl_pips = sl_distance / pip_value
         if sl_pips <= 0:
