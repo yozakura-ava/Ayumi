@@ -159,3 +159,19 @@ def test_true_mae_r_mirrors_mfe_convention():
     # adverse excursion = entry(2004) - min low over bars 41..51; bar 41's low
     # is 2004.2-0.5... computed strictly >= 0 and below the 1R stop distance
     assert 0.0 <= mae <= 1.0
+
+
+def test_exit_price_eod_reconstructs_last_close():
+    """MEDIUM-1 fix: harness force-close at data end ('eod') must reconstruct
+    the booked fill (last bar's CLOSE) instead of yielding exit=null."""
+    emission = importlib.util.spec_from_file_location(
+        "per_trade_emission_eod",
+        REPO / "scripts" / "rsi_v2" / "per_trade_emission.py")
+    mod = importlib.util.module_from_spec(emission)
+    emission.loader.exec_module(mod)
+    bars = _synth_bars(60)
+    trade = {"entry_bar": 40, "bars_held": 25, "exit_reason": "eod"}
+    assert trade["entry_bar"] + trade["bars_held"] >= len(bars) - 1
+    px = mod._exit_price(bars, SIGNALS[0], trade)
+    assert px is not None
+    assert px == float(bars[-1].close)

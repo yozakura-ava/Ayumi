@@ -28,10 +28,11 @@ Trade record
 - ``direction``: ``long`` / ``short``.
 - ``entry``, ``sl``, ``tp``, ``exit``: price levels (9 dp).  ``exit`` is the
   price the simulated exit model booked (SL price on ``sl``/``sl_first``;
-  TP price on ``tp``; exit-bar OPEN on ``max_hold``); ``null`` for an unknown
+  TP price on ``tp``; exit-bar OPEN on ``max_hold``; last-bar CLOSE on
+  ``eod`` — the harness force-close); ``null`` for an unknown
   future exit reason — never guessed.
 - ``exit_reason``: ``tp`` | ``sl`` | ``sl_first`` (same-bar worst case) |
-  ``max_hold``.
+  ``max_hold`` | ``eod``.
 - ``bars_held``: bars from entry bar (inclusive) to exit bar (inclusive) − 1,
   exactly as ``tournament.harness._simulate_trades`` books it.
 
