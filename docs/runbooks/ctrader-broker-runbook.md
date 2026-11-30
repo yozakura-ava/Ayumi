@@ -7,6 +7,13 @@ the owned session). Consumers migrate to the broker client: the engine
 DuckDB bar-writer (`storage/market_duckdb_writer.py`) is now a broker feed
 CLIENT; the credential probe's verified auth goes through `auth-check`;
 `verify_demo_execution.py` does its 0.01-lot order round-trip via broker IPC.
+Card 0fa826ac (2026-11-30): `--account <id>` is REQUIRED (no default — a
+naked submit would route to the broker default = PRIMARY/research account);
+the proof order carries `account_id` and gets protective SL/TP amended
+post-fill (`amend-position`, fixed pips offsets); `--help`/`--dry-run`
+submit NOTHING (pre-card the script ignored argv and went straight live).
+Usage: `scripts/verify_demo_execution.py --account <id>` (add `--dry-run`
+to preview). Exit 8 = protective amend failed (position closed defensively).
 NO consumer retains a direct-connect path (grep-enforced in tests).
 
 ## Why this exists
