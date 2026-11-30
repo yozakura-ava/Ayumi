@@ -34,6 +34,11 @@ from adapters.ctrader.forward_test_engine import ForwardTestConfig, ForwardTestE
 from adapters.ctrader.models import OrderStatus
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATradeSide
 
+# Card 4ae2b460: broker transport is fail-closed without a configured
+# account — house fake id (card b3a20b79 convention: synthetic, never a
+# real account).
+FAKE_ACCT = 22222222
+
 # ── Fakes ──────────────────────────────────────────────────────────────────
 
 class FakeFeedClient:
@@ -50,11 +55,15 @@ class FakeFeedClient:
         self._subscribe_ok = subscribe_ok
         self._send_error = send_error
         self.client_id = 7
+        self.account_id = None  # set on subscribe (card 4ae2b460)
 
-    def subscribe(self, channels, symbols=None):
+    def subscribe(self, channels, symbols=None, *, account_id=None):
+        # account_id accepted-and-recorded: card 4ae2b460/3ebc5f12 — the
+        # feed passes the configured account on subscribe.
         if not self._subscribe_ok:
             from ctrader_broker.errors import BrokerProtocolError
             raise BrokerProtocolError("subscription refused")
+        self.account_id = account_id
         self.subscribed = (list(channels), list(symbols or []))
         return {"client_id": self.client_id, "channels": channels}
 
@@ -73,6 +82,12 @@ class FakeFeedClient:
         if method == "positions":
             return {"count": len(self.positions_rows),
                     "positions": list(self.positions_rows)}
+        if method == "status":
+            # Card 4ae2b460: the pre-subscribe binding guard reads a real
+            # status payload when an account is configured — house fake
+            # id, held + connected (card b3a20b79: synthetic only).
+            return {"accounts_held": [FAKE_ACCT],
+                    "accounts": {str(FAKE_ACCT): {"connected": True}}}
         return {}
 
     def close(self):
@@ -139,6 +154,7 @@ def _build_live_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(bfa, "BrokerFeedClient", FakeFeedClient)
     cfg = ForwardTestConfig(
         symbols=["EURUSD"], broker_feed=True, live_mode=True,
+        account=str(FAKE_ACCT),  # card 4ae2b460: broker transport is fail-closed without an account
         log_dir=str(tmp_path / "logs"),
     )
     engine = ForwardTestEngine(config=cfg, strategies=[])

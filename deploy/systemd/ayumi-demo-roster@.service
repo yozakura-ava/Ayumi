@@ -48,6 +48,13 @@ Environment=PYTHONPATH=/home/<user>/services/ayumi-engine/src/forex_bot:/home/<u
 Environment=AYUMI_BROKER_ROOT=/home/<user>/projects/Ayumi
 Environment=AYUMI_REPORTS_DIR=/home/<user>/private/ayumi-reports
 Environment=PYTHONUNBUFFERED=1
+# Card 4ae2b460 (defence in depth): the engine's account resolver falls
+# back to AYUMI_ROSTER_ACCOUNT when the roster yaml carries no account
+# key — and transport=broker with NO account anywhere now REFUSES to
+# start (fail-closed). %i here is the slot directory name; numeric-id
+# deployments instead set the real id via a host drop-in (see
+# docs/runbooks/ctrader-broker-runbook.md). Never leave this unset.
+Environment=AYUMI_ROSTER_ACCOUNT=%i
 # Bounded socket wait (cbab32c7 fold): up to ~30s for the broker socket,
 # then fail this start (systemd restart policy applies). Never unbounded.
 ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 30 ]; do [ -S /home/<user>/projects/Ayumi/data/ctrader-broker.sock ] && exit 0; i=$((i+1)); sleep 1; done; echo "broker socket absent after 30s" >&2; exit 1'

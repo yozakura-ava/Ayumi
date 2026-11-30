@@ -522,3 +522,31 @@ Deploy sequence stays: positions gate on BOTH accounts → broker restart
 with the env var set → `accounts_held` shows both, both `connected` →
 start the second roster → verify per-account positions → one tiny
 validation-account trade as proof.
+
+### Roster account wiring is MANDATORY under broker transport (card 4ae2b460, 2026-11-30)
+
+Found LIVE 19:58Z: the second roster subscribed `account_id=None` and would
+have routed every order to the broker DEFAULT (= PRIMARY/research account)
+because the runner built `ForwardTestConfig(...)` without `account=`. Fixed
+on three layers:
+
+1. **Runner**: passes the roster yaml's `account:` (or `account_id:`) into
+   `ForwardTestConfig` verbatim (numeric id or `ACCT_SLOT_*` alias; the
+   engine resolves aliases fail-closed).
+2. **Engine (fail-closed)**: with `broker_feed=True` and NO account
+   configured anywhere (`ForwardTestConfig.account` AND
+   `AYUMI_ROSTER_ACCOUNT` both empty), startup REFUSES — loud critical,
+   `start()` False, no primary fallback. The binding-active guard log now
+   names the bound account id.
+3. **Unit template**: `deploy/systemd/ayumi-demo-roster@.service` sets
+   `Environment=AYUMI_ROSTER_ACCOUNT=%i` (defence in depth). Numeric-id
+   deployments set the REAL id via a host drop-in instead:
+   `~/.config/systemd/user/<unit>.service.d/50-account.conf` with
+   `Environment=AYUMI_ROSTER_ACCOUNT=<numeric id>` (mask ids in tickets).
+
+Deploy consequence: the PRIMARY roster unit MUST carry its own account
+(drop-in) before running merged code — under broker transport, account-less
+startup is now a refusal, never a silent primary fallback. Verify after any
+roster (re)start via the subscribe log line: it must show
+`account_id=<that roster's id>`, never `None`, plus the
+`roster account binding active ... account <id>` guard line.

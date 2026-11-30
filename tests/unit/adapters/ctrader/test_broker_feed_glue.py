@@ -413,6 +413,9 @@ def test_engine_config_passes_symbol_lot_sizes_to_feed(monkeypatch):
     lot_sizes kwarg (engine pass-through, card 0b27abc1 r3)."""
     cfg = ForwardTestConfig(
         symbols=["XAUUSD", "EURUSD"], broker_feed=True, live_mode=True,
+        # Card 4ae2b460: broker transport without an account now fails
+        # closed — this engine-level test configures the house fake id.
+        account="22222222",  # fake test id
         symbol_lot_sizes={"XAUUSD": 100},
     )
     engine = ForwardTestEngine(config=cfg, strategies=[])
@@ -424,6 +427,8 @@ def test_engine_config_passes_symbol_lot_sizes_to_feed(monkeypatch):
         def __init__(self, *args, **kwargs):
             captured["args"] = args
             captured["kwargs"] = kwargs
+
+        account_id = 22222222  # fake test id (card 4ae2b460 binding guard)
 
         def start(self, auto_subscribe=None):
             return True
@@ -517,12 +522,15 @@ def test_engine_config_broker_feed_flag_defaults_off():
 
 
 def test_engine_broker_mode_uses_broker_feed_not_openapi(monkeypatch):
-    cfg = ForwardTestConfig(symbols=["XAUUSD", "EURUSD"], broker_feed=True, live_mode=True)
+    cfg = ForwardTestConfig(symbols=["XAUUSD", "EURUSD"], broker_feed=True,
+                            live_mode=True,
+                            account="22222222")  # fake test id (card 4ae2b460)
     engine = ForwardTestEngine(config=cfg, strategies=[])
     started = {}
 
     class FakeAdapter:
         broker_routed = True
+        account_id = 22222222  # fake test id (card 4ae2b460 binding guard)
 
         def __init__(self, *args, **kwargs):
             self.init_args = (args, kwargs)
