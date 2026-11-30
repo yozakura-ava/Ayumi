@@ -10,6 +10,14 @@
 # recorded justification (synthetic placeholder, never an account). Entries use the commit-independent
 # file:rule:line form so they survive history rewrites; any new or moved
 # value is re-flagged.
+# Card 62fd6b7c (2026-11-30): the synthetic-ID namespace allowlist in
+# .gitleaks.toml exempts only the NEW zero-padded constants, which never
+# occur in pre-existing history — so NO historical entry was pruned.
+# An earlier prune of this file (commit-anchored form) un-suppressed 87
+# history findings and went red in CI; this restores the reviewed
+# commit-independent file:rule:line entries verbatim. All values are
+# non-secret identifiers, reviewed 2026-11-29.
+#
 config/engines/slot-a/demo-roster.yaml:ayumi-account-bare-digits:102
 conftest.py:ayumi-account-bare-digits:8
 docs/design/hayate-checkpoint-design-2026-07-08.md:ayumi-account-bare-digits:253

@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "src" / "forex_bot"))
@@ -54,9 +55,9 @@ class FakeFeedClient:
         self.requests.append((method, params))
         if method == "status":
             return {"connected": True,
-                    "accounts_held": [11111111, 22222222],
-                    "accounts": {"11111111": {"connected": True},
-                                 "22222222": {"connected": True}}}
+                    "accounts_held": [int(SYNTHETIC_ACCOUNT_A), int(SYNTHETIC_ACCOUNT_B)],
+                    "accounts": {SYNTHETIC_ACCOUNT_A: {"connected": True},
+                                 SYNTHETIC_ACCOUNT_B: {"connected": True}}}
         if method == "amend-position":
             return {"status": "ok"}
         raise AssertionError(f"unexpected request {method}")
@@ -103,7 +104,7 @@ def test_missing_account_refuses_before_any_ipc(capsys):
 
 
 def test_dry_run_submits_nothing(capsys):
-    rc = vdx.main(["--account", "11111111", "--dry-run"])
+    rc = vdx.main(["--account", SYNTHETIC_ACCOUNT_A, "--dry-run"])
     assert rc == 0
     assert FakeFeedClient.instances == [], "dry-run must not touch broker IPC"
     out = capsys.readouterr().out
@@ -112,20 +113,20 @@ def test_dry_run_submits_nothing(capsys):
 
 
 def test_subscribe_and_order_carry_account_id():
-    rc = vdx.main(["--account", "22222222"])
+    rc = vdx.main(["--account", SYNTHETIC_ACCOUNT_B])
     assert rc == 0
     client = FakeFeedClient.instances[-1]
     assert client.subscriptions == [
-        {"channels": ["order"], "symbols": ["XAUUSD"], "account_id": 22222222}
+        {"channels": ["order"], "symbols": ["XAUUSD"], "account_id": int(SYNTHETIC_ACCOUNT_B)}
     ]
     opens = [o for o in client.orders if o.get("action") != "close"]
-    assert opens and all(o["account_id"] == 22222222 for o in opens)
+    assert opens and all(o["account_id"] == int(SYNTHETIC_ACCOUNT_B) for o in opens)
     closes = [o for o in client.orders if o.get("action") == "close"]
-    assert closes and all(o["account_id"] == 22222222 for o in closes)
+    assert closes and all(o["account_id"] == int(SYNTHETIC_ACCOUNT_B) for o in closes)
 
 
 def test_sltp_amended_from_fill_price_below_above():
-    rc = vdx.main(["--account", "11111111"])
+    rc = vdx.main(["--account", SYNTHETIC_ACCOUNT_A])
     assert rc == 0
     client = FakeFeedClient.instances[-1]
     amends = [p for m, p in client.requests if m == "amend-position"]
@@ -139,7 +140,7 @@ def test_sltp_amended_from_fill_price_below_above():
 
 
 def test_refuses_account_not_held_by_broker():
-    rc = vdx.main(["--account", "99999999"])
+    rc = vdx.main(["--account", SYNTHETIC_ACCOUNT_C])
     assert rc == vdx.EXIT_BAD_ARGS
     client = FakeFeedClient.instances[-1]
     assert client.orders == [], "unheld account must never submit"
@@ -152,12 +153,12 @@ def test_sltp_amend_failure_closes_defensively_exit_8(monkeypatch):
             raise RuntimeError("E_BAD_REQUEST simulated")
         if method == "status":
             return {"connected": True,
-                    "accounts_held": [11111111],
-                    "accounts": {"11111111": {"connected": True}}}
+                    "accounts_held": [int(SYNTHETIC_ACCOUNT_A)],
+                    "accounts": {SYNTHETIC_ACCOUNT_A: {"connected": True}}}
         raise AssertionError(method)
 
     monkeypatch.setattr(FakeFeedClient, "request", failing_amend)
-    rc = vdx.main(["--account", "11111111"])
+    rc = vdx.main(["--account", SYNTHETIC_ACCOUNT_A])
     assert rc == vdx.EXIT_SLTP_FAILED
     client = FakeFeedClient.instances[-1]
     closes = [o for o in client.orders if o.get("action") == "close"]
@@ -166,15 +167,15 @@ def test_sltp_amend_failure_closes_defensively_exit_8(monkeypatch):
 
 
 def test_orphan_close_carries_account_id():
-    rc = vdx.main(["--account", "11111111", "--close-position", "4242"])
+    rc = vdx.main(["--account", SYNTHETIC_ACCOUNT_A, "--close-position", "4242"])
     assert rc == 0
     client = FakeFeedClient.instances[-1]
-    assert client.orders[0]["account_id"] == 11111111
+    assert client.orders[0]["account_id"] == int(SYNTHETIC_ACCOUNT_A)
     assert client.orders[0]["position_id"] == 4242
     assert client.orders[0]["action"] == "close"
 
 
 def test_non_positive_pips_refused():
-    assert vdx.main(["--account", "11111111", "--sl-pips", "0"]) == vdx.EXIT_BAD_ARGS
-    assert vdx.main(["--account", "11111111", "--tp-pips", "-5"]) == vdx.EXIT_BAD_ARGS
+    assert vdx.main(["--account", SYNTHETIC_ACCOUNT_A, "--sl-pips", "0"]) == vdx.EXIT_BAD_ARGS
+    assert vdx.main(["--account", SYNTHETIC_ACCOUNT_A, "--tp-pips", "-5"]) == vdx.EXIT_BAD_ARGS
     assert FakeFeedClient.instances == []

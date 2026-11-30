@@ -24,9 +24,10 @@ from ctrader_broker.config import (
     parse_account_store_file,
 )
 
-ACCT_SLOT_C = 33333333  # fake test id
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
+ACCT_SLOT_C = int(SYNTHETIC_ACCOUNT_C)  # fake test id (card 62fd6b7c namespace)
 
-ACCT_SLOT_A = 11111111  # fake test id (card b3a20b79: real numbers never in tracked files)
+ACCT_SLOT_A = int(SYNTHETIC_ACCOUNT_A)  # fake test id (card b3a20b79: real numbers never in tracked files)
 from ctrader_broker.errors import BrokerError
 from ctrader_broker.service import (
 

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 # Add scripts dir to path
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -38,9 +39,9 @@ from ftmo_broker_validation import (
 )
 from ftmo_broker_validation import FTMOBrokerSession
 
-ACCT_SLOT_A = 11111111  # fake test id (card b3a20b79: real numbers never in tracked files)
-ACCT_SLOT_B = 22222222  # fake test id
-ACCT_SLOT_C = 33333333  # fake test id
+ACCT_SLOT_A = int(SYNTHETIC_ACCOUNT_A)  # fake test id (card b3a20b79: real numbers never in tracked files)
+ACCT_SLOT_B = int(SYNTHETIC_ACCOUNT_B)  # fake test id
+ACCT_SLOT_C = int(SYNTHETIC_ACCOUNT_C)  # fake test id (card 62fd6b7c namespace)
 
 # Module object (not just the imported names) — needed to monkeypatch
 # module globals like _broker_status_probe / validate_live_seams / RESULTS_FILE.
@@ -605,7 +606,10 @@ class TestRule1Gate:
         assert ei.value.code == 2
         err = capsys.readouterr().err
         assert "RULE #1 REFUSAL" in err
-        assert f"accounts_held={ACCT_SLOT_A},{ACCT_SLOT_C}" in err  # sorted numerically, BOTH named
+        sorted_held = ",".join(
+            str(x) for x in sorted([ACCT_SLOT_A, ACCT_SLOT_C])
+        )
+        assert f"accounts_held={sorted_held}" in err  # sorted numerically, BOTH named
         assert "supervised cutover window required" in err
         assert "docs/runbooks/ctrader-broker-runbook.md" in err
 

@@ -35,7 +35,8 @@ import yaml
 from forex_bot.hopper import runner as runner_mod
 from forex_bot.hopper.runner import HopperRunner
 
-ACCT_SLOT_A = 11111111  # fake test id (card b3a20b79: real numbers never in tracked files)
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
+ACCT_SLOT_A = int(SYNTHETIC_ACCOUNT_A)  # fake test id (card b3a20b79: real numbers never in tracked files)
 
 # Mutable per-test knobs consumed by the fake stage spawn.
 FAKE: dict = {
