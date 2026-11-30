@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from core.config import BacktestConfig as _CoreBacktestConfig
+from core.pip import PipCalculator
 from core.types import (
     ExitReason,
     SessionType,
@@ -362,7 +363,7 @@ class BacktestEngine:
             trade._sl_moved_to_be = False
             trade._sl_moved_to_tp1 = False
 
-        pip_size = self._get_pip_value(trade.entry_price)
+        pip_size = self._get_pip_value(trade.entry_price, getattr(self.config, "pair", None))
 
         if trade.direction == TradeDirection.LONG:
             if bar.high >= trade.take_profit_2 and not trade._sl_moved_to_tp1:
@@ -410,7 +411,7 @@ class BacktestEngine:
         trade.exit_time = exit_time
         trade.exit_reason = reason
 
-        pip_value = self._get_pip_value(trade.entry_price)
+        pip_value = self._get_pip_value(trade.entry_price, getattr(self.config, "pair", None))
         standard_lots = trade.lot_size / self.config.units_per_lot
         spread_pips = self.config.effective_spread_pips
         commission_cost = standard_lots * self.config.commission_per_lot
@@ -560,13 +561,13 @@ class BacktestEngine:
         return (mean_return / std_dev) * math.sqrt(252)
 
     @staticmethod
-    def _get_pip_value(price: float) -> float:
-        if price >= 50:
-            return 0.01
-        elif price >= 1:
-            return 0.0001
-        else:
-            return 0.00000001
+    def _get_pip_value(price: float, symbol: str | None = None) -> float:
+        """Pip size for ``symbol`` via the canonical lookup (card 06cfc9e4).
+
+        Falls back to the legacy price heuristic only when no symbol is
+        known — SUSPECT for XAUUSD/crypto in that case.
+        """
+        return PipCalculator.pip_size(price, symbol)
 
 
 def determine_session(time: datetime) -> SessionType:
