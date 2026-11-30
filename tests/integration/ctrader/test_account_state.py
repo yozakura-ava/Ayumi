@@ -788,7 +788,7 @@ class TestSubscribeBalanceUpdates:
         client = MagicMock()
         received: list[BalanceUpdate] = []
 
-        subscribe_balance_updates(client, 10000002, lambda u: received.append(u))
+        subscribe_balance_updates(client, 123456789, lambda u: received.append(u))
 
         # Extract the dispatcher callback the dispatcher installed.
         dispatcher_cb = client.setMessageReceivedCallback.call_args.args[0]
@@ -860,7 +860,7 @@ class TestSubscribeBalanceUpdates:
         client = MagicMock()
         received: list[BalanceUpdate] = []
 
-        subscribe_balance_updates(client, 10000002, lambda u: received.append(u))
+        subscribe_balance_updates(client, 123456789, lambda u: received.append(u))
 
         dispatcher_cb = client.setMessageReceivedCallback.call_args.args[0]
         event = _make_trader_updated_event(balance=5_000_000, money_digits=0)
@@ -875,7 +875,7 @@ class TestSubscribeBalanceUpdates:
 
         unsubscribe = subscribe_balance_updates(
             client,
-            10000002,
+            123456789,
             lambda u: received.append(u),
         )
 

@@ -2,7 +2,7 @@
 # gitleaks_selftest.sh — prove the secret-scanner rules still catch real
 # leak shapes (card build/gitleaks-tune-2026-11-29; Rin rework 2026-11-29).
 #
-# Scans synthetic content containing seven leak classes and asserts each is
+# Scans synthetic content containing nine leak classes and asserts each is
 # reported by gitleaks. Every probe VALUE is assembled from small fragments
 # at runtime so that NO literal in this file matches any rule — this script
 # is deliberately NOT path-allowlisted, so the scanner can (and must) scan
@@ -13,6 +13,10 @@
 #   real-shaped labeled account (NOT in fixture list) -> ayumi-account-labeled
 #   repeated-digit 8-digit account                    -> ayumi-account-bare-digits
 #   zero-padded account                               -> ayumi-account-bare-digits
+#   labeled date-shaped account (e.g. 2025-06-17)     -> ayumi-account-labeled
+#   bare date-shaped 8-digit run                      -> DOCUMENTED EXEMPTION
+#      (not reported; see .gitleaks.toml allowlist comment — 49 tree hits
+#       exceed the 40-fingerprint budget, so the date regex is kept)
 #   current-era Discord snowflake (19 digits)         -> ayumi-discord-id
 #   GitHub token                                      -> github-token
 #   generic API key                                   -> api-key-generic
@@ -36,6 +40,7 @@ trap 'rm -rf "$TMP" "$REPORT"' EXIT
 LAB_A="6304";   LAB_B="4217"                     # labeled account (fake)
 REP_A="8888";   REP_B="8888"                     # repeated digits
 ZP_A="1000";    ZP_B="0000"                      # zero-padded account
+DT_A="2025"; DT_B="06"; DT_C="17"                # date-shaped 8 digits
 SN_A="158765";  SN_B="432109"; SN_C="876543"; SN_D="2"   # snowflake (fake)
 TK_PRE="ghp";    TK_SEP="_"                       # token prefix
 TK_A="abcdefghijklmnopqrstuvwxyz"; TK_B="0123456789"        # token body
@@ -45,6 +50,7 @@ EM_A="alice";   EM_B="@contoso."; EM_C="example.email"      # email
 LAB_ACCT="${LAB_A}${LAB_B}"
 REP_ACCT="${REP_A}${REP_B}"
 ZP_ACCT="${ZP_A}${ZP_B}"
+DATE_ACCT="${DT_A}${DT_B}${DT_C}"
 SNOWFLAKE="${SN_A}${SN_B}${SN_C}${SN_D}"
 TOKEN="${TK_PRE}${TK_SEP}${TK_A}${TK_B}"
 APIKEY="${KEY_A}${KEY_B}${KEY_A}${KEY_B}${KEY_A}"
@@ -53,6 +59,8 @@ EMAIL="${EM_A}${EM_B}${EM_C}"
 printf '# synthetic probe (selftest)\ncredentials = {"account_id": "%s"}\n' "$LAB_ACCT" > "$TMP/leak_labeled_account.py"
 printf '# synthetic probe (selftest)\nDEMO_ACCOUNT = %s\n' "$REP_ACCT" > "$TMP/leak_bare_repeat.py"
 printf '# synthetic probe (selftest)\nDEMO_ACCOUNT = %s\n' "$ZP_ACCT" > "$TMP/leak_bare_zero_pad.py"
+printf '# synthetic probe (selftest)\ncredentials = dict(account_id=%s)\n' "$DATE_ACCT" > "$TMP/leak_labeled_date.py"
+printf '# synthetic probe (selftest)\nBATCH_DATE = %s\n' "$DATE_ACCT" > "$TMP/leak_bare_date.py"
 printf '# synthetic probe (selftest)\nSNOWFLAKE_ID = %s\n' "$SNOWFLAKE" > "$TMP/leak_snowflake.py"
 printf '# synthetic probe (selftest)\nAPI_KEY = "%s"\n' "$APIKEY" > "$TMP/leak_api_key.py"
 printf '# synthetic probe (selftest)\nGITHUB_TOKEN = "%s"\n' "$TOKEN" > "$TMP/leak_github_token.py"
@@ -79,6 +87,22 @@ if caught:
 else:
     print("FAIL  labeled account NOT reported for leak_labeled_account.py")
     failed = True
+cdate = [r for r in ("ayumi-account-labeled", "ayumi-account-bare-digits")
+         if (r, "leak_labeled_date.py") in seen]
+if cdate:
+    print(f"PASS  labeled date-shaped account caught in leak_labeled_date.py ({','.join(sorted(cdate))})")
+else:
+    print("FAIL  labeled date-shaped account NOT reported for leak_labeled_date.py")
+    failed = True
+# Bare date-shaped 8-digit runs are exempt by documented allowlist entry
+# (see .gitleaks.toml); assert the exemption still holds — if this ever
+# becomes REPORTED, the allowlist comment and header must be updated.
+if any(r == "ayumi-account-bare-digits" for r, f in seen if f == "leak_bare_date.py"):
+    print("FAIL  bare date-shaped run REPORTED for leak_bare_date.py — "
+          "documented exemption no longer holds; update .gitleaks.toml comment")
+    failed = True
+else:
+    print("PASS  bare date-shaped run exempt (not reported) in leak_bare_date.py")
 checks = [
     ("ayumi-account-bare-digits", "leak_bare_repeat.py"),
     ("ayumi-account-bare-digits", "leak_bare_zero_pad.py"),

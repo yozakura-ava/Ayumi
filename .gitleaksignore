@@ -2,9 +2,12 @@
 # Every entry was individually reviewed (2026-11-29, real gitleaks v8.21.2
 # scan of the full tree and history). All values are non-secret identifiers:
 # workboard card / batch / lineage ids quoted in comments and docs, digit
-# runs inside decimal metric floats (not snowflake IDs), and demo roster
-# account ids already published in owner-owned config
-# (config/engines/*/demo-roster.yaml). Entries use the commit-independent
+# runs inside decimal metric floats (not snowflake IDs), and one demo
+# roster account id published in owner-owned config
+# (config/engines/slot-a/demo-roster.yaml). NOTE: the synthetic fixture
+# constant 10000002 that appears throughout tests/ is NOT covered here —
+# it is exempted via the value allowlist in .gitleaks.toml with its own
+# recorded justification (synthetic placeholder, never an account). Entries use the commit-independent
 # file:rule:line form so they survive history rewrites; any new or moved
 # value is re-flagged.
 config/engines/slot-a/demo-roster.yaml:ayumi-account-bare-digits:102
@@ -286,6 +289,11 @@ tests/unit/scripts/test_blend_harness_isolation.py:ayumi-account-bare-digits:134
 tests/unit/test_deals_history.py:ayumi-account-bare-digits:49
 tests/unit/test_fetch_trendbars.py:ayumi-account-bare-digits:52
 
+# --- round-2 note (2026-11-30): the ab2818b8/a8d23828 entries were
+# evaluated for pruning. They are NOT reachable from the branch head,
+# but remain reachable from origin refs (dependabot/pip/pytest-cov-gte-7.1.0
+# and fix/ci-test-collection-2026-11-29), so a full gitleaks history scan
+# still reports 17 findings without them (verified empirically). KEPT.
 # --- rework 2026-11-29 (Rin REWORK round 1), HISTORY RESIDUE ONLY:
 # commit-qualified fingerprints for findings that exist only in historical
 # commits reachable from this branch — the pre-rework self-test literals

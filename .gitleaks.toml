@@ -99,7 +99,8 @@ title = "Ayumi Secret Scanning"
 # which asserts that Rin's demonstrated bypass shapes (a repeated-digit
 # account, a zero-padded account, a current-era 19-digit snowflake, a
 # date-shaped labeled account, a real-shaped labeled account) are ALL
-# still reported.
+# still reported, and that the bare date-shaped run stays exempt per the
+# documented allowlist entry below.
 # DELETED vs the previous revision (demonstrated bypasses): the
 # repeated-digit regex, `^[1-9]0{5,7}$`, and the global epoch-nanosecond
 # regex `^1[6-9][0-9]{17}$` (it suppressed ayumi-discord-id for current-era
@@ -128,11 +129,34 @@ title = "Ayumi Secret Scanning"
     '''^user@[0-9]\.service$''',
     # Non-account numeric constants (ports/limits/byte caps/seed tokens):
     # anchored, 6-8 digits — bare-digits rule ONLY (see header).
-    '''^20[2-9][0-9][01][0-9][0-3][0-9]$''',
     '''^0+[0-9]{0,7}$''',
+    # Date-shaped 8-digit runs (e.g. 2025-06-17). KEPT despite suppressing
+    # a bare date-shaped run from ayumi-account-bare-digits (labeled form
+    # is still reported): the tree contains 49 bare date-shaped hits, over
+    # the 40-entry fingerprint budget, so per-line fingerprints were not
+    # viable. Residual risk: a bare 8-digit account that happens to be a
+    # valid date in 2020-2029 is exempt from the bare-digits rule — but a
+    # real account in ANY labeled form is still flagged by
+    # ayumi-account-labeled, so exposure requires an unlabeled real
+    # account that reads as a calendar date. Revisit if the bare
+    # date-shaped population drops under 40.
+    '''^20[2-9][0-9][01][0-9][0-3][0-9]$''',
+    # Synthetic placeholder 10000002, introduced 2026-11-29 by the
+    # orchestrator as the replacement for an account-shaped legacy fixture
+    # value. Before the swap the legacy value was compared against every
+    # account id in the private per-slot config and matched none of them,
+    # and the replacement itself was chosen as an obvious dummy. It is a
+    # synthetic placeholder, never an account — it appears only in test
+    # fixtures (function args / dataclass kwargs), never in a credential
+    # context or runbook.
     '''^10000002$''',
     '''^(86400000|2592000|3600000|3599999|2097152|16777216|2500000|15400000)$''',
     '''^(123456|1234567|12345678|23456789|7654321|7654322|11112222|424242|999999|9999999)$''',
+    # Synthetic placeholder 10000002 in labeled form — same justification
+    # as above: synthetic fixture constant (orchestrator, 2026-11-29,
+    # replaces a legacy account-shaped fixture value that matched no
+    # private per-slot config account id), never a real account. Used in
+    # test fixtures like account_id="10000002".
     # Canonical fake-account FIXTURES in labeled form: label-anchored
     # exact-value list — labeled rule ONLY; any other labeled account
     # number (i.e. any real one) stays flagged.
