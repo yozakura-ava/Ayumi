@@ -503,6 +503,21 @@ broker default = primary. Card 3ebc5f12 wires that client side:
   `ayumi-demo-roster@slot-b`. No flag = slot-a / `ayumi-demo-roster`,
   byte-identical to before.
 
+### Session pid lock (card f0bc9db9, 2026-11-30)
+
+The runner's session lock is PER ACCOUNT (ADR-1, card A1/4aca247b):
+`data/wave5_demo_paper_<resolved_account>.pid` derived from the config's
+`account:` slot alias (resolved via the gitignored local config), acquired
+before any credential/transport work. A second, different-account roster
+acquires its own path and coexists; a SAME-account duplicate is refused
+(exit 1). Legacy mode (`--legacy`) keeps the historical fixed
+`data/wave5_demo_paper.pid`. Operator escape hatch: `AYUMI_ROSTER_LOCK`
+overrides the derived path (relative paths anchor at the canonical root);
+logged loudly when set. Deploy note: the PRIMARY roster keeps holding the
+legacy fixed path until its next restart — no primary restart is needed
+or wanted when bringing up the second roster; just overlay the runner
+file. Same-account duplicate start still refuses.
+
 Deploy sequence stays: positions gate on BOTH accounts → broker restart
 with the env var set → `accounts_held` shows both, both `connected` →
 start the second roster → verify per-account positions → one tiny

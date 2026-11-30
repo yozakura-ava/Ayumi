@@ -608,6 +608,16 @@ def main(argv: list[str] | None = None) -> int:
         lock_path = demo_roster_lock_path(_canonical_root(), account_id)
         logger.info("per-account session lock: %s (ADR-1: one runner per account)",
                     lock_path)
+    # Card f0bc9db9: operator escape hatch — AYUMI_ROSTER_LOCK overrides the
+    # derived/legacy path (relative paths anchor at the canonical root, like
+    # DEMO_ROSTER_LOCK). Logged loudly so a mis-set env is visible in units.
+    env_lock = os.environ.get("AYUMI_ROSTER_LOCK", "").strip()
+    if env_lock:
+        _env_path = Path(env_lock)
+        if not _env_path.is_absolute():
+            _env_path = _canonical_root() / _env_path
+        lock_path = _env_path
+        logger.info("session lock overridden by AYUMI_ROSTER_LOCK: %s", lock_path)
     with acquire_pid_lock(lock_path) as guard:
         guard.write_pid()
         return _run(args)
