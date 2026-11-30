@@ -474,3 +474,36 @@ Before ANY broker restart (dual bring-up OR rollback):
 the daemon logs a loud boot WARNING — one OAuth grant backing two sessions
 means the next rotation by either account evicts the sibling. Separate the
 grants before relying on dual-account uptime.
+
+## Roster-side per-account routing (card 3ebc5f12, 2026-11-30)
+
+The BROKER routes per account (above), but the roster must also ASK for
+its account — otherwise subscribe-feed and every order route hit the
+broker default = primary. Card 3ebc5f12 wires that client side:
+
+* `ForwardTestConfig.account` (roster yaml `account:` key, slot alias
+  `ACCT_SLOT_*` or numeric id; env fallback `AYUMI_ROSTER_ACCOUNT`)
+  resolves to a numeric id and is passed into `BrokerSpotFeed`.
+* `BrokerSpotFeed` sends `params.account_id` on subscribe-feed, every
+  `new_order`, and its positions sweep.
+* Fail-closed binding guard (pre-subscribe): the feed requests `status`
+  and refuses to start (loud CRITICAL, `start() False` → runner exits 2,
+  restart-prevented) unless the configured id is in `accounts_held` AND
+  `connected == true`. NO primary fallback, ever. Slot alias that cannot
+  resolve (missing gitignored `config/engines/<slot>/account.local.yaml`)
+  also fails closed before any connection.
+* Boot race (cbab32c7 fold): bounded subscribe retry 6 × 5 s inside the
+  feed; templated unit `deploy/systemd/ayumi-demo-roster@.service`
+  (SHIPPED IN-REPO, NOT installed) adds `Requires=/After=
+  ayumi-ctrader-broker.service` plus a bounded 30 s socket-wait
+  `ExecStartPre`. Enable with `systemctl --user enable --now
+  ayumi-demo-roster@slot-b` ONLY in the owner-present deploy window.
+* Status surface: `scripts/demo_roster_status.py --account slot-b`
+  reads `config/engines/slot-b/demo-roster.yaml` and unit
+  `ayumi-demo-roster@slot-b`. No flag = slot-a / `ayumi-demo-roster`,
+  byte-identical to before.
+
+Deploy sequence stays: positions gate on BOTH accounts → broker restart
+with the env var set → `accounts_held` shows both, both `connected` →
+start the second roster → verify per-account positions → one tiny
+validation-account trade as proof.
