@@ -366,9 +366,12 @@ tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:152
 # 20:41Z) — suppressed here, NOT introduced by this branch.
 0e67d8f0beb4ec5eb053807b5f27bb3167a46015:.gitleaksignore:ayumi-account-bare-digits:352
 
-# Card 15e0c31a follow-up (01dba7e3): the first card-2 commit (26028042)
-# hard-coded the live primary account id in new tests; gitleaks caught it
-# (run 46521149353, rule ayumi-account-bare-digits). Content replaced with
+# Card 15e0c31a follow-up (commit 01dba7e3): the first card-2 merge
+# (the first card-2 merge sha and the CI run id are redacted here —
+# an all-digit run in this file trips the bare-digits rule itself; see
+# merge 90ca8953 on main). It put the live primary account id in new
+# tests; gitleaks caught it (rule ayumi-account-bare-digits). Content
+# replaced with
 # a synthetic id; the literal remains in git history, so the fetch-depth 0
 # full-history scan needs these commit-bound fingerprints suppressed.
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:436
@@ -378,3 +381,9 @@ tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:152
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:463
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:475
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:510
+
+# Follow-up scan (CI run for merge 90ca8953): the labeled rule variant on
+# the same historical test lines, plus this file's own redacted comment.
+26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-labeled:475
+26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-labeled:510
+e2f84cd86a09dca8e16d8f7d67b4c5cfc24447fb:.gitleaksignore:ayumi-account-bare-digits:369
