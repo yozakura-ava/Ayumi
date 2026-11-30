@@ -32,6 +32,54 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 # ---------------------------------------------------------------------------
+# Per-test cwd + os.environ isolation (card 751c5268)
+# ---------------------------------------------------------------------------
+# Order/timing flakes in CI were traced to cwd/env leakage between tests
+# (ambient PATH entering an env fingerprint set; relative-path writes
+# landing under repo data/ depending on suite order). This fixture is
+# RESTORE-ONLY: it never chdirs for the session, it snapshots cwd and
+# os.environ before each test and restores both afterwards, so a test
+# that chdirs or mutates the environment cannot leak into its neighbours.
+import os as _os
+
+
+@pytest.fixture(autouse=True)
+def _restore_cwd_env():
+    """Snapshot cwd + os.environ before each test; restore both after."""
+    prev_cwd = _os.getcwd()
+    prev_env = dict(_os.environ)
+    yield
+    _os.chdir(prev_cwd)
+    _os.environ.clear()
+    _os.environ.update(prev_env)
+
+
+@pytest.fixture(autouse=True)
+def _pin_trading_db_path(tmp_path, monkeypatch):
+    """Card 751c5268: no unit test may write the production trading.db.
+
+    ``data/trading_db.py`` resolves ``_DB_PATH`` from ``TRADING_DB_PATH``
+    at import time and defaults to the absolute ``<repo>/data/trading.db``;
+    whichever test first imports the module fixes that path for the whole
+    suite, so any later test that reaches ``insert_closed_trade`` (e.g.
+    building a real ``ForwardTestEngine``) silently creates the production
+    DB — the observed PR #16 teardown ERROR. Pin the env var AND re-point
+    the already-imported module attribute (if any) to this test's tmp_path;
+    ``monkeypatch`` restores both afterwards. Tests that deliberately
+    exercise ``data.trading_db`` re-point ``_DB_PATH`` themselves, which
+    overrides this pin inside the test.
+    """
+    import sys
+
+    db_path = tmp_path / "trading.db"
+    monkeypatch.setenv("TRADING_DB_PATH", str(db_path))
+    trading_db = sys.modules.get("data.trading_db")
+    if trading_db is not None:
+        monkeypatch.setattr(trading_db, "_DB_PATH", db_path)
+    yield
+
+
+# ---------------------------------------------------------------------------
 # External writer exemption (card 22fb282b, followup4)
 # ---------------------------------------------------------------------------
 # The live forward-test engine (scripts/launch_blend_forward_test.py) writes

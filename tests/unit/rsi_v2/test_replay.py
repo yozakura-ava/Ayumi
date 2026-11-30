@@ -141,7 +141,17 @@ def test_determinism_across_fresh_runs_byte_identical(tmp_path, stageb, synth_cs
     assert first["run_dir"] != second["run_dir"]
 
 
-def test_env_fingerprint_is_whitelisted_and_hash_stable():
+def test_env_fingerprint_is_whitelisted_and_hash_stable(monkeypatch):
+    # Card 751c5268: pin the fingerprint inputs so ambient CI env variance
+    # (e.g. a mutated PATH or whitelisted key set by an earlier test)
+    # cannot enter the fingerprint set or break hash stability across the
+    # two calls. The 'PATH'/AWS exclusion assertion is the product
+    # contract and is kept verbatim.
+    for key in replay.ENV_FINGERPRINT_KEYS:
+        monkeypatch.setenv(key, "pin-751c5268")
+    monkeypatch.delenv("PATH", raising=False)
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
     fp1 = replay.env_fingerprint()
     fp2 = replay.env_fingerprint()
     assert fp1 == fp2

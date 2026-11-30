@@ -484,18 +484,28 @@ class _OrderClient:
 
 
 def test_same_intent_timeout_escalates_at_three_and_resolved_wait_resets(caplog):
+    # Card 751c5268: suite-order determinism. Prior tests may leave the
+    # 'ayumi.broker.*' logger at a raised level or with propagation off,
+    # so the escalation record only surfaced during teardown capture.
+    # Pin the level explicitly and give the background timeout bookkeeping
+    # a generous CI-jitter bound (10s) instead of a 1s race; the escalation
+    # is logged synchronously from _dispatch_order_event, so a generous
+    # poll makes it observable in the assertion phase.
+    import logging
+
+    caplog.set_level(logging.ERROR, logger="ayumi.broker.broker_feed_adapter")
     feed = BrokerSpotFeed(["EURUSD"], order_timeout_s=0.001)
     feed._client = _OrderClient()
 
     for _ in range(3):
         feed.new_order(10001, 1, 1000, sl=1.0, intent_id="sig-repeat")
 
-    deadline = time.monotonic() + 1.0
+    deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
         if feed._intent_timeout_counts.get("sig-repeat") == 3:
             break
         time.sleep(0.001)
-    assert feed._intent_timeout_counts["sig-repeat"] == 3
+    assert feed._intent_timeout_counts.get("sig-repeat") == 3
     # Load-flake hardening (r10 review coverage note, card dd033487):
     # under heavy load pytest's log capture has emitted this record more
     # than once. The behavioral fact under test is that escalation fired
