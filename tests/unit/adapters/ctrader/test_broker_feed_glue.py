@@ -21,6 +21,7 @@ from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATradeSide
 
 # ── Fakes ──────────────────────────────────────────────────────────────────
 
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
 class FakeFeedClient:
     """Fake BrokerFeedClient: records subscribe/send_order, replays events."""
 
@@ -415,7 +416,7 @@ def test_engine_config_passes_symbol_lot_sizes_to_feed(monkeypatch):
         symbols=["XAUUSD", "EURUSD"], broker_feed=True, live_mode=True,
         # Card 4ae2b460: broker transport without an account now fails
         # closed — this engine-level test configures the house fake id.
-        account="22222222",  # fake test id
+        account=SYNTHETIC_ACCOUNT_B,  # fake test id
         symbol_lot_sizes={"XAUUSD": 100},
     )
     engine = ForwardTestEngine(config=cfg, strategies=[])
@@ -428,7 +429,7 @@ def test_engine_config_passes_symbol_lot_sizes_to_feed(monkeypatch):
             captured["args"] = args
             captured["kwargs"] = kwargs
 
-        account_id = 22222222  # fake test id (card 4ae2b460 binding guard)
+        account_id = int(SYNTHETIC_ACCOUNT_B)  # fake test id (card 4ae2b460 binding guard)
 
         def start(self, auto_subscribe=None):
             return True
@@ -524,13 +525,13 @@ def test_engine_config_broker_feed_flag_defaults_off():
 def test_engine_broker_mode_uses_broker_feed_not_openapi(monkeypatch):
     cfg = ForwardTestConfig(symbols=["XAUUSD", "EURUSD"], broker_feed=True,
                             live_mode=True,
-                            account="22222222")  # fake test id (card 4ae2b460)
+                            account=SYNTHETIC_ACCOUNT_B)  # fake test id (card 4ae2b460)
     engine = ForwardTestEngine(config=cfg, strategies=[])
     started = {}
 
     class FakeAdapter:
         broker_routed = True
-        account_id = 22222222  # fake test id (card 4ae2b460 binding guard)
+        account_id = int(SYNTHETIC_ACCOUNT_B)  # fake test id (card 4ae2b460 binding guard)
 
         def __init__(self, *args, **kwargs):
             self.init_args = (args, kwargs)

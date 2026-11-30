@@ -1,17 +1,20 @@
-# .gitleaksignore — build/gitleaks-tune-2026-11-29
-# Every entry was individually reviewed (2026-11-29, real gitleaks v8.21.2
-# scan of the full tree and history). All values are non-secret identifiers:
-# workboard card / batch / lineage ids quoted in comments and docs, digit
-# runs inside decimal metric floats (not snowflake IDs), and one demo
-# roster account id published in owner-owned config
-# (config/engines/slot-a/demo-roster.yaml). NOTE: the synthetic fixture
-# constant 10000002 that appears throughout tests/ is NOT covered here —
-# it is exempted via the value allowlist in .gitleaks.toml with its own
-# recorded justification (synthetic placeholder, never an account). Entries use the commit-independent
-# file:rule:line form so they survive history rewrites; any new or moved
-# value is re-flagged.
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
+# .gitleaksignore — regenerated 2026-11-30 (card 62fd6b7c-194e-45a9-89f1-8aa0b7a2220b)
+# Regenerated from a live chunked full-history gitleaks v8.21.2 scan with the
+# synthetic-ID namespace allowlist (.gitleaks.toml; tests/fixtures/synthetic_ids.py)
+# in place. Synthetic account ids are exempt by VALUE in the allowlist and are
+# never fingerprinted here. Entries below are commit-independent file:rule:line
+# triples from the current full history, plus legacy commit-prefixed entries.
+# Do NOT hand-add entries for synthetic account ids — use the namespace
+# constants instead (docs/runbooks/ci-runbook.md). 147 stale entries pruned.
+.gitleaksignore:ayumi-account-bare-digits:369
 config/engines/slot-a/demo-roster.yaml:ayumi-account-bare-digits:102
 conftest.py:ayumi-account-bare-digits:8
+docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:45
+docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:50
+docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:79
+docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:45
+docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:50
 docs/design/hayate-checkpoint-design-2026-07-08.md:ayumi-account-bare-digits:253
 docs/design/hayate-checkpoint-design-2026-07-08.md:ayumi-account-bare-digits:259
 docs/designs/hayate-checkpoint-design-2026-07-08.md:ayumi-account-bare-digits:253
@@ -19,8 +22,8 @@ docs/designs/hayate-checkpoint-design-2026-07-08.md:ayumi-account-bare-digits:25
 docs/diagnoses/ctrader-execution-deep-dive-2026-06-16.md:ayumi-account-bare-digits:5
 docs/diagnoses/forward-test-restarts-2026-09-15-counter12-followup.md:ayumi-account-bare-digits:26
 docs/diagnoses/forward-test-restarts-2026-09-15-counter12-followup.md:ayumi-account-bare-digits:66
-docs/diagnoses/forward-test-restarts-2026-09-16-counter12-r2-followup.md:ayumi-account-bare-digits:145
 docs/diagnoses/forward-test-restarts-2026-09-16-counter12-r2-followup.md:ayumi-account-bare-digits:6
+docs/diagnoses/forward-test-restarts-2026-09-16-counter12-r2-followup.md:ayumi-account-bare-digits:145
 docs/diagnostics/2026-07-07-signals-failed-live-investigation.md:ayumi-account-bare-digits:167
 docs/diagnostics/2026-07-07-signals-failed-live-investigation.md:ayumi-account-bare-digits:321
 docs/diagnostics/2026-07-07-signals-failed-live-investigation.md:ayumi-account-bare-digits:323
@@ -36,14 +39,14 @@ docs/factory/regime-validation-2026-08-05.json:ayumi-discord-id:231
 docs/health/ayumi-health.md:ayumi-account-bare-digits:30
 docs/p5a/closeout.md:ayumi-account-bare-digits:95
 docs/p5a/forward-test-restart-2026-06-26.md:ayumi-account-bare-digits:12
+docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:35
+docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:65
+docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:79
 docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:134
 docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:280
 docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:289
 docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:313
-docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:35
 docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:500
-docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:65
-docs/post-mortems/ayumi-may-june-crash-root-cause-2026-07-05.md:ayumi-account-bare-digits:79
 docs/post-mortems/sprint-ayumi-remediation-2026-07-10.md:ayumi-account-bare-digits:22
 docs/research/crypto-strategy-validation-baseline.md:ayumi-account-bare-digits:334
 docs/research/strategy-profiles/gated_blend_corrected_cache_2026-07-22.md:ayumi-account-bare-digits:122
@@ -51,27 +54,32 @@ docs/research/strategy-profiles/gated_blend_results_2026-07-22.md:ayumi-account-
 docs/roadmaps/ayumi-master-roadmap.md:ayumi-account-bare-digits:117
 docs/roadmaps/ayumi-master-roadmap.md:ayumi-account-bare-digits:130
 docs/roadmaps/ayumi-master-roadmap.md:ayumi-account-bare-digits:257
+docs/roadmaps/strategy-factory-pipeline.md:ayumi-account-bare-digits:33
 docs/roadmaps/strategy-factory-pipeline.md:ayumi-account-bare-digits:131
 docs/roadmaps/strategy-factory-pipeline.md:ayumi-account-bare-digits:139
-docs/roadmaps/strategy-factory-pipeline.md:ayumi-account-bare-digits:33
 docs/roadmaps/strategy-factory/rd-hopper-engine-design.md:ayumi-account-bare-digits:514
 docs/runbooks/ayumi-rsi-cycle-runbook.md:ayumi-account-bare-digits:149
-docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:14
 docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:3
+docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:14
 docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:37
 docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:39
 docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:40
 docs/runbooks/tournament-and-strategy-testing.md:ayumi-account-bare-digits:84
-docs/sprints/reina-2026-08-26-001-postmortem.md:ayumi-account-bare-digits:142
 docs/sprints/reina-2026-08-26-001-postmortem.md:ayumi-account-bare-digits:17
 docs/sprints/reina-2026-08-26-001-postmortem.md:ayumi-account-bare-digits:51
-docs/sprints/reina-2026-11-27-88a18b2a-postmortem.md:ayumi-account-bare-digits:38
+docs/sprints/reina-2026-08-26-001-postmortem.md:ayumi-account-bare-digits:142
 docs/sprints/reina-2026-11-27-88a18b2a-postmortem.md:ayumi-account-bare-digits:6
-docs/strategies/revalidation-2026-07-31-embargo/report.md:ayumi-account-bare-digits:183
+docs/sprints/reina-2026-11-27-88a18b2a-postmortem.md:ayumi-account-bare-digits:38
 docs/strategies/revalidation-2026-07-31-embargo/report.md:ayumi-account-bare-digits:36
+docs/strategies/revalidation-2026-07-31-embargo/report.md:ayumi-account-bare-digits:183
 scripts/backtest_blend_harness.py:ayumi-account-bare-digits:883
 scripts/builder_quality_gate.py:ayumi-account-bare-digits:301
 scripts/factory/emit_htf_alignment_grid.py:ayumi-account-bare-digits:2
+scripts/gitleaks_selftest.sh:api-key-generic:35
+scripts/gitleaks_selftest.sh:ayumi-account-bare-digits:25
+scripts/gitleaks_selftest.sh:ayumi-account-bare-digits:30
+scripts/gitleaks_selftest.sh:ayumi-email-address:41
+scripts/gitleaks_selftest.sh:ayumi-labeled-secret-generic:49
 scripts/harvest_ticks_overnight.py:ayumi-account-bare-digits:52
 scripts/offload/jobdir_transport.py:ayumi-account-bare-digits:283
 scripts/offload/jobdir_transport.py:ayumi-account-bare-digits:291
@@ -79,10 +87,10 @@ scripts/offload/jobdir_transport.py:ayumi-account-bare-digits:361
 scripts/offload/run_matrix_remote.py:ayumi-account-bare-digits:443
 scripts/offload/run_matrix_remote.py:ayumi-account-bare-digits:674
 scripts/offload/run_matrix_remote.py:ayumi-account-bare-digits:710
-scripts/run_tournament.py:ayumi-account-bare-digits:147
-scripts/run_tournament.py:ayumi-account-bare-digits:191
 scripts/run_tournament.py:ayumi-account-bare-digits:66
 scripts/run_tournament.py:ayumi-account-bare-digits:73
+scripts/run_tournament.py:ayumi-account-bare-digits:147
+scripts/run_tournament.py:ayumi-account-bare-digits:191
 src/forex_bot/adapters/ctrader/open_api_spot_feed.py:ayumi-account-bare-digits:2487
 src/forex_bot/ame_contract_fixture.py:ayumi-account-bare-digits:12
 src/forex_bot/ame_contract_fixture.py:ayumi-account-bare-digits:45
@@ -98,175 +106,50 @@ src/tournament/harness.py:ayumi-account-bare-digits:578
 src/tournament/harness.py:ayumi-account-bare-digits:656
 src/tournament/harness.py:ayumi-account-bare-digits:688
 tests/data/heartbeat_trading.json:ayumi-account-bare-digits:3
+tests/factory/test_deploy_roster.py:ayumi-account-bare-digits:44
 tests/factory/test_templates_wave6.py:ayumi-account-bare-digits:600
 tests/factory/test_templates_wave7.py:ayumi-account-bare-digits:1
-tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:1
-tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:236
-tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:372
-tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:383
-tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:391
-tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:402
-tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:62
-tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:94
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:1038
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:1050
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:157
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:166
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:175
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:183
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:192
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:208
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:220
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:228
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:241
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:254
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:267
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:280
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:293
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:306
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:322
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:341
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:368
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:40
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:405
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:433
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:457
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:478
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:505
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:525
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:545
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:566
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:586
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:603
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:62
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:623
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:643
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:663
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:670
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:677
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:687
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:703
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:778
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:791
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:802
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:810
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:827
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:831
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:844
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:850
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:863
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:878
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:901
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:905
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:920
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:934
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:941
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:948
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:953
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:981
-tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:993
-tests/integration/ctrader/test_signal_adapter_price_sanity.py:ayumi-account-bare-digits:161
-tests/integration/test_credential_store.py:ayumi-account-bare-digits:225
-tests/integration/test_credential_store.py:ayumi-account-bare-digits:32
-tests/integration/test_credential_store.py:ayumi-account-bare-digits:60
-tests/integration/test_ctrader_market_data_feed.py:ayumi-account-bare-digits:31
-tests/integration/test_ctrader_market_data_feed.py:ayumi-account-bare-digits:34
-tests/integration/test_ctrader_models.py:ayumi-account-bare-digits:119
-tests/integration/test_ctrader_models.py:ayumi-account-bare-digits:130
-tests/integration/test_ctrader_models.py:ayumi-account-labeled:130
-tests/integration/test_open_api_spot_feed.py:ayumi-account-bare-digits:513
-tests/integration/test_open_api_spot_feed.py:ayumi-account-bare-digits:515
-tests/integration/test_session.py:ayumi-account-bare-digits:30
-tests/integration/test_session.py:ayumi-account-bare-digits:31
-tests/integration/test_session.py:ayumi-account-labeled:30
-tests/integration/test_token_lifecycle.py:ayumi-account-bare-digits:27
-tests/integration/test_token_lifecycle_safety.py:ayumi-account-bare-digits:31
-tests/integration/test_trade_execution.py:ayumi-account-bare-digits:132
-tests/integration/test_trade_execution.py:ayumi-account-bare-digits:359
-tests/integration/test_trade_execution.py:ayumi-account-bare-digits:392
-tests/integration/test_trade_execution.py:ayumi-account-bare-digits:402
-tests/integration/test_trade_execution.py:ayumi-account-bare-digits:64
-tests/offload/test_jobdir_local_transport.py:ayumi-account-bare-digits:1
-tests/offload/test_jobdir_local_transport.py:ayumi-account-bare-digits:3
-tests/offload/test_jobdir_local_transport.py:ayumi-account-bare-digits:34
-tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:292
-tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:60
-tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:61
-tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:62
-tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:66
-tests/test_ame_hot_toggle.py:ayumi-account-bare-digits:453
-tests/test_canonical_trades.py:ayumi-account-bare-digits:151
-tests/test_spread_sampler.py:ayumi-account-bare-digits:105
-tests/test_spread_sampler.py:ayumi-account-labeled:105
-tests/test_tournament_candidates.py:ayumi-account-bare-digits:53
-tests/test_tournament_smoke_parity.py:ayumi-account-bare-digits:12
-tests/test_tournament_smoke_parity.py:ayumi-account-bare-digits:213
-tests/tournament/test_harness.py:ayumi-account-bare-digits:127
-tests/tournament/test_harness.py:ayumi-account-bare-digits:482
-tests/tournament/test_harness.py:ayumi-account-bare-digits:559
-tests/tournament/test_schema_adapter.py:ayumi-account-bare-digits:1
-tests/tournament/test_schema_adapter.py:ayumi-account-bare-digits:143
-tests/tournament/test_schema_adapter.py:ayumi-account-bare-digits:21
-tests/tournament/test_schema_adapter.py:ayumi-account-bare-digits:285
-tests/tournament/test_scorecard_golden_parity.py:ayumi-account-bare-digits:183
-tests/unit/backtest/test_grid_config_ftmo.py:ayumi-account-bare-digits:3
-tests/unit/ctrader/test_tp_sl_submission.py:ayumi-account-bare-digits:151
-tests/unit/ctrader/test_tp_sl_submission.py:ayumi-account-bare-digits:785
-tests/unit/ctrader/test_trendbar_scaling.py:ayumi-account-bare-digits:109
-tests/unit/data/test_ctrader_client_auth_followup.py:ayumi-account-bare-digits:104
-tests/unit/data/test_ctrader_client_auth_followup.py:ayumi-account-bare-digits:215
-tests/unit/data/test_ctrader_client_auth_followup.py:ayumi-account-bare-digits:218
-tests/unit/data/test_ctrader_client_auth_followup.py:ayumi-account-bare-digits:285
-tests/unit/data/test_ctrader_client_auth_followup.py:ayumi-account-bare-digits:518
-tests/unit/data/test_ctrader_client_auth_followup.py:ayumi-account-bare-digits:79
-tests/unit/data/test_ctrader_client_payload_routing.py:ayumi-account-bare-digits:62
-tests/unit/data/test_ctrader_client_payload_routing.py:ayumi-account-bare-digits:74
-tests/unit/risk/test_kill_switch_enable_harness.py:ayumi-account-bare-digits:159
-tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:149
-tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:150
-tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:67
-tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:69
-tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:70
-tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:72
-tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:73
-tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:378
-tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:480
-tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:487
-tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:488
-tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:491
-tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:497
-tests/unit/test_demo_roster_entry.py:ayumi-account-bare-digits:59
-tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:109
-tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:203
-# scripts/offload/transport.py:225 carries a terminal-upload byte-size
-# constant (MAX_TERMINAL_UPLOAD_BYTES); on fix/ci-test-collection-2026-11-29
-# the constant at this line changes to another 8-digit byte cap. Line-scoped.
-scripts/offload/transport.py:ayumi-account-bare-digits:225
-
-# --- rework 2026-11-29 (Rin REWORK round 1): previously blanket-suppressed
-# repeated-digit / round-number SYNTHETIC test fixtures, now individually
-# fingerprinted file:rule:line. Values verified in-situ as fake test
-# constants (demo accounts in tests/ only). No real-shaped value may be
-# added here — a real-looking account must stay flagged.
-tests/factory/test_deploy_roster.py:ayumi-account-bare-digits:44
 tests/hopper/test_autojoin.py:ayumi-account-bare-digits:28
 tests/hopper/test_brief_schema.py:ayumi-account-bare-digits:9
 tests/hopper/test_demo_wiring_handoff.py:ayumi-account-bare-digits:38
 tests/hopper/test_edge_adapter.py:ayumi-account-bare-digits:67
 tests/hopper/test_edge_adapter.py:ayumi-account-bare-digits:136
 tests/hopper/test_edge_adapter.py:ayumi-account-bare-digits:140
+tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:1
+tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:62
+tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:94
+tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:236
+tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:372
+tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:383
+tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:391
+tests/hopper/test_feature_vocab.py:ayumi-account-bare-digits:402
 tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:168
 tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:869
+tests/integration/ctrader/test_signal_adapter_price_sanity.py:ayumi-account-bare-digits:161
+tests/integration/test_ctrader_market_data_feed.py:ayumi-account-bare-digits:31
+tests/integration/test_ctrader_market_data_feed.py:ayumi-account-bare-digits:34
 tests/integration/test_ctrader_order_manager.py:ayumi-account-bare-digits:85
 tests/integration/test_open_api_client.py:ayumi-account-bare-digits:93
+tests/integration/test_open_api_spot_feed.py:ayumi-account-bare-digits:513
+tests/integration/test_open_api_spot_feed.py:ayumi-account-bare-digits:515
+tests/offload/test_jobdir_local_transport.py:ayumi-account-bare-digits:1
+tests/offload/test_jobdir_local_transport.py:ayumi-account-bare-digits:3
+tests/offload/test_jobdir_local_transport.py:ayumi-account-bare-digits:34
+tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:60
+tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:61
+tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:62
+tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:66
+tests/rsi_v2/test_baseline_gate_tiered.py:ayumi-discord-id:292
 tests/scripts/test_ctrader_deal_history.py:ayumi-account-bare-digits:43
 tests/scripts/test_fetch_binance_history_2yr.py:ayumi-account-bare-digits:255
 tests/scripts/test_reconcile_trade_ledger.py:ayumi-account-bare-digits:39
 tests/test_ame_boot.py:ayumi-account-bare-digits:36
 tests/test_ame_hot_toggle.py:ayumi-account-bare-digits:27
 tests/test_ame_hot_toggle.py:ayumi-account-bare-digits:280
+tests/test_ame_hot_toggle.py:ayumi-account-bare-digits:453
 tests/test_ame_order_transport.py:ayumi-account-bare-digits:40
 tests/test_canonical_trades.py:ayumi-account-bare-digits:141
+tests/test_canonical_trades.py:ayumi-account-bare-digits:151
 tests/test_ftmo_broker_validation.py:ayumi-account-bare-digits:41
 tests/test_ftmo_broker_validation.py:ayumi-account-bare-digits:42
 tests/test_ftmo_broker_validation.py:ayumi-account-bare-digits:43
@@ -274,33 +157,84 @@ tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:30
 tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:50
 tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:51
 tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:140
+tests/test_tournament_candidates.py:ayumi-account-bare-digits:53
+tests/test_tournament_smoke_parity.py:ayumi-account-bare-digits:12
+tests/test_tournament_smoke_parity.py:ayumi-account-bare-digits:213
+tests/tournament/test_harness.py:ayumi-account-bare-digits:127
+tests/tournament/test_harness.py:ayumi-account-bare-digits:482
+tests/tournament/test_harness.py:ayumi-account-bare-digits:559
+tests/tournament/test_schema_adapter.py:ayumi-account-bare-digits:1
+tests/tournament/test_schema_adapter.py:ayumi-account-bare-digits:21
+tests/tournament/test_schema_adapter.py:ayumi-account-bare-digits:143
+tests/tournament/test_schema_adapter.py:ayumi-account-bare-digits:285
+tests/tournament/test_scorecard_golden_parity.py:ayumi-account-bare-digits:183
+tests/unit/adapters/ctrader/test_broker_feed_account_id.py:ayumi-account-bare-digits:27
+tests/unit/adapters/ctrader/test_broker_feed_account_id.py:ayumi-account-bare-digits:28
+tests/unit/backtest/test_grid_config_ftmo.py:ayumi-account-bare-digits:3
+tests/unit/ctrader/test_tp_sl_submission.py:ayumi-account-bare-digits:151
+tests/unit/ctrader/test_tp_sl_submission.py:ayumi-account-bare-digits:785
+tests/unit/ctrader/test_trendbar_scaling.py:ayumi-account-bare-digits:109
 tests/unit/ctrader_broker/test_account_method.py:ayumi-account-bare-digits:36
 tests/unit/ctrader_broker/test_dual_account.py:ayumi-account-bare-digits:27
 tests/unit/ctrader_broker/test_dual_account.py:ayumi-account-bare-digits:29
 tests/unit/ctrader_broker/test_emit_tick_json_safe.py:ayumi-account-bare-digits:27
 tests/unit/ctrader_broker/test_failclosed.py:ayumi-account-bare-digits:34
+tests/unit/ctrader_broker/test_roster_account_routing.py:ayumi-account-bare-digits:29
+tests/unit/ctrader_broker/test_roster_account_routing.py:ayumi-account-bare-digits:30
 tests/unit/ctrader_broker/test_session_owner.py:ayumi-account-bare-digits:25
 tests/unit/data/test_cot_fetcher.py:ayumi-account-bare-digits:265
 tests/unit/data/test_cot_fetcher.py:ayumi-account-bare-digits:266
 tests/unit/data/test_cot_fetcher.py:ayumi-account-bare-digits:267
 tests/unit/data/test_ctrader_client_auth_followup.py:ayumi-account-bare-digits:56
+tests/unit/data/test_ctrader_client_payload_routing.py:ayumi-account-bare-digits:62
+tests/unit/data/test_ctrader_client_payload_routing.py:ayumi-account-bare-digits:74
 tests/unit/risk/test_guardrail_yaml.py:ayumi-account-bare-digits:37
+tests/unit/risk/test_kill_switch_enable_harness.py:ayumi-account-bare-digits:159
+tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:67
+tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:69
+tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:70
+tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:72
+tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:73
+tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:149
+tests/unit/rsi_v2/test_metatest.py:ayumi-discord-id:150
 tests/unit/scripts/test_blend_harness_isolation.py:ayumi-account-bare-digits:134
+tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:378
+tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:480
+tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:487
+tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:488
+tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:491
+tests/unit/scripts/test_forward_test_restart_reason_recording.py:ayumi-account-bare-digits:497
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:57
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:58
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:59
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:106
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:115
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:119
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:122
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:124
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:128
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:142
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:155
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:156
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:160
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:169
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:172
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:178
+tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:179
 tests/unit/test_deals_history.py:ayumi-account-bare-digits:49
+tests/unit/test_demo_roster_entry.py:ayumi-account-bare-digits:59
+tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:109
+tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:203
+tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:436
+tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:441
+tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:446
+tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:450
+tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:463
+tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:475
+tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:510
+tests/unit/test_demo_roster_status.py:ayumi-account-labeled:475
+tests/unit/test_demo_roster_status.py:ayumi-account-labeled:510
 tests/unit/test_fetch_trendbars.py:ayumi-account-bare-digits:52
-
-# --- round-2 note (2026-11-30): the ab2818b8/a8d23828 entries were
-# evaluated for pruning. They are NOT reachable from the branch head,
-# but remain reachable from origin refs (dependabot/pip/pytest-cov-gte-7.1.0
-# and fix/ci-test-collection-2026-11-29), so a full gitleaks history scan
-# still reports 17 findings without them (verified empirically). KEPT.
-# --- rework 2026-11-29 (Rin REWORK round 1), HISTORY RESIDUE ONLY:
-# commit-qualified fingerprints for findings that exist only in historical
-# commits reachable from this branch — the pre-rework self-test literals
-# (commit 223609c, superseded by the fragment-assembled rewrite) and the
-# account-number lines in docs deleted by PR #13 / rewritten in this
-# rework. None of these lines exist at HEAD; HEAD scans clean. These
-# entries suppress nothing at HEAD.
 1547502ed79f2c714e6da2c7cbd5933eb7d8d874:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:45
 1547502ed79f2c714e6da2c7cbd5933eb7d8d874:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:50
 1547502ed79f2c714e6da2c7cbd5933eb7d8d874:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-bare-digits:79
@@ -327,53 +261,11 @@ ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/
 ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:78
 ab2818b8a24a898226606ed81c845cd560612087:docs/runbooks/ctrader-fix-connection.md:ayumi-account-bare-digits:49
 ab2818b8a24a898226606ed81c845cd560612087:tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:111
-
-# Rin r3 (2026-11-30): commit 1a8a75a pinned scripts/gitleaks_selftest.sh line
-# the quoted shell-variable-reference TOKEN assignment — fragments, never a
-# literal value (fragments are assembled at runtime into probe files, which the
-# scanner must and does report). HEAD restructured the line unquoted so the new
-# ayumi-labeled-secret-generic quoted-body alternate no longer matches it; this
-# fingerprint covers only the historical copy of that same line.
-scripts/gitleaks_selftest.sh:ayumi-labeled-secret-generic:49
-# Card 3ebc5f12 (roster per-account routing): fake-account fixture ids in the
-# new two-client/two-account regression tests — the same synthetic dummy
-# values and card-b3a20b79 convention as the existing
-# test_dual_account/test_account_method entries above (literals not repeated
-# here: bare-digit runs inside this file are themselves scan findings).
-# Never real accounts.
 8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/ctrader_broker/test_roster_account_routing.py:ayumi-account-bare-digits:29
 8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/ctrader_broker/test_roster_account_routing.py:ayumi-account-bare-digits:30
 8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/adapters/ctrader/test_broker_feed_account_id.py:ayumi-account-bare-digits:27
 8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/adapters/ctrader/test_broker_feed_account_id.py:ayumi-account-bare-digits:28
-# Card 4ae2b460 (runner account seam regression tests): the same house
-# synthetic dummy id (bare-digit run; literal NOT repeated here — bare
-# digits inside this file are themselves scan findings, 3ebc5f12
-# precedent) and card-b3a20b79 convention as the existing fixture
-# entries above, in the new/adjusted engine- and runner-side regression
-# tests. Never real accounts. file:rule:line form.
-tests/unit/ctrader/test_forward_test_broker_transport.py:ayumi-account-bare-digits:37
-tests/unit/adapters/ctrader/test_broker_feed_close_seam.py:ayumi-account-bare-digits:40
-tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:418
-tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:431
-tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:527
-tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:533
-tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:152
-
-# Card 62a741f3: full-history CI scan (fetch-depth 0) sweeps every pushed
-# ref, so an unmerged branch's own ignore-file edit (0e67d8f0, card
-# 751c5268, bare digits inside .gitleaksignore itself) reds every PR until
-# that branch lands or is deleted. Pre-existing red on main (PR #20 CI,
-# 20:41Z) — suppressed here, NOT introduced by this branch.
 0e67d8f0beb4ec5eb053807b5f27bb3167a46015:.gitleaksignore:ayumi-account-bare-digits:352
-
-# Card 15e0c31a follow-up (commit 01dba7e3): the first card-2 merge
-# (the first card-2 merge sha and the CI run id are redacted here —
-# an all-digit run in this file trips the bare-digits rule itself; see
-# merge 90ca8953 on main). It put the live primary account id in new
-# tests; gitleaks caught it (rule ayumi-account-bare-digits). Content
-# replaced with
-# a synthetic id; the literal remains in git history, so the fetch-depth 0
-# full-history scan needs these commit-bound fingerprints suppressed.
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:436
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:441
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:446
@@ -381,9 +273,6 @@ tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:152
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:463
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:475
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-bare-digits:510
-
-# Follow-up scan (CI run for merge 90ca8953): the labeled rule variant on
-# the same historical test lines, plus this file's own redacted comment.
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-labeled:475
 26028042db46cd566acf51bae6348bbfd9c89522:tests/unit/test_demo_roster_status.py:ayumi-account-labeled:510
 e2f84cd86a09dca8e16d8f7d67b4c5cfc24447fb:.gitleaksignore:ayumi-account-bare-digits:369

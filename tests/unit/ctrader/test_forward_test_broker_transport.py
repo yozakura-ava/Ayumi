@@ -27,6 +27,7 @@ from adapters.ctrader.forward_test_engine import (
 )
 from adapters.ctrader.open_api_spot_feed import OpenApiSpotFeed
 
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
 _BROKER_CLIENT = "adapters.ctrader.broker_feed_adapter.BrokerFeedClient"
 _BROKER_FEED = "adapters.ctrader.broker_feed_adapter.BrokerSpotFeed"
 # Card 62a741f3: the binding guard probes status via a one-shot BrokerClient
@@ -37,7 +38,7 @@ _BROKER_STATUS_CLIENT = "adapters.ctrader.broker_feed_adapter.BrokerClient"
 # configured (fail-closed, never the broker default = primary). These
 # fixtures/tests configure the house fake id (card b3a20b79 convention:
 # synthetic, never a real account).
-_FAKE_ACCT = 22222222  # fake test id
+_FAKE_ACCT = int(SYNTHETIC_ACCOUNT_B)  # fake test id
 _STATUS_OK = {
     "accounts_held": [_FAKE_ACCT],
     "accounts": {str(_FAKE_ACCT): {"connected": True}},

@@ -40,6 +40,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 # Project root setup so ``data.ctrader_client`` resolves.
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_PROJECT_ROOT / "src" / "forex_bot"))
 
@@ -53,7 +54,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (  # noqa: E402
     ProtoOAGetAccountListByAccessTokenRes,
 )
 
-ACCT_SLOT_A = 11111111  # fake test id (card b3a20b79: real numbers never in tracked files)
+ACCT_SLOT_A = int(SYNTHETIC_ACCOUNT_A)  # fake test id (card b3a20b79: real numbers never in tracked files)
 from data.ctrader_client import (  # noqa: E402
     CTraderHistoricalClient,
     _resolve_host,

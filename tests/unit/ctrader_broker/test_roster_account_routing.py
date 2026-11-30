@@ -26,8 +26,9 @@ from adapters.ctrader.forward_test_engine import ForwardTestEngine
 from ctrader_broker.client import account_binding_ok
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATradeSide
 
-ACCT_A = 11111111   # fake test id
-ACCT_B = 22222222   # fake test id
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
+ACCT_A = int(SYNTHETIC_ACCOUNT_A)   # fake test id
+ACCT_B = int(SYNTHETIC_ACCOUNT_B)   # fake test id
 
 EURUSD_SID = 10_000 + 1
 

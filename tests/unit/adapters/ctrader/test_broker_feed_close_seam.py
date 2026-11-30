@@ -37,7 +37,8 @@ from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATradeSide
 # Card 4ae2b460: broker transport is fail-closed without a configured
 # account — house fake id (card b3a20b79 convention: synthetic, never a
 # real account).
-FAKE_ACCT = 22222222
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
+FAKE_ACCT = int(SYNTHETIC_ACCOUNT_B)
 
 # ── Fakes ──────────────────────────────────────────────────────────────────
 
