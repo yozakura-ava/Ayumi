@@ -2,7 +2,7 @@
 # gitleaks_selftest.sh — prove the secret-scanner rules still catch real
 # leak shapes (card build/gitleaks-tune-2026-11-29; Rin rework 2026-11-29).
 #
-# Scans synthetic content containing nine leak classes and asserts each is
+# Scans synthetic content containing thirteen leak classes and asserts each is
 # reported by gitleaks. Every probe VALUE is assembled from small fragments
 # at runtime so that NO literal in this file matches any rule — this script
 # is deliberately NOT path-allowlisted, so the scanner can (and must) scan
@@ -20,6 +20,10 @@
 #   current-era Discord snowflake (19 digits)         -> ayumi-discord-id
 #   GitHub token                                      -> github-token
 #   generic API key                                   -> api-key-generic
+#   versioned API secret (v1:<32 hex>)                -> api-key-generic  (r3 M1a)
+#   labeled password/token/secret >=16 chars          -> ayumi-labeled-secret-generic (r3 M1b)
+#   JWT (ey hdr.payload.sig)                          -> ayumi-jwt         (r3 M1)
+#   Bearer <token>                                    -> ayumi-bearer-generic (r3 M1)
 #   personal email                                    -> ayumi-email-address
 #
 # Usage: GITLEAKS_BIN=/path/to/gitleaks scripts/gitleaks_selftest.sh
@@ -46,15 +50,26 @@ TK_PRE="ghp";    TK_SEP="_"                       # token prefix
 TK_A="abcdefghijklmnopqrstuvwxyz"; TK_B="0123456789"        # token body
 KEY_A="smoketest"; KEY_B="0000"; KEY_C="zz"     # api-key body
 EM_A="alice";   EM_B="@contoso."; EM_C="example.email"      # email
+JW_A="eyJhbGciOi"; JW_B="JIUzI1NiJ9"; JW_C="eyJzdWIiOiIxMjM0NTY3ODkwIn0"; JW_D="SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"  # jwt (fake)
+BR_A="dGhpc2lzYXN5bnRoZXRpY3Rva2Vu"; BR_B="Zm9yc2VsZnRlc3Rvbmx5"      # bearer body (fake)
+VS_A="v1"; VS_B="0123456789abcdef0123456789abcdef"                  # versioned api secret
+PW_A="P@ssw0rd-"; PW_B="synthetic-0000"                             # labeled password
 
 LAB_ACCT="${LAB_A}${LAB_B}"
 REP_ACCT="${REP_A}${REP_B}"
 ZP_ACCT="${ZP_A}${ZP_B}"
 DATE_ACCT="${DT_A}${DT_B}${DT_C}"
 SNOWFLAKE="${SN_A}${SN_B}${SN_C}${SN_D}"
-TOKEN="${TK_PRE}${TK_SEP}${TK_A}${TK_B}"
+# unquoted so the scanner's own labeled-secret rule (quoted-body alternate)
+# does not fire on these variable-REFERENCE lines; the runtime-assembled
+# VALUES still land in the probe files and must be reported there.
+TOKEN=${TK_PRE}${TK_SEP}${TK_A}${TK_B}
 APIKEY="${KEY_A}${KEY_B}${KEY_A}${KEY_B}${KEY_A}"
 EMAIL="${EM_A}${EM_B}${EM_C}"
+JWT="${JW_A}${JW_B}.${JW_C}.${JW_D}"
+BEARER="${BR_A}${BR_B}"
+VSECRET="${VS_A}:${VS_B}"
+PASSWORD="${PW_A}${PW_B}"
 
 printf '# synthetic probe (selftest)\ncredentials = {"account_id": "%s"}\n' "$LAB_ACCT" > "$TMP/leak_labeled_account.py"
 printf '# synthetic probe (selftest)\nDEMO_ACCOUNT = %s\n' "$REP_ACCT" > "$TMP/leak_bare_repeat.py"
@@ -65,6 +80,10 @@ printf '# synthetic probe (selftest)\nSNOWFLAKE_ID = %s\n' "$SNOWFLAKE" > "$TMP/
 printf '# synthetic probe (selftest)\nAPI_KEY = "%s"\n' "$APIKEY" > "$TMP/leak_api_key.py"
 printf '# synthetic probe (selftest)\nGITHUB_TOKEN = "%s"\n' "$TOKEN" > "$TMP/leak_github_token.py"
 printf '# synthetic probe (selftest)\nCONTACT = "%s"\n' "$EMAIL" > "$TMP/leak_email.py"
+printf '# synthetic probe (selftest)\nAPI_SECRET = "%s"\n' "$VSECRET" > "$TMP/leak_api_key_versioned.py"
+printf '# synthetic probe (selftest)\npassword = "%s"\n' "$PASSWORD" > "$TMP/leak_password_label.py"
+printf '# synthetic probe (selftest)\nAUTH = "%s"\nJWT_SAMPLE = "%s"\n' "$JWT" "$JWT" > "$TMP/leak_jwt.py"
+printf '# synthetic probe (selftest)\nAUTHORIZATION = "Bearer %s"\n' "$BEARER" > "$TMP/leak_bearer.py"
 
 "$GITLEAKS" detect --no-git --source "$TMP" --config "$CONFIG" \
   --report-format json --report-path "$REPORT" >/dev/null 2>&1 || true
@@ -109,6 +128,10 @@ checks = [
     ("ayumi-discord-id", "leak_snowflake.py"),
     ("github-token", "leak_github_token.py"),
     ("api-key-generic", "leak_api_key.py"),
+    ("api-key-generic", "leak_api_key_versioned.py"),
+    ("ayumi-labeled-secret-generic", "leak_password_label.py"),
+    ("ayumi-jwt", "leak_jwt.py"),
+    ("ayumi-bearer-generic", "leak_bearer.py"),
     ("ayumi-email-address", "leak_email.py"),
 ]
 for rule, fname in checks:

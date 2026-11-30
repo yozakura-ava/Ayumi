@@ -3,8 +3,53 @@ title = "Ayumi Secret Scanning"
 [[rules]]
   id = "api-key-generic"
   description = "Generic API Key"
-  regex = '''(?i)(api[_-]?key|apikey|api[_-]?secret)\s*[:=]\s*['"]?[a-zA-Z0-9_\-]{20,}['"]?'''
+  regex = '''(?i)(api[_-]?key|apikey|api[_-]?secret)\s*[:=]\s*['"]?[A-Za-z0-9_\-.:]{20,}['"]?'''
+  # Charset widened 2026-11-30 (Rin r3 MINOR M1a): '.' and ':' added so
+  # colon-prefixed/versioned bodies (e.g. v1:<32 hex>, sk-live:...) are
+  # caught. RE2-safe: single flat class, no nested quantifiers.
   tags = ["key", "api"]
+
+# Bearer/JWT class (Rin r3 MATERIAL M1, 2026-11-30). JWT = three base64url
+# segments with an `ey` header segment. RE2-safe: flat classes only.
+[[rules]]
+  id = "ayumi-jwt"
+  description = "JWT (three base64url segments, ey header)"
+  regex = '''ey[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}'''
+  tags = ["token", "jwt", "exposure"]
+
+# Generic bearer-token shape (Rin r3 MATERIAL M1). Catches `Bearer <opaque
+# token>` of any common token alphabet, >=20 chars. RE2-safe.
+[[rules]]
+  id = "ayumi-bearer-generic"
+  description = "Bearer token (Authorization header form)"
+  regex = '''(?i)bearer\s+[A-Za-z0-9._~+/=-]{20,}'''
+  tags = ["token", "bearer", "exposure"]
+
+# Bare labeled password/token/secret assignments with any opaque body
+# (Rin r3 MINOR M1b, closed by coverage rather than documented residual).
+# RE2 has no lookahead, so the value's FIRST character class excludes '$' —
+# this keeps the scanner's own fragment-assembly lines
+# (`TOKEN = "${TK_PRE}..."` in scripts/gitleaks_selftest.sh, which are
+# variable references, never values) unreported while still matching any
+# literal body. Documented residual: a real secret whose first character is
+# a literal '$' would need the $-stripped body to independently match
+# another rule; labeled bearer/JWT forms are caught by the rules above.
+# 2026-11-30 tightening after full-tree probe: the bare value body also
+# excludes ( ) [ ] { } and its first char must be non-lowercase (quoted
+# bodies via the first two alternates accept any character). This keeps
+# ordinary code identifiers (`token = tl.ensure_valid()`,
+# `token: Optional[OAuthToken]`, `PASSWORD = System.getenv()...`,
+# f-string `Token: {...}` fragments — all 27 lines probed, file:line
+# evidence in card proof) unreported, while any QUOTED opaque assignment
+# >=16 chars is still reported. Residual: an UNQUOTED secret whose value
+# starts with a lowercase letter and contains no code punctuation is not
+# caught by THIS rule — such shapes stay in scope of api-key-generic when
+# labeled api key/secret; consciously accepted, revisit on evidence.
+[[rules]]
+  id = "ayumi-labeled-secret-generic"
+  description = "Labeled password/token/secret assignment (opaque body)"
+  regex = '''\b([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn])\s*[:=]\s*("[^\s"]{16,}|'[^\s']{16,}|[A-Z0-9@#%^&*+=~/.:_\-][^\s"'()\[\]{}$]{15,})'''
+  tags = ["token", "exposure"]
 
 [[rules]]
   id = "private-key"

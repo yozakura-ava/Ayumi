@@ -327,3 +327,11 @@ ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/
 ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:78
 ab2818b8a24a898226606ed81c845cd560612087:docs/runbooks/ctrader-fix-connection.md:ayumi-account-bare-digits:49
 ab2818b8a24a898226606ed81c845cd560612087:tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:111
+
+# Rin r3 (2026-11-30): commit 1a8a75a pinned scripts/gitleaks_selftest.sh line
+# the quoted shell-variable-reference TOKEN assignment — fragments, never a
+# literal value (fragments are assembled at runtime into probe files, which the
+# scanner must and does report). HEAD restructured the line unquoted so the new
+# ayumi-labeled-secret-generic quoted-body alternate no longer matches it; this
+# fingerprint covers only the historical copy of that same line.
+scripts/gitleaks_selftest.sh:ayumi-labeled-secret-generic:49
