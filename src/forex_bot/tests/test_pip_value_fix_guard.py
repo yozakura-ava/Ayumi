@@ -38,6 +38,8 @@ _HEURISTIC_PATTERNS = [
     "0.0001 if",
     "entry_price < 50",
     "entry < 50",
+    "price>50",
+    "price>=1",
 ]
 
 

@@ -47,12 +47,6 @@ class PipCalculator:
             )
             PipCalculator._warned_no_symbol = True
         return PipCalculator.pip_value(price)
-        if price >= 50.0:
-            return 0.01
-        elif price >= 1.0:
-            return 0.0001
-        else:
-            return 0.00000001
 
     @staticmethod
     def pips_to_price(price: float, pips: float) -> float:
