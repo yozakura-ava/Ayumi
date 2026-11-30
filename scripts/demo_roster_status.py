@@ -104,9 +104,20 @@ def ame_manifest_rel_for(account: str | None) -> Path:
     return Path("config/engines") / account / "watched/manifest.yaml"
 
 
-def unit_name_for(account: str | None) -> str:
-    """Per-account unit name (templated unit, card 3ebc5f12)."""
+def unit_name_for(account: str | None, primary_account_id: str | None = None) -> str:
+    """Per-account unit name (card 3ebc5f12 + card 15e0c31a fallback).
+
+    The primary roster runs as the PLAIN ``ayumi-demo-roster`` unit; only
+    the second roster uses the systemd template instance
+    ``ayumi-demo-roster@<slot>``. When ``account`` matches the broker's
+    top-level IPC ``account_id`` (the primary account), fall back to the
+    plain unit so ``--account <primary>`` no longer exits 2.
+    """
     if not account:
+        return UNIT_NAME
+    # Primary match first: the broker's top-level account_id comes from IPC
+    # status (not CLI-pattern-constrained) and must resolve to the plain unit.
+    if primary_account_id and str(account) == str(primary_account_id):
         return UNIT_NAME
     if not _ACCOUNT_RE.fullmatch(account):
         raise ValueError(f"unsafe --account slot {account!r}")
@@ -710,13 +721,19 @@ def collect_status(
     probe_broker_fn: Callable[[], dict[str, Any]] | None = None,
     unit_fn: Callable[[str], dict[str, Any]] | None = None,
     account: str | None = None,
+    unit_override: str | None = None,
 ) -> dict[str, Any]:
     now = now or _utcnow()
     repo_root = repo_root or REPO_ROOT
     broker_root = broker_root or resolve_broker_root()
 
     broker = (probe_broker_fn or probe_broker)()
-    unit = (unit_fn or unit_state)(unit_name_for(account))
+    # Card 15e0c31a: the primary account (broker IPC top-level account_id)
+    # runs as the plain unit — fall back to it instead of assuming the
+    # template instance for every --account value; explicit --unit wins.
+    primary_account_id = broker.get("account_id") if broker.get("available") else None
+    unit_name = unit_override or unit_name_for(account, primary_account_id)
+    unit = (unit_fn or unit_state)(unit_name)
     roster = load_roster_config(repo_root, broker_root, account=account)
     ame = load_ame_manifest(repo_root, broker_root, account=account)
     fills_dir, searched = find_fills_dir(repo_root, broker_root)
@@ -942,6 +959,11 @@ def main(argv: list[str] | None = None) -> int:
                               "demo-roster.yaml + unit ayumi-demo-roster@<SLOT> "
                               "(default: slot-a / ayumi-demo-roster, unchanged; "
                               "card 3ebc5f12)"))
+    parser.add_argument("--unit", metavar="UNIT", default=None,
+                        help=("override the systemd unit name outright "
+                              "(card 15e0c31a; default: plain unit for the "
+                              "broker's primary account id, template "
+                              "instance otherwise)"))
     args = parser.parse_args(argv)
     if args.account:
         try:
@@ -950,7 +972,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"FATAL: {exc}", file=sys.stderr)
             return EXIT_UNIT
 
-    report = collect_status(repo_root=REPO_ROOT, account=args.account)
+    report = collect_status(repo_root=REPO_ROOT, account=args.account,
+                            unit_override=args.unit)
     markdown = render_markdown(report)
 
     if args.out:
