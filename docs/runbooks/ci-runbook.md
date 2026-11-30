@@ -35,9 +35,13 @@ payload = {"account_id": SYNTHETIC_ACCOUNT_A}  # string contexts
 - Do NOT add per-line fingerprints to `.gitleaksignore` for synthetic
   account ids. Each fingerprint line is permanent scanner debt; the
   namespace exists so none are needed.
-- `.gitleaksignore` was regenerated from a live full-history scan on
-  2026-11-30 (this card). Remaining entries are history-only legacy
-  literals and non-id digit runs (UUID docstrings, PIDs, dates, metrics).
+- `.gitleaksignore` (card 62fd6b7c): kept verbatim in its reviewed
+  commit-independent `file:rule:line` form. The synthetic-ID namespace
+  allowlist exempts only the NEW zero-padded constants, which never occur
+  in pre-existing history, so no historical entry was prunable. An earlier
+  attempt that rewrote/pruned this file un-suppressed 87 history findings
+  and went red in CI; it was reverted after a controlled A/B scan of the
+  identical commit range (0 leaks with the original file, 87 without).
   If CI secret-scan goes red: run the same command locally, look at the
   finding — if it is a synthetic account id, migrate to the namespace
   constants; if it is a real-shaped id, treat it as a REAL incident
