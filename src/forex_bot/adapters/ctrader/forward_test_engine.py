@@ -1671,6 +1671,20 @@ class ForwardTestEngine:
                     "3ebc5f12): %s", exc,
                 )
                 return False
+            # Card 4ae2b460: fail closed when NO account is configured
+            # anywhere. Subscribing with account_id=None silently routes
+            # the feed + every order to the broker default (primary) —
+            # the exact wrong-account hazard card 3ebc5f12's runner-side
+            # regression gap let through live (19:58Z journal). The
+            # primary roster must carry its own account env/drop-in.
+            if roster_account_id is None:
+                logger.critical(
+                    "broker_feed=True but no roster account is configured "
+                    "(ForwardTestConfig.account AND AYUMI_ROSTER_ACCOUNT "
+                    "both empty) — refusing to start (fail-closed, card "
+                    "4ae2b460): account_id=None would subscribe + route "
+                    "orders to the broker default (primary account)")
+                return False
             self._market_feed = BrokerSpotFeed(
                 list(self._config.symbols or [self._config.symbol]),
                 socket_path=socket_path,
@@ -1710,8 +1724,9 @@ class ForwardTestEngine:
                     return False
                 logger.info(
                     "roster account binding active (card 3ebc5f12): "
-                    "subscribe + orders route to the configured account "
-                    "(verified against accounts_held pre-subscribe)")
+                    "subscribe + orders route to account %s (verified "
+                    "against accounts_held pre-subscribe; card 4ae2b460 "
+                    "guard log)", bound)
             if not getattr(self._market_feed, "broker_routed", False):
                 logger.error(
                     "broker_feed=True but started feed %s is NOT broker_routed "

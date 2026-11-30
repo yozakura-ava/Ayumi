@@ -719,6 +719,15 @@ def _run(args: argparse.Namespace) -> int:
         # XAUUSD); None → BrokerSpotFeed's loud 100_000 defaults.
         symbol_lot_sizes=_load_symbol_lot_sizes(),
         strategy_timeframes=dict(strategy_timeframes) if strategy_timeframes else None,
+        # Card 4ae2b460: the roster yaml's `account:` (or `account_id:`)
+        # must reach the engine — otherwise ForwardTestConfig.account stays
+        # None and the broker feed subscribes + routes to the broker
+        # DEFAULT (= primary). Raw string (numeric id or ACCT_SLOT_*
+        # alias); the engine's _resolve_broker_account_id() resolves slot
+        # aliases fail-closed. Env AYUMI_ROSTER_ACCOUNT stays as the
+        # engine-side fallback for deployments that set only the unit env.
+        account=str(roster_cfg.get("account")
+                    or roster_cfg.get("account_id") or "").strip() or None,
         log_dir="logs/wave5_demo_paper",
         health_monitor_interval_sec=5.0,
         max_reconnect_attempts=20,

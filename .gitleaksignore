@@ -345,3 +345,16 @@ scripts/gitleaks_selftest.sh:ayumi-labeled-secret-generic:49
 8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/ctrader_broker/test_roster_account_routing.py:ayumi-account-bare-digits:30
 8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/adapters/ctrader/test_broker_feed_account_id.py:ayumi-account-bare-digits:27
 8d82dc475e0969f13c44f8dc91c6de7ee8ccddb8:tests/unit/adapters/ctrader/test_broker_feed_account_id.py:ayumi-account-bare-digits:28
+# Card 4ae2b460 (runner account seam regression tests): the same house
+# synthetic dummy id (bare-digit run; literal NOT repeated here — bare
+# digits inside this file are themselves scan findings, 3ebc5f12
+# precedent) and card-b3a20b79 convention as the existing fixture
+# entries above, in the new/adjusted engine- and runner-side regression
+# tests. Never real accounts. file:rule:line form.
+tests/unit/ctrader/test_forward_test_broker_transport.py:ayumi-account-bare-digits:37
+tests/unit/adapters/ctrader/test_broker_feed_close_seam.py:ayumi-account-bare-digits:40
+tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:418
+tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:431
+tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:527
+tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:533
+tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:152

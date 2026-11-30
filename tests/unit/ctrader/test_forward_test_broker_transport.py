@@ -30,6 +30,16 @@ from adapters.ctrader.open_api_spot_feed import OpenApiSpotFeed
 _BROKER_CLIENT = "adapters.ctrader.broker_feed_adapter.BrokerFeedClient"
 _BROKER_FEED = "adapters.ctrader.broker_feed_adapter.BrokerSpotFeed"
 
+# Card 4ae2b460: the engine now REFUSES broker transport with no account
+# configured (fail-closed, never the broker default = primary). These
+# fixtures/tests configure the house fake id (card b3a20b79 convention:
+# synthetic, never a real account).
+_FAKE_ACCT = 22222222  # fake test id
+_STATUS_OK = {
+    "accounts_held": [_FAKE_ACCT],
+    "accounts": {str(_FAKE_ACCT): {"connected": True}},
+}
+
 
 @pytest.fixture
 def broker_engine(tmp_path):
@@ -43,7 +53,9 @@ def broker_engine(tmp_path):
         patch.object(ForwardTestEngine, "_build_live_credentials", return_value=None),
         patch.object(ForwardTestEngine, "_enforce_remediation_gate", return_value=None),
     ):
-        cfg = ForwardTestConfig(live_mode=True, broker_feed=True, starting_balance=10000.0)
+        cfg = ForwardTestConfig(live_mode=True, broker_feed=True,
+                                account=str(_FAKE_ACCT),
+                                starting_balance=10000.0)
         engine = ForwardTestEngine(config=cfg, strategies=[])
 
     engine._kill_switch = KillSwitchManager(state_dir=str(isolated_dir))
@@ -51,8 +63,15 @@ def broker_engine(tmp_path):
 
 
 def _start_broker(engine):
-    """Start the broker feed with the IPC client mocked (no sockets)."""
-    with patch(_BROKER_CLIENT, MagicMock()):
+    """Start the broker feed with the IPC client mocked (no sockets).
+
+    Card 4ae2b460: the feed's pre-subscribe binding guard reads a real
+    ``status`` payload when an account is configured, so the fake client
+    answers with the house fake id held + connected.
+    """
+    client = MagicMock()
+    client.request.return_value = dict(_STATUS_OK)
+    with patch(_BROKER_CLIENT, MagicMock(return_value=client)):
         return engine._start_broker_feed()
 
 
@@ -130,8 +149,7 @@ class TestBrokerFeedReplacesDirectFeed:
 
     def test_existing_broker_feed_is_reused_not_rebuilt(self, broker_engine):
         """Restart (reconnect-style) must reuse the broker feed, not replace it."""
-        with patch(_BROKER_CLIENT, MagicMock()):
-            broker_engine._start_broker_feed()
+        assert _start_broker(broker_engine) is True
         feed = broker_engine._market_feed
         assert isinstance(feed, BrokerSpotFeed)
 
@@ -167,6 +185,9 @@ class TestHonestBanner:
                 # lot_sizes accepted-and-ignored: card 0b27abc1 r3 passes
                 # per-symbol wire scale to every feed constructor.
                 self._tick_callbacks = []
+                # card 4ae2b460: the engine's binding-active guard reads
+                # account_id post-start — impostor is bound to the same id.
+                self.account_id = account_id
 
             def set_kill_switch(self, ks):
                 pass
@@ -214,3 +235,32 @@ class TestB5PeriodicCounters:
             "[B5 Periodic] ticks=40993 bars_built=154 signals=824 traded=0 "
             "eval_errors=0 rejected=2184 indeterminate=12"
         ) in caplog.text
+
+
+class TestFailClosedWithoutAccount:
+    """Card 4ae2b460: broker transport with NO account configured anywhere
+    (config.account AND AYUMI_ROSTER_ACCOUNT empty) must REFUSE to start —
+    account_id=None silently subscribes + routes orders to the broker
+    default (= primary), the live 2026-11-30 19:58Z wrong-account event."""
+
+    def test_no_account_anywhere_refuses_to_start(self, broker_engine, monkeypatch, caplog):
+        monkeypatch.delenv("AYUMI_ROSTER_ACCOUNT", raising=False)
+        broker_engine._config.account = None
+        with caplog.at_level(logging.CRITICAL):
+            ok = broker_engine._start_broker_feed()
+        assert ok is False
+        assert broker_engine._market_feed is None
+        assert "no roster account is configured" in caplog.text
+        assert "4ae2b460" in caplog.text
+
+    def test_configured_account_reaches_feed(self, broker_engine):
+        ok = _start_broker(broker_engine)
+        assert ok is True
+        assert broker_engine._market_feed.account_id == _FAKE_ACCT
+
+    def test_env_fallback_resolves_when_config_account_empty(self, broker_engine, monkeypatch):
+        broker_engine._config.account = None
+        monkeypatch.setenv("AYUMI_ROSTER_ACCOUNT", str(_FAKE_ACCT))
+        ok = _start_broker(broker_engine)
+        assert ok is True
+        assert broker_engine._market_feed.account_id == _FAKE_ACCT

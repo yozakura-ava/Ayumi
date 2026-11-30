@@ -150,3 +150,75 @@ def test_main_wires_per_account_lock_from_config(tmp_path, monkeypatch, caplog):
     rc = mod.main(["--config", str(cfg), "--dry-run"])
     assert rc == 0
     assert seen["lock"] == tmp_path / "data" / "wave5_demo_paper_22222222.pid"
+
+
+# ── Card 4ae2b460: runner yaml -> ForwardTestConfig account seam ─────────
+# The live 2026-11-30 19:58Z wrong-account subscription: the runner built
+# ForwardTestConfig WITHOUT account=, so the roster yaml's `account:` key
+# never reached the engine and BrokerSpotFeed subscribed account_id=None
+# (broker default = primary). These tests drive the REAL
+# _load_roster_config -> _run -> ForwardTestConfig path — the seam card
+# 3ebc5f12's engine-side tests missed. Fake id only; no broker socket, no
+# credentials, no systemd.
+
+def _capture_config_from_yaml(tmp_path, monkeypatch, yaml_text):
+    import argparse
+    from types import SimpleNamespace
+
+    cfg = tmp_path / "config" / "demo-roster.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(yaml_text)
+    captured = {}
+
+    class _FakeConfig:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    def _fake_roster(_cfg):
+        strat = SimpleNamespace(name="fake-strategy")
+        return [strat], ["EURUSD"], 15, {"EURUSD": 15}
+
+    monkeypatch.setattr(mod, "_build_strategies_roster", _fake_roster)
+    monkeypatch.setattr(mod, "ForwardTestConfig", _FakeConfig)
+    monkeypatch.setattr(mod, "_load_symbol_lot_sizes", lambda: None)
+    # Credential gate (RULE #2) is upstream of the config seam — stub it
+    # with fake values (no digits, no real store access).
+    monkeypatch.setattr(
+        mod, "CredentialManager",
+        lambda **_kw: SimpleNamespace(
+            legacy_env_keys=lambda: [],
+            load=lambda: {f: "fake-test-value"
+                          for f in mod._REQUIRED_CREDENTIAL_FIELDS},
+        ),
+    )
+    args = argparse.Namespace(config=cfg, transport="broker", legacy=False,
+                              dry_run=True)
+    rc = mod._run(args)
+    return rc, captured
+
+
+def test_runner_passes_yaml_numeric_account_to_engine(tmp_path, monkeypatch):
+    yaml_text = ("schema: demo_roster_v1\n"
+                 f"account: '{ACCT_SLOT_A}'\n"
+                 "transport: broker\n"
+                 "strategies: []\n")
+    rc, captured = _capture_config_from_yaml(tmp_path, monkeypatch, yaml_text)
+    assert rc == 0
+    assert captured["account"] == str(ACCT_SLOT_A)
+
+
+def test_runner_account_id_alias_key_honored(tmp_path, monkeypatch):
+    yaml_text = ("schema: demo_roster_v1\n"
+                 "account_id: ACCT_SLOT_B\n"
+                 "transport: broker\n"
+                 "strategies: []\n")
+    rc, captured = _capture_config_from_yaml(tmp_path, monkeypatch, yaml_text)
+    assert rc == 0
+    assert captured["account"] == "ACCT_SLOT_B"
+
+
+def test_runner_without_account_key_leaves_account_none(tmp_path, monkeypatch):
+    yaml_text = "schema: demo_roster_v1\ntransport: broker\nstrategies: []\n"
+    rc, captured = _capture_config_from_yaml(tmp_path, monkeypatch, yaml_text)
+    assert rc == 0
+    assert captured["account"] is None
