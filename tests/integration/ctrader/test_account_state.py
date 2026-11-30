@@ -37,7 +37,7 @@ from adapters.ctrader.account_state import (  # noqa: E402
 
 def _make_trader_res(
     *,
-    ctid_account_id: int = 10000002,
+    ctid_account_id: int = 123456789,  # unmistakably fake fixture constant
     balance: int = 100_000_00,  # cents — $100,000.00 when moneyDigits=2
     money_digits: int = 2,
     balance_version: int = 1,
@@ -59,7 +59,7 @@ def _make_trader_res(
 
 def _make_reconcile_res(
     *,
-    ctid_account_id: int = 10000002,
+    ctid_account_id: int = 123456789,  # unmistakably fake fixture constant
     positions: list[dict] | None = None,
 ) -> MagicMock:
     """Build a duck-typed ``ProtoOAReconcileRes`` mock.
@@ -108,7 +108,7 @@ def _make_reconcile_res(
 
 def _make_trader_updated_event(
     *,
-    ctid_account_id: int = 10000002,
+    ctid_account_id: int = 123456789,  # unmistakably fake fixture constant
     balance: int = 100_000_00,
     money_digits: int = 2,
 ) -> MagicMock:
@@ -788,7 +788,7 @@ class TestSubscribeBalanceUpdates:
         client = MagicMock()
         received: list[BalanceUpdate] = []
 
-        subscribe_balance_updates(client, 10000002, lambda u: received.append(u))
+        subscribe_balance_updates(client, 123456789, lambda u: received.append(u))
 
         # Extract the dispatcher callback the dispatcher installed.
         dispatcher_cb = client.setMessageReceivedCallback.call_args.args[0]
@@ -799,7 +799,7 @@ class TestSubscribeBalanceUpdates:
 
         assert len(received) == 1
         assert received[0].balance == Decimal("125000.00")
-        assert received[0].ctid_trader_account_id == 10000002
+        assert received[0].ctid_trader_account_id == 123456789
         assert received[0].money_digits == 2
 
     def test_other_payload_types_ignored(self):
@@ -860,7 +860,7 @@ class TestSubscribeBalanceUpdates:
         client = MagicMock()
         received: list[BalanceUpdate] = []
 
-        subscribe_balance_updates(client, 10000002, lambda u: received.append(u))
+        subscribe_balance_updates(client, 123456789, lambda u: received.append(u))
 
         dispatcher_cb = client.setMessageReceivedCallback.call_args.args[0]
         event = _make_trader_updated_event(balance=5_000_000, money_digits=0)
@@ -875,7 +875,7 @@ class TestSubscribeBalanceUpdates:
 
         unsubscribe = subscribe_balance_updates(
             client,
-            10000002,
+            123456789,
             lambda u: received.append(u),
         )
 

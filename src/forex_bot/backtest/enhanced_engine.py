@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
+from core.pip import PipCalculator
 from .engine import (
     BacktestConfig,
     BacktestMetrics,
@@ -262,7 +263,7 @@ class EnhancedBacktestEngine:
         if risk == 0:
             return None
 
-        pip_value = self._get_pip_value(signal.entry_price)
+        pip_value = self._get_pip_value(signal.entry_price, getattr(self.tm_config, "pair", None))
         fill_session = (
             determine_session(bar.time).value
             if self.config.fill_model_config is not None and self.config.fill_model_config.session_aware
@@ -412,7 +413,7 @@ class EnhancedBacktestEngine:
         position_pct: float,
         exit_time: datetime | None = None,
     ) -> float:
-        pip_value = self._get_pip_value(trade.entry_price)
+        pip_value = self._get_pip_value(trade.entry_price, getattr(self.tm_config, "pair", None))
         standard_lots = trade.lot_size / self.config.units_per_lot
         spread_pips = self.config.effective_spread_pips
         commission_cost = standard_lots * self.config.commission_per_lot * position_pct
@@ -454,7 +455,7 @@ class EnhancedBacktestEngine:
         return pnl
 
     def _calculate_pips(self, trade: ManagedTrade, exit_price: float) -> float:
-        pip_value = self._get_pip_value(trade.entry_price)
+        pip_value = self._get_pip_value(trade.entry_price, getattr(self.tm_config, "pair", None))
         if trade.direction == TradeDirection.LONG:
             return (exit_price - trade.entry_price) / pip_value
         else:
@@ -552,13 +553,9 @@ class EnhancedBacktestEngine:
         return (mean_return / std_dev) * math.sqrt(252)
 
     @staticmethod
-    def _get_pip_value(price: float) -> float:
-        if price >= 50:
-            return 0.01
-        elif price >= 1:
-            return 0.0001
-        else:
-            return 0.00000001
+    def _get_pip_value(price: float, symbol: str | None = None) -> float:
+        """Pip size for ``symbol`` via the canonical lookup (card 06cfc9e4)."""
+        return PipCalculator.pip_size(price, symbol)
 
     @staticmethod
     def _calculate_atr(bars: list[Bar], current_index: int) -> float:
