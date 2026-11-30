@@ -11,6 +11,19 @@ from pathlib import Path
 
 import pytest
 
+# Card 751c5268 follow-up (PR #19 CI): before ANY test (or collection-time
+# import) can first-import ``data.trading_db``, point its module-level
+# ``_DB_PATH`` resolution at a session scratch file. The per-test autouse
+# pin below re-points per test; this covers imports that happen between
+# sessions/tests (collection, module import order) so the repo
+# ``data/trading.db`` default is never materialized inside pytest.
+import os
+import tempfile
+
+os.environ["TRADING_DB_PATH"] = os.environ.get("TRADING_DB_PATH") or os.path.join(
+    tempfile.gettempdir(), "ayumi_pytest_trading.db"
+)
+
 
 @pytest.fixture(autouse=True)
 def _no_db_persist_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,7 +68,7 @@ def _restore_cwd_env():
 
 
 @pytest.fixture(autouse=True)
-def _pin_trading_db_path(tmp_path, monkeypatch):
+def _pin_trading_db_path(tmp_path, tmp_path_factory):
     """Card 751c5268: no unit test may write the production trading.db.
 
     ``data/trading_db.py`` resolves ``_DB_PATH`` from ``TRADING_DB_PATH``
@@ -63,20 +76,47 @@ def _pin_trading_db_path(tmp_path, monkeypatch):
     whichever test first imports the module fixes that path for the whole
     suite, so any later test that reaches ``insert_closed_trade`` (e.g.
     building a real ``ForwardTestEngine``) silently creates the production
-    DB — the observed PR #16 teardown ERROR. Pin the env var AND re-point
-    the already-imported module attribute (if any) to this test's tmp_path;
-    ``monkeypatch`` restores both afterwards. Tests that deliberately
-    exercise ``data.trading_db`` re-point ``_DB_PATH`` themselves, which
-    overrides this pin inside the test.
+    DB — the observed PR #16 teardown ERROR. Set the env var AND re-point
+    the already-imported module attribute (if any) to this test's tmp_path.
+    Tests that deliberately exercise ``data.trading_db`` re-point
+    ``_DB_PATH`` themselves, which overrides this pin inside the test.
+
+    Follow-up (card 751c5268, PR #19 CI): the value the LIVE module keeps
+    between/after tests must NEVER be the repo path. Background threads can
+    outlive a test (engine timeout sweeper / close paths) and call
+    ``insert_closed_trade`` AFTER this fixture's teardown — if teardown
+    restored ``<repo>/data/trading.db``, that late write creates the repo
+    db and the data-guard blames whichever innocent test runs next (the
+    observed ``test_init_captures_strategy_init_monotonic`` ERROR in CI).
+    So teardown re-points the live module attribute to a session-scoped
+    scratch path instead of restoring the repo default, and the env var is
+    set for the whole session at conftest import time so any
+    ``importlib.reload`` between tests also resolves to scratch, never the
+    repo. Tests that assert the default-resolution STRING re-import with
+    their own env handling and are unaffected (they only read ``_DB_PATH``,
+    never connect).
+
+    We deliberately do NOT use ``monkeypatch`` for the module attribute:
+    its undo would restore the repo path after our safe re-point.
     """
+    import os
     import sys
 
     db_path = tmp_path / "trading.db"
-    monkeypatch.setenv("TRADING_DB_PATH", str(db_path))
+    old_env = os.environ.get("TRADING_DB_PATH")
+    os.environ["TRADING_DB_PATH"] = str(db_path)
     trading_db = sys.modules.get("data.trading_db")
     if trading_db is not None:
-        monkeypatch.setattr(trading_db, "_DB_PATH", db_path)
-    yield
+        trading_db._DB_PATH = db_path
+    try:
+        yield
+    finally:
+        scratch_path = (
+            tmp_path_factory.mktemp("trading_db_scratch") / "trading.db"
+        )
+        os.environ["TRADING_DB_PATH"] = str(scratch_path)
+        if trading_db is not None:
+            trading_db._DB_PATH = scratch_path
 
 
 # ---------------------------------------------------------------------------
