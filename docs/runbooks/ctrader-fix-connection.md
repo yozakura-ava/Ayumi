@@ -46,7 +46,7 @@ Both share: host, SenderCompID, TargetCompID, account, password.
 **Cause:** FTMO or demo account expired/disabled by broker  
 **Resolution:** Switch to an active account. Update credentials in config.
 
-**Current active account:** cTrader demo 10000002  
+**Current active account:** the active demo account (see local private config)  
 **Host:** `demo-uk-eqx-01.p.c-trader.com`
 
 ---

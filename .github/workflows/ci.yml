@@ -9,9 +9,6 @@ on:
 jobs:
   secret-scan:
     runs-on: ubuntu-latest
-    # TEMPORARY (owner-approved 2026-11-29): advisory until the scanner rules are tuned
-    # for market-data trees; without this lint-test never runs. Remove when tuning lands.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -28,6 +25,8 @@ jobs:
           ./gitleaks detect --source . --config .gitleaks.toml --verbose --report-format json --report-path gitleaks-report.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Gitleaks self-test (rules catch synthetic leaks)
+        run: GITLEAKS_BIN=./gitleaks bash scripts/gitleaks_selftest.sh
       - name: Ruff lint + format
         run: ruff check src/ tests/ --ignore E501 --statistics || echo "lint advisories present — non-blocking"
         continue-on-error: true
