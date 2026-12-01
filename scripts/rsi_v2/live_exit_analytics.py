@@ -56,11 +56,13 @@ _MASK_RE = re.compile(r"\d{6,}")
 
 
 def mask_ids(value: Any) -> Any:
-    """Mask 6+ digit runs in strings; recurse through dicts/lists (HR55)."""
+    """Mask 6+ digit runs in strings; recurse through dicts/lists (HR55).
+    Dict KEYS are masked too — split surfaces key groups by raw row
+    strings (family/slot/session), which carry broker/strategy identity."""
     if isinstance(value, str):
         return _MASK_RE.sub(lambda m: m.group(0)[:3] + "***", value)
     if isinstance(value, dict):
-        return {k: mask_ids(v) for k, v in value.items()}
+        return {mask_ids(k): mask_ids(v) for k, v in value.items()}
     if isinstance(value, list):
         return [mask_ids(v) for v in value]
     return value
@@ -177,13 +179,19 @@ def group_metrics(pairs: list[dict[str, Any]], min_n: int) -> dict[str, Any]:
     if rs:
         wins = sum(1 for r in rs if r > 0)
         m["win_rate"] = round(wins / len(rs), 4) if len(rs) >= min_n else INSUFFICIENT
-        m["r_sum"] = round(sum(rs), 4)
-        m["r_mean"] = round(statistics.fmean(rs), 4)
-        m["r_distribution"] = {
-            "min": round(min(rs), 4),
-            "p50": round(statistics.median(rs), 4),
-            "max": round(max(rs), 4),
-        }
+        if len(rs) >= min_n:
+            m["r_sum"] = round(sum(rs), 4)
+            m["r_mean"] = round(statistics.fmean(rs), 4)
+            m["r_distribution"] = {
+                "min": round(min(rs), 4),
+                "p50": round(statistics.median(rs), 4),
+                "max": round(max(rs), 4),
+            }
+        else:
+            m["r_distribution_reason"] = (
+                f"only {len(rs)} close row(s) carry outcome_r, below the "
+                f"n>={min_n} split threshold — distribution withheld"
+            )
     else:
         m["win_rate"] = INSUFFICIENT
         m["outcome_r_reason"] = (
@@ -191,7 +199,12 @@ def group_metrics(pairs: list[dict[str, Any]], min_n: int) -> dict[str, Any]:
             "wire lacking closePositionDetail)"
         )
     m["exit_reasons"] = dict(
-        Counter(str(p["close"].get("exit_reason")) for p in pairs)
+        Counter(
+            "unattributed(null)"
+            if p["close"].get("exit_reason") is None
+            else str(p["close"].get("exit_reason"))
+            for p in pairs
+        )
     )
     mfe_ok = sum(1 for p in pairs if isinstance(p["close"].get("mfe_r"), (int, float)))
     mae_ok = sum(1 for p in pairs if isinstance(p["close"].get("mae_r"), (int, float)))
@@ -294,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--ledger",
         action="append",
-        default=[DEFAULT_LEDGER],
+        default=None,
         help="ledger jsonl path (repeatable; default: first-roster live root)",
     )
     ap.add_argument(
@@ -305,8 +318,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--out", help="optional report JSON path (default stdout)")
     args = ap.parse_args(argv)
-    rows, malformed = read_ledger(args.ledger)
-    report = build_analytics(rows, malformed, args.min_split_n, args.ledger)
+    ledger_paths = args.ledger if args.ledger else [DEFAULT_LEDGER]
+    rows, malformed = read_ledger(ledger_paths)
+    report = build_analytics(rows, malformed, args.min_split_n, ledger_paths)
     payload = json.dumps(report, indent=2, default=str)
     if args.out:
         Path(args.out).write_text(payload)

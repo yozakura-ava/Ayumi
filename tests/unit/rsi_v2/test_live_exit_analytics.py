@@ -189,3 +189,55 @@ def test_mask_ids_recurses():
     assert mask_ids({"a": ["1234567", "ok"]}) == {"a": ["123***", "ok"]}
     assert mask_ids("short") == "short"
     assert mask_ids(123456) == 123456  # ints untouched
+
+
+def test_mask_ids_masks_dict_keys_rin_f1_regression():
+    # Rin r1 HIGH: split surfaces key groups by raw row strings; keys must
+    # be masked too or 6+ digit identity leaks in report keys.
+    masked = mask_ids({"g307258590": {"307258591": 1}, "ok": 2})
+    assert "g307***" in masked
+    assert "307***" in masked["g307***"]
+    assert masked["ok"] == 2
+
+
+def test_report_never_contains_raw_identity_in_keys_or_values():
+    rows = [_fill("307258590", family="f307258591", cell="live:307258592@a",
+                  session="asia307258593", regime="r307258594")]
+    rows.append(_close("307258590", r=1.0))
+    report = build_analytics(rows, [], min_n=1, ledger_paths=["x.jsonl"])
+    text = json.dumps(report)
+    for raw in ("307258590", "307258591", "307258592", "307258593", "307258594"):
+        assert raw not in text
+
+
+def test_null_exit_reason_key_is_labeled_not_literal_none():
+    pairs = [{"fill": _fill("100001"), "close": _close("100001", r=None, reason=None)}]
+    m = group_metrics(pairs, min_n=30)
+    assert "unattributed(null)" in m["exit_reasons"]
+    assert "None" not in m["exit_reasons"]
+
+
+def test_below_threshold_r_distribution_withheld_rin_low():
+    pairs = [
+        {"fill": _fill(str(100000 + i)), "close": _close(str(100000 + i), r=1.0)}
+        for i in range(3)
+    ]
+    m = group_metrics(pairs, min_n=30)
+    assert m["win_rate"] == INSUFFICIENT
+    assert "r_mean" not in m and "r_distribution" not in m
+    assert "below the n>=30" in m["r_distribution_reason"]
+
+
+def test_cli_ledger_flag_replaces_default_rin_f2(monkeypatch, tmp_path):
+    import rsi_v2.live_exit_analytics as mod
+
+    other = _write_ledger(tmp_path, [_fill("100001")], name="other.jsonl")
+    seen = {}
+    monkeypatch.setattr(
+        mod, "read_ledger", lambda paths: (seen.__setitem__("paths", paths), ([], []))[1]
+    )
+    monkeypatch.setattr(mod, "build_analytics", lambda *a, **k: {})
+    mod.main(["--ledger", other])
+    assert seen["paths"] == [other]  # default NOT mixed in
+    mod.main([])
+    assert seen["paths"] == [mod.DEFAULT_LEDGER]
