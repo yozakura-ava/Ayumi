@@ -4,7 +4,7 @@ RULE #2 (card a5f8db22 / C1): ``.env`` in the canonical main checkout is the
 single credential source. The broker is its ONLY process reader, so all
 broker paths anchor to one root:
 
-    AYUMI_BROKER_ROOT (default /home/<user>/projects/Ayumi)
+    AYUMI_BROKER_ROOT (default ``~/projects/Ayumi``)
 
 Runtime artifacts (ownership pid-lock, IPC socket) live under ``<root>/data/``
 next to ``.token_refresh.lock`` — the same directory the credential probe and
@@ -24,7 +24,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 #: Canonical checkout root fallback (this host; audit §4-6 path fix).
-DEFAULT_BROKER_ROOT = "/home/<user>/projects/Ayumi"
+#: Derived from the home dir — the fresh-history import sanitized the
+#: literal ``/home/<user>/`` placeholder into the default, which broke
+#: every consumer that runs without AYUMI_BROKER_ROOT set.
+DEFAULT_BROKER_ROOT = str(Path.home() / "projects" / "Ayumi")
 
 ROOT_ENV = "AYUMI_BROKER_ROOT"
 SOCKET_ENV = "AYUMI_CTRADER_BROKER_SOCKET"

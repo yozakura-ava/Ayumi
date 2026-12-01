@@ -422,12 +422,17 @@ def test_late_fill_latency_measured_from_dispatch_not_registration(caplog):
 
 # ── (iii) re-key replay: single event pair, no split-brain ─────────────────
 
-def test_rekey_replay_resolves_single_event_pair():
+def test_rekey_replay_resolves_single_event_pair(tmp_path, monkeypatch):
     """A fill event parked in _early under the wire oid (event frame beat
     the submit reply) replays at re-key time to the SAME (order, event)
     pair the waiter awaits: waiter wakes FILLED, exactly one callback, no
     split-brain between the entry the event thread applied to and the
     entry the waiter observes."""
+    # Card 751c5268: chdir to tmp_path so any relative-path write (the
+    # CI run at ebdc84d0 showed a data/ write from this test under full-
+    # suite ordering) lands in the test sandbox; the autouse conftest
+    # fixtures restore cwd/env afterwards.
+    monkeypatch.chdir(tmp_path)
     feed, client = make_feed(
         {"shared_order_id": "bk-early-1", "deliver_before_reply": True},
         order_timeout_s=1.0,

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "src" / "forex_bot"))
@@ -27,7 +28,7 @@ _SPEC.loader.exec_module(mod)
 
 from adapters.ctrader.pid_guard import acquire_pid_lock  # noqa: E402
 
-ACCT_SLOT_A = 11111111  # fake test id (card b3a20b79: real numbers never in tracked files)
+ACCT_SLOT_A = int(SYNTHETIC_ACCOUNT_A)  # fake test id (card b3a20b79: real numbers never in tracked files)
 
 
 # ── per-account lock-path derivation ────────────────────────────────────
@@ -47,8 +48,8 @@ def test_account_id_from_config_prefers_account_key(tmp_path):
     # slot tokens resolve via the gitignored local config (fake id, tmp tree)
     slot_b = tmp_path / "config" / "engines" / "slot-b"
     slot_b.mkdir(parents=True)
-    (slot_b / "account.local.yaml").write_text('account_id: "22222222"\nslot: ACCT_SLOT_B\n')
-    assert mod._account_id_from_config({"account_id": "ACCT_SLOT_B"}, repo_root=tmp_path) == "22222222"
+    (slot_b / "account.local.yaml").write_text('account_id: "' + SYNTHETIC_ACCOUNT_B + '"\nslot: ACCT_SLOT_B\n')
+    assert mod._account_id_from_config({"account_id": "ACCT_SLOT_B"}, repo_root=tmp_path) == SYNTHETIC_ACCOUNT_B
 
 
 @pytest.mark.parametrize("bad", [
@@ -137,7 +138,7 @@ def test_main_wires_per_account_lock_from_config(tmp_path, monkeypatch, caplog):
     # slot token resolves via the tmp tree's gitignored local config
     slot_b = tmp_path / "config" / "engines" / "slot-b"
     slot_b.mkdir(parents=True)
-    (slot_b / "account.local.yaml").write_text('account_id: "22222222"\nslot: ACCT_SLOT_B\n')
+    (slot_b / "account.local.yaml").write_text('account_id: "' + SYNTHETIC_ACCOUNT_B + '"\nslot: ACCT_SLOT_B\n')
     monkeypatch.setattr(mod, "REPO", tmp_path)
 
     # main imported acquire_pid_lock by-name → patch on the runner module.
@@ -149,7 +150,7 @@ def test_main_wires_per_account_lock_from_config(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(mod, "_canonical_root", lambda: tmp_path)
     rc = mod.main(["--config", str(cfg), "--dry-run"])
     assert rc == 0
-    assert seen["lock"] == tmp_path / "data" / "wave5_demo_paper_22222222.pid"
+    assert seen["lock"] == tmp_path / "data" / f"wave5_demo_paper_{SYNTHETIC_ACCOUNT_B}.pid"
 
 
 # ── Card 4ae2b460: runner yaml -> ForwardTestConfig account seam ─────────

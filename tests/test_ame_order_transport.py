@@ -37,7 +37,8 @@ from adapters.ctrader.models import Order, OrderStatus, OrderType
 from adapters.ctrader.position_tracker import PositionTracker
 from core.types import TradeDirection
 
-ACCT_SLOT_A = 11111111  # fake test id (card b3a20b79: real numbers never in tracked files)
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
+ACCT_SLOT_A = int(SYNTHETIC_ACCOUNT_A)  # fake test id (card b3a20b79: real numbers never in tracked files)
 
 NOW = datetime(2026, 11, 27, 14, 0, tzinfo=timezone.utc)
 

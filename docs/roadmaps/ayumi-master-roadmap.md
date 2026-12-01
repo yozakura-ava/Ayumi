@@ -3,7 +3,7 @@
 > **This document supersedes all prior plan, quest, and roadmap documents.**
 > If any other doc conflicts with this one, this one wins.
 > Decision log: `docs/decisions/decision-log.md`
-> Last updated: 2026-11-13 (rev 10 — post-migration true state, CI-red root cause, Owner ruling: tournament deferred until data + strategy engine operational. Prior: 2026-11-01 rev 9.3)
+> Last updated: 2026-12-01 (rev 11 — clone-swap deploy flip live, rosters active off main, record-everything complete; live snapshot: `docs/roadmaps/status-2026-12-01.md`. Prior: 2026-11-13 rev 10)
 
 ---
 
@@ -43,7 +43,33 @@ Build and run a profitable automated forex trading bot on the **FTMO 1-Step Stan
 
 ---
 
-## Current State (2026-11-13, rev 10) — post-migration audit + tournament deferral
+## Current State (2026-12-01, rev 11) — deploy flip live, rosters active
+
+**Deploy model changed 2026-12-01 (card 86a4184e; PRs #30/#32 landed):** the
+service tree `/home/ava-agent/services/ayumi-engine` is now a direct clone of
+`origin/main` (clone-swap flip complete). Deploy = fetch + ff-only + roster
+restart per `docs/runbooks/ayumi-engine-service.md`; rollback tree
+`ayumi-engine.bak-20261201`; NEVER per-card deploys (dist-release policy:
+weekly Wed windows, Tomoe-only, Craig present).
+
+**Live:** both rosters (`ayumi-demo-roster` @468***02 / @4973***6), broker and
+engine units active off main; warmup seeding parity OK; bindings verified;
+broker holds the single cTrader connection (RULE #1). CI is a selective+
+parallel matrix (PR #26) with the 5-min ci-watcher timer auto-merging green
++ Rin-cleared PRs; builders never sleep-poll CI.
+
+**Data layer:** record-everything complete on main (exit ledger `eb8063b8`/PR
+#34, regime context `9351d23d`/PR #35, exit analytics `ce9c7be2`/PR #36);
+`entry_confidence` NULL by design until ConfluenceScorer wiring (card
+`5ec8c8d4`). **Live rosters still run pre-PartB code** until the Wed
+2026-12-02 deploy window lands the `e60dda8c` lineage to the rosters.
+
+Full detail and open-card table: `docs/roadmaps/status-2026-12-01.md`.
+Rev-10 context below is retained for history.
+
+---
+
+## Current State (2026-11-13, rev 10) — post-migration audit + tournament deferral [HISTORICAL]
 
 **Owner ruling 2026-11-13 (binding): TOURNAMENT DEFERRED.** No tournament work until (a) data collection and (b) the strategy engine (everything up to the tournament) are operational. Deprioritized with it: tournament card b49034e4 track, first-runs matrix, smoke fail-loud guard hardening (e4e9ffb8), node re-pair urgency. The rev-9 "tournaments deferred until backtest + ML green" condition is superseded by this stronger ruling.
 

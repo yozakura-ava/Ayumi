@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Nightly full-suite required check (card 7eb15d62): 03:00 UTC.
+    - cron: '0 3 * * *'
 
 jobs:
   secret-scan:
@@ -39,20 +42,38 @@ jobs:
     needs: secret-scan
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
+          cache: pip
       - name: Install deps
         run: pip install -r requirements.txt -r requirements-duckdb.txt
+      - name: Select tests (pull_request only)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python scripts/ci/select_tests.py --base "$BASE_SHA" --head HEAD --repo . --output /tmp/test_selection.txt
+          if grep -qx FULL /tmp/test_selection.txt; then
+            echo "SELECTION: FULL SUITE (fallback or non-PR mapping)" | tee selection.log
+          else
+            {
+              echo "SELECTION: $(wc -l < /tmp/test_selection.txt) test files"
+              cat /tmp/test_selection.txt
+            } | tee selection.log
+          fi
       - name: Run tests
-        run: >-
-          pytest tests/unit -q --tb=line -p no:cacheprovider --timeout=300
-          --ignore=tests/unit/backtest/test_close_path_fidelity.py
-          --ignore=tests/unit/core/test_sweep_runner.py
-          --ignore=tests/unit/forward_test/test_blend_position_close.py
-          --ignore=tests/unit/risk/test_kill_switch_harness_isolation.py
-          --ignore=tests/unit/test_blend_position_mapping_live.py
-          --ignore=tests/unit/test_blend_runner_caller_contract.py
-          --ignore=tests/unit/test_blend_runner_signal_id_contract.py
-          --ignore=tests/unit/test_blend_runner_signal_stats_wiring.py
-          --ignore=tests/unit/core/test_blend_optimizer.py
+        run: |
+          IGNORES="--ignore=tests/unit/backtest/test_close_path_fidelity.py --ignore=tests/unit/core/test_sweep_runner.py --ignore=tests/unit/forward_test/test_blend_position_close.py --ignore=tests/unit/risk/test_kill_switch_harness_isolation.py --ignore=tests/unit/test_blend_position_mapping_live.py --ignore=tests/unit/test_blend_runner_caller_contract.py --ignore=tests/unit/test_blend_runner_signal_id_contract.py --ignore=tests/unit/test_blend_runner_signal_stats_wiring.py --ignore=tests/unit/core/test_blend_optimizer.py"
+          COMMON="-q --tb=line -p no:cacheprovider --timeout=300"
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -f /tmp/test_selection.txt ] && ! grep -qx FULL /tmp/test_selection.txt; then
+            # Selective PR run: changed tests + importing tests + core set.
+            mapfile -t FILES < /tmp/test_selection.txt
+            pytest "${FILES[@]}" ${COMMON} -n auto
+          else
+            # Full suite: push to main, nightly schedule, or PR fallback.
+            pytest tests/unit ${COMMON} -n auto ${IGNORES}
+          fi
+

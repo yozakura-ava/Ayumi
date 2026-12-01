@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPO_ROOT / "scripts" / "factory" / "deploy_roster.py"
 
@@ -41,7 +42,7 @@ _spec.loader.exec_module(deploy)
 import ame_config_watcher as acw  # noqa: E402 — real watcher under test
 import ame_slots as aslots  # noqa: E402
 
-ACCT_SLOT_A = 11111111  # fake test id (card b3a20b79: real numbers never in tracked files)
+ACCT_SLOT_A = int(SYNTHETIC_ACCOUNT_A)  # fake test id (card b3a20b79: real numbers never in tracked files)
 
 
 WAVE = "c6-wave1"

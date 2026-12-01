@@ -1,8 +1,19 @@
 # ayumi-engine service runbook (production checkout: /home/<user>/services/ayumi-engine)
 
-> DRAFT — card 7f28ef3c relocation r2, 2026-11-20. Awaiting orchestrator approval/merge.
+> LIVE — clone-swap flip completed 2026-12-01 (card 86a4184e; PRs #30/#32).
+> Supersedes the 2026-11-20 relocation draft below where they differ.
 
-## Production layout
+## Production layout (current, 2026-12-01)
+
+- **Checkout:** `/home/ava-agent/services/ayumi-engine` is a **direct clone of
+  `origin/main`** (flip completed 2026-12-01). Deploy = `git fetch` +
+  `git merge --ff-only` + roster restart. Rollback tree:
+  `ayumi-engine.bak-20261201`. NEVER deploy individual cards outside the
+  weekly Wednesday dist-release windows (Tomoe-only, Craig present).
+- Residue from the flip (dev-checkout alignment D3, watchdog re-point,
+  placeholder copies): card `2b99e705-ed1a-41ba-9697-345b678acf30`.
+
+## Production layout (2026-11-20 relocation, historical)
 
 - **Unit:** user unit `~/.config/systemd/user/ayumi-engine.service` (always `systemctl --user`, never bare `systemctl`).
 - **Checkout:** `/home/<user>/services/ayumi-engine` @ `761445b5` (relocated 2026-11-20 00:00:58Z from `projects/Ayumi/wt/36b7e91f-service`).
@@ -69,7 +80,19 @@ Operational rule: if the ACCT_SLOT_B roster loses its feed, check the broker
 daemon first (`journalctl --user -u ayumi-ctrader-broker`); never "fix" it
 by starting a direct session.
 
-## Update procedure (checkout relocation)
+## Update procedure (deploy-from-main clone swap, card 86a4184e)
+
+Deploy = fetch + clone-swap + positions-gated roster restart (2026-12-01, T0-verified):
+
+1. Fresh clone: `git clone git@github-yozakura:yozakura-ava/Ayumi.git ayumi-engine-next` (same filesystem as `services/ayumi-engine`, ext4 — the `mv` rollback stays instant and open fds stay valid).
+2. Carry over runtime-local state: `data/`, `logs/`, numeric config dirs, `chmod 600` all `account*.yaml`/`account.local.yaml` (0600).
+3. Gates: `py_compile` all `src/**/*.py` + smoke import under the unit PYTHONPATH (`AYUMI_BROKER_ROOT=… .venv python -c "import ctrader_broker, run_wave5_paper_demo, storage.market_duckdb_writer"`); slot↔account mapping vs broker `accounts_held` (broker IPC only).
+4. **Sanitizer sweep (mandatory): `grep -rn '/home/<user>' src config` must return ZERO live-path hits.** The fresh-history import (id recorded in card 86a4184e's T0 verify record) baked `/home/<user>/` placeholders into runtime defaults and slot YAMLs; missing this gate fail-closes both rosters at restart (2026-12-01 incident: `broker_socket:` placeholder in `slot-{a,b}/demo-roster.yaml` + `DEFAULT_BROKER_ROOT`/`DEFAULT_SNAPSHOT_PATH` placeholders → binding guard refused to trade). Env overrides do NOT save you: config YAML `broker_socket:` takes priority over `AYUMI_CTRADER_BROKER_SOCKET`.
+5. Stop both roster units; `mv ayumi-engine ayumi-engine.bak-<date> && mv ayumi-engine-next ayumi-engine`; start both rosters. Broker daemon is NEVER restarted (holds the single cTrader connection).
+6. Verify: both units active; journal shows `roster account binding active … verified against accounts_held` per roster; positions before/after via broker IPC (no lost positions).
+7. Rollback at any anomaly: `mv` back + restart rosters; never debug live.
+
+## Update procedure (legacy checkout relocation — superseded)
 
 ```bash
 git clone <source> /home/<user>/services/ayumi-engine

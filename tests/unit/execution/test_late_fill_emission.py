@@ -202,7 +202,9 @@ def test_late_fill_with_position_id_emits_row_and_close_row(tmp_path):
     assert close_row["row_key"] == f"close:{POSITION_ID}"
     assert close_row["position_id"] == str(POSITION_ID)
     assert close_row["outcome_r"] == pytest.approx(25.0 / risk_amount)
-    assert close_row["exit_reason"] == "tp_hit"
+    # Card eb8063b8: a close the roster requested via close_position is a
+    # MANUAL exit (supersedes the pnl-sign tp_hit heuristic for requested closes).
+    assert close_row["exit_reason"] == "manual"
 
 
 def test_late_fill_without_position_id_emits_order_keyed_row(tmp_path):

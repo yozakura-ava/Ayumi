@@ -23,7 +23,7 @@
 schema: demo_roster_v1
 account: ACCT_SLOT_B
 transport: broker
-broker_socket: /home/<user>/projects/Ayumi/data/ctrader-broker.sock
+# broker_socket: unset — resolved from AYUMI_CTRADER_BROKER_SOCKET / AYUMI_BROKER_ROOT (fresh-history import placeholder removed, card 86a4184e)
 auto_enable_cap: 11
 bar_period_minutes: 5
 starting_balance: 10000.0

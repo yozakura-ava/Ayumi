@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
 _REPO = Path(__file__).resolve().parents[2]
 _SRC = str(_REPO / "src" / "forex_bot")
 _SCRIPTS = str(_REPO / "scripts")
@@ -40,7 +41,7 @@ from test_deals_history import StubBroker, deal, serve_page  # noqa: E402
 from ctrader_broker import protocol  # noqa: E402
 from ctrader_broker.client import BrokerClient  # noqa: E402
 
-ACCT_SLOT_A = 11111111  # fake test id (card b3a20b79: real numbers never in tracked files)
+ACCT_SLOT_A = int(SYNTHETIC_ACCOUNT_A)  # fake test id (card b3a20b79: real numbers never in tracked files)
 
 UTC = timezone.utc
 

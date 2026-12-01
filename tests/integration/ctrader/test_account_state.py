@@ -677,8 +677,13 @@ class TestGetOpenPositions:
         positions = get_open_positions(client, 10000002)
 
         assert positions == []
-        client.send_and_wait.assert_called_once()
-        assert client.send_and_wait.call_args.kwargs.get("prefix") == "reconcile"
+        # Card d6f9384d: the reconcile call is joined by the symbol-catalog
+        # round-trip (SymbolsList) on the same client — reconcile prefix
+        # must still be present; catalog failure falls back loudly.
+        prefixes = [
+            c.kwargs.get("prefix") for c in client.send_and_wait.call_args_list
+        ]
+        assert "reconcile" in prefixes
 
     def test_response_without_payload_attribute(self):
         """Some clients unwrap the envelope — response has .position directly."""

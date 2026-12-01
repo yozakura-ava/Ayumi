@@ -303,10 +303,35 @@ def get_open_positions(
         )
         return []
 
+    # Card d6f9384d: resolve the per-symbol symbolName + lotSize catalog
+    # BEFORE parsing. Wire volume is ``lots × lotSize`` with the PER-SYMBOL
+    # lotSize (proto authority — same model as broker_order_state, card
+    # 0b27abc1 r3 / 0c3fb6b0), NOT the universal hard-coded /100_000 scale,
+    # and symbol names require the SymbolsList round-trip (reconcile
+    # carries only numeric symbolIds). Best-effort: a catalog failure
+    # warns loudly and falls back to the legacy divisor/placeholder so the
+    # fail-closed positions read never degrades into a hard error.
+    symbol_catalog: dict[int, tuple[str, int]] | None = None
+    try:
+        symbol_catalog = _fetch_symbol_catalog(
+            client, ctid_trader_account_id, timeout=timeout
+        )
+    except Exception as exc:
+        logger.warning(
+            "get_open_positions: symbol catalog unresolved (account=%d): %s "
+            "— falling back to legacy /%d volume scale and SYMBOL_<id> "
+            "placeholders (card d6f9384d)",
+            ctid_trader_account_id,
+            exc,
+            _CONTRACT_SIZE,
+        )
+        symbol_catalog = None
+
     return _parse_reconcile_response(
         response,
         Protobuf=Protobuf,
         ctid_trader_account_id=ctid_trader_account_id,
+        symbol_catalog=symbol_catalog,
     )
 
 
@@ -694,8 +719,15 @@ def _parse_reconcile_response(
     Protobuf: Any,
     ctid_trader_account_id: int,
     lot_size_lookup: Callable[[int], int] | None = None,
+    symbol_catalog: dict[int, tuple[str, int]] | None = None,
 ) -> list[Position]:
-    """Extract open positions from a ``ProtoOAReconcileRes`` response."""
+    """Extract open positions from a ``ProtoOAReconcileRes`` response.
+
+    ``symbol_catalog`` (card d6f9384d) maps ``symbolId -> (symbolName,
+    lotSize)`` from the broker's own SymbolsList/SymbolById authority;
+    when present it drives BOTH the true per-symbol volume scale and the
+    real symbol name (see ``_parse_one_position``).
+    """
     payload = response
     # If response is a protobuf envelope with a payload attribute, extract.
     if hasattr(response, "DESCRIPTOR") and not hasattr(response, "position"):
@@ -712,6 +744,7 @@ def _parse_reconcile_response(
                 raw,
                 ctid_trader_account_id=ctid_trader_account_id,
                 lot_size_lookup=lot_size_lookup,
+                symbol_catalog=symbol_catalog,
             )
         except Exception as exc:
             logger.warning(
@@ -731,6 +764,7 @@ def _parse_one_position(
     *,
     ctid_trader_account_id: int,
     lot_size_lookup: Callable[[int], int] | None = None,
+    symbol_catalog: dict[int, tuple[str, int]] | None = None,
 ) -> Position | None:
     """Convert one ``ProtoOAPosition`` to a :class:`Position`.
 
@@ -756,7 +790,19 @@ def _parse_one_position(
         return None
 
     raw_symbol_id = getattr(td, "symbolId", None)
-    symbol_name = _symbol_id_to_name(raw_symbol_id, account_id=ctid_trader_account_id)
+    # Card d6f9384d: the broker's own catalog is the authority for BOTH
+    # the symbol name and the per-symbol lot size. Legacy fallbacks
+    # (SYMBOL_<id> placeholder, hard-coded /100_000 scale) apply only
+    # when the catalog could not prove this symbolId.
+    catalog_entry = (
+        symbol_catalog.get(int(raw_symbol_id))
+        if symbol_catalog is not None and raw_symbol_id is not None
+        else None
+    )
+    if catalog_entry is not None and catalog_entry[0]:
+        symbol_name = catalog_entry[0]
+    else:
+        symbol_name = _symbol_id_to_name(raw_symbol_id, account_id=ctid_trader_account_id)
 
     side_value = getattr(td, "tradeSide", None)
     side: Literal["BUY", "SELL"]
@@ -774,7 +820,10 @@ def _parse_one_position(
         return None
 
     raw_volume = getattr(td, "volume", 0) or 0
-    if lot_size_lookup is not None:
+    if catalog_entry is not None and catalog_entry[1]:
+        # Card d6f9384d: per-symbol lotSize is the wire authority.
+        contract_size = catalog_entry[1]
+    elif lot_size_lookup is not None:
         contract_size = lot_size_lookup(raw_symbol_id) if raw_symbol_id is not None else _CONTRACT_SIZE
     else:
         contract_size = _CONTRACT_SIZE
@@ -887,6 +936,97 @@ def _timestamp_to_datetime(raw: Any) -> datetime | None:
         return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc)
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def _fetch_symbol_catalog(
+    client: _SendingClient,
+    ctid_trader_account_id: int,
+    *,
+    timeout: float = _DEFAULT_TIMEOUT_SEC,
+) -> dict[int, tuple[str, int]]:
+    """Resolve ``symbolId -> (symbolName, lotSize)`` (card d6f9384d).
+
+    ONE ``ProtoOASymbolsListReq`` round-trip provides the id→name map;
+    entries without a usable ``lotSize`` on the light list (the demo
+    server omits it — card 0c3fb6b0 lesson) are proven via one
+    ``ProtoOASymbolByIdReq`` details round-trip. Raises on wire trouble;
+    the caller (``get_open_positions``) owns the fallback decision.
+    """
+    from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+        ProtoOASymbolByIdReq,
+        ProtoOASymbolsListReq,
+    )
+    from ctrader_open_api.protobuf import Protobuf
+
+    req = ProtoOASymbolsListReq()
+    req.ctidTraderAccountId = ctid_trader_account_id
+    # The installed SDK's ProtoOASymbolsListReq may carry NO includeSymbols
+    # field (descriptor-verified in card 0c3fb6b0) — set it only when the
+    # runtime proto carries it.
+    if req.DESCRIPTOR.fields_by_name.get("includeSymbols") is not None:
+        req.includeSymbols = True
+    res = _safe_send(client, req, prefix="symbols_list", timeout=timeout)
+    if res is None:
+        raise PositionsQueryError(
+            "symbol catalog: ProtoOASymbolsListReq timed out"
+        )
+    payload = res
+    if hasattr(res, "DESCRIPTOR") and not hasattr(res, "symbol"):
+        try:
+            payload = Protobuf.extract(res)
+        except Exception:
+            payload = res
+    if payload is None or not hasattr(payload, "symbol"):
+        raise PositionsQueryError(
+            "symbol catalog: ProtoOASymbolsListRes unusable"
+        )
+
+    catalog: dict[int, tuple[str, int]] = {}
+    missing_ids: list[int] = []
+    for sym in payload.symbol:
+        try:
+            sid = int(sym.symbolId)
+        except (TypeError, ValueError):
+            continue
+        name = str(getattr(sym, "symbolName", "") or "").strip().upper()
+        lot = int(getattr(sym, "lotSize", 0) or 0)
+        if lot:
+            catalog[sid] = (name, lot)
+        else:
+            missing_ids.append(sid)
+
+    if missing_ids:
+        detail_req = ProtoOASymbolByIdReq()
+        detail_req.ctidTraderAccountId = ctid_trader_account_id
+        detail_req.symbolId.extend(sorted(set(missing_ids)))
+        detail_res = _safe_send(
+            client, detail_req, prefix="symbols_by_id", timeout=timeout
+        )
+        if detail_res is None:
+            raise PositionsQueryError(
+                "symbol catalog: ProtoOASymbolByIdReq timed out"
+            )
+        detail_payload = detail_res
+        if hasattr(detail_res, "DESCRIPTOR") and not hasattr(detail_res, "symbol"):
+            try:
+                detail_payload = Protobuf.extract(detail_res)
+            except Exception:
+                detail_payload = detail_res
+        if detail_payload is None or not hasattr(detail_payload, "symbol"):
+            raise PositionsQueryError(
+                "symbol catalog: ProtoOASymbolByIdRes unusable"
+            )
+        for sym in detail_payload.symbol:
+            try:
+                sid = int(sym.symbolId)
+            except (TypeError, ValueError):
+                continue
+            name = str(getattr(sym, "symbolName", "") or "").strip().upper()
+            lot = int(getattr(sym, "lotSize", 0) or 0)
+            if lot:
+                catalog[sid] = (name, lot)
+
+    return catalog
 
 
 def _symbol_id_to_name(symbol_id: Any, *, account_id: int) -> str:

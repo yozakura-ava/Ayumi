@@ -24,7 +24,8 @@ import ame_market_hub as amh
 import ame_session_layer as asl
 import ame_slots as aslots
 
-ACCT_SLOT_A = 11111111  # fake test id (card b3a20b79: real numbers never in tracked files)
+from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B, SYNTHETIC_ACCOUNT_C  # noqa: F401 (synthetic namespace, card 62fd6b7c)
+ACCT_SLOT_A = int(SYNTHETIC_ACCOUNT_A)  # fake test id (card b3a20b79: real numbers never in tracked files)
 
 MANIFEST_V1 = {
     "schema": "ame.slots/1",
@@ -277,7 +278,7 @@ def test_never_apply_drop_rejected_loud_journaled_last_good_keeps_running(tmp_pa
     _feed_closed_bars(engine._hub, bars=2)
     bars_before = slot.bars_seen
 
-    for poison in ({"mode": "live"}, {"account_id": 99999999}, {"kill_state": "halted"}):
+    for poison in ({"mode": "live"}, {"account_id": int(SYNTHETIC_ACCOUNT_C)}, {"kill_state": "halted"}):
         _atomic_write_yaml(cfg.watched_config, {**MANIFEST_V1, **poison})
         assert _wait_until(lambda p=poison: any(
             e["kind"] == "rejected_never_apply" and sorted(p)[0] in e["detail"]

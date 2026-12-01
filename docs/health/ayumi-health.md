@@ -1,5 +1,8 @@
 # Project Health Evaluation: Ayumi Trading Bot
 
+> **HISTORICAL snapshot (2026-07-27)** — kept for the record. Current live
+> status: `docs/roadmaps/status-2026-12-01.md` and the master roadmap (rev 11).
+
 **Evaluated:** 2026-07-27 14:31 EDT  
 **Evaluator:** Manami (Learning & Evaluation Manager)  
 **Prior Score:** 50/100 (Jul 23)  

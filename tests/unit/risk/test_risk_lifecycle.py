@@ -396,6 +396,19 @@ class TestRepoDataWriteGuard:
         probe = data_dir / "_cef77185_negative_probe.jsonl"
         pre_existed = probe.exists()
 
+        # Card bad1fb7b: hold a SHARED lock on the repo-root guard lock
+        # file across the probe window. Under pytest-xdist, other worker
+        # processes' autouse guard snapshots/rescans take the EXCLUSIVE
+        # lock, so they block until this probe is created AND cleaned up;
+        # the probe write window is invisible to other workers' guard
+        # scans. Shared mode lets concurrent probe windows coexist, and
+        # the mirrored snapshot/diff above stays outside the lock so this
+        # test's own detection logic is unaffected (guard strength
+        # unchanged, no exemptions added).
+        from tests.conftest import _data_guard_flock, _data_guard_unlock  # noqa: I001
+        import fcntl as _fcntl
+
+        probe_window_lock = _data_guard_flock(_fcntl.LOCK_SH)
         try:
             # Trigger an unisolated write to <repo>/data/.
             probe.parent.mkdir(parents=True, exist_ok=True)
@@ -455,6 +468,10 @@ class TestRepoDataWriteGuard:
             # and does not double-fire on top of our body-level check.
             if probe.exists() and not pre_existed:
                 probe.unlink()
+            # Card bad1fb7b: release the shared probe-window lock only
+            # AFTER cleanup so no other worker's guard scan can observe
+            # the probe even during our own teardown window.
+            _data_guard_unlock(probe_window_lock)
 
 
 if __name__ == "__main__":

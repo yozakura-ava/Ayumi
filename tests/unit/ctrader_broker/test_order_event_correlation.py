@@ -483,29 +483,54 @@ class _OrderClient:
         return {"order_id": order_id, "accepted": True}
 
 
-def test_same_intent_timeout_escalates_at_three_and_resolved_wait_resets(caplog):
-    feed = BrokerSpotFeed(["EURUSD"], order_timeout_s=0.001)
-    feed._client = _OrderClient()
+def test_same_intent_timeout_escalates_at_three_and_resolved_wait_resets(caplog, monkeypatch):
+    # Card 751c5268: suite-order determinism. Prior tests may leave the
+    # 'ayumi.broker.*' logger at a raised level or with propagation off,
+    # so the escalation record only surfaced during teardown capture.
+    # Pin the level explicitly and give the background timeout bookkeeping
+    # a generous CI-jitter bound (10s) instead of a 1s race; the escalation
+    # is logged synchronously from _dispatch_order_event, so a generous
+    # poll makes it observable in the assertion phase.
+    #
+    # PR #19 CI follow-up: caplog captures via a handler on the ROOT logger,
+    # so ANY earlier test that strips root handlers (BlendForwardTestRunner
+    # / ForwardTestEngine construction calls setup_logging, which removes
+    # every root handler — including caplog's) or otherwise breaks the
+    # capture path silences caplog regardless of level. Attach caplog's own
+    # handler directly to the target logger (try/finally removal) and force
+    # propagate=True for the test duration, so capture is independent of
+    # root-logger state. Assertions unchanged.
+    import logging
 
-    for _ in range(3):
-        feed.new_order(10001, 1, 1000, sl=1.0, intent_id="sig-repeat")
+    _target = logging.getLogger("ayumi.broker.broker_feed_adapter")
+    monkeypatch.setattr(_target, "propagate", True)
+    monkeypatch.setattr(_target, "level", logging.ERROR)
+    _target.addHandler(caplog.handler)
+    try:
+        feed = BrokerSpotFeed(["EURUSD"], order_timeout_s=0.001)
+        feed._client = _OrderClient()
 
-    deadline = time.monotonic() + 1.0
-    while time.monotonic() < deadline:
-        if feed._intent_timeout_counts.get("sig-repeat") == 3:
-            break
-        time.sleep(0.001)
-    assert feed._intent_timeout_counts["sig-repeat"] == 3
-    # Load-flake hardening (r10 review coverage note, card dd033487):
-    # under heavy load pytest's log capture has emitted this record more
-    # than once. The behavioral fact under test is that escalation fired
-    # and is visible in the captured log; the exact record count is a
-    # log-capture artifact, so assert presence, not a fragile == 1 count.
-    escalation_records = [
-        record for record in caplog.records if "escalation" in record.message
-    ]
-    assert escalation_records, "expected at least one timeout escalation record"
-    assert sum("escalation" in record.message for record in caplog.records) >= 1
+        for _ in range(3):
+            feed.new_order(10001, 1, 1000, sl=1.0, intent_id="sig-repeat")
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if feed._intent_timeout_counts.get("sig-repeat") == 3:
+                break
+            time.sleep(0.001)
+        assert feed._intent_timeout_counts.get("sig-repeat") == 3
+        # Load-flake hardening (r10 review coverage note, card dd033487):
+        # under heavy load pytest's log capture has emitted this record more
+        # than once. The behavioral fact under test is that escalation fired
+        # and is visible in the captured log; the exact record count is a
+        # log-capture artifact, so assert presence, not a fragile == 1 count.
+        escalation_records = [
+            record for record in caplog.records if "escalation" in record.message
+        ]
+        assert escalation_records, "expected at least one timeout escalation record"
+        assert sum("escalation" in record.message for record in caplog.records) >= 1
+    finally:
+        _target.removeHandler(caplog.handler)
 
     result = {}
 

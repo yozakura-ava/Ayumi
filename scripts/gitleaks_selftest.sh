@@ -17,6 +17,14 @@
 #   bare date-shaped 8-digit run                      -> DOCUMENTED EXEMPTION
 #      (not reported; see .gitleaks.toml allowlist comment — 49 tree hits
 #       exceed the 40-fingerprint budget, so the date regex is kept)
+#   synthetic-namespace id, bare form (card 62fd6b7c)  -> DOCUMENTED EXEMPTION
+#      (zero-padded 10-digit string; real ids are canonical integers and
+#       cannot carry a leading zero — tests/fixtures/synthetic_ids.py)
+#   synthetic-namespace id, labeled form               -> DOCUMENTED EXEMPTION
+#   real-shaped account under src/                     -> caught (any rule)
+#   real-shaped account under tests/                   -> caught (any rule)
+#      — proves the namespace exemption did NOT blind the scanner to
+#        real-shaped ids in test paths
 #   current-era Discord snowflake (19 digits)         -> ayumi-discord-id
 #   GitHub token                                      -> github-token
 #   generic API key                                   -> api-key-generic
@@ -54,6 +62,10 @@ JW_A="eyJhbGciOi"; JW_B="JIUzI1NiJ9"; JW_C="eyJzdWIiOiIxMjM0NTY3ODkwIn0"; JW_D="
 BR_A="dGhpc2lzYXN5bnRoZXRpY3Rva2Vu"; BR_B="Zm9yc2VsZnRlc3Rvbmx5"      # bearer body (fake)
 VS_A="v1"; VS_B="0123456789abcdef0123456789abcdef"                  # versioned api secret
 PW_A="P@ssw0rd-"; PW_B="synthetic-0000"                             # labeled password
+NS_PRE="0"                                                          # namespace marker (leading zero)
+NS_BODY_A="111111111"; NS_BODY_B="222222222"                        # 9-digit bodies (never flagged alone)
+SR_A="7412"; SR_B="8036"                                            # real-shaped account (fake, src probe)
+ST_A="8502"; ST_B="6641"                                            # real-shaped account (fake, tests probe)
 
 LAB_ACCT="${LAB_A}${LAB_B}"
 REP_ACCT="${REP_A}${REP_B}"
@@ -70,7 +82,16 @@ JWT="${JW_A}${JW_B}.${JW_C}.${JW_D}"
 BEARER="${BR_A}${BR_B}"
 VSECRET="${VS_A}:${VS_B}"
 PASSWORD="${PW_A}${PW_B}"
+NS_ID_A="${NS_PRE}${NS_BODY_A}"                                     # bare namespace id
+NS_ID_B="${NS_PRE}${NS_BODY_B}"                                     # labeled namespace id
+SRC_REAL="${SR_A}${SR_B}"
+TESTS_REAL="${ST_A}${ST_B}"
 
+mkdir -p "$TMP/tests" "$TMP/src"
+printf '# synthetic probe (selftest)\nSYN = "%s"\n' "$NS_ID_A" > "$TMP/tests/ns_bare.py"
+printf '# synthetic probe (selftest)\ncredentials = {"account_id": "%s"}\n' "$NS_ID_B" > "$TMP/tests/ns_labeled.py"
+printf '# synthetic probe (selftest)\nACCOUNT = %s\n' "$SRC_REAL" > "$TMP/src/leak_real_shaped_src.py"
+printf '# synthetic probe (selftest)\nACCOUNT = %s\n' "$TESTS_REAL" > "$TMP/tests/leak_real_shaped_tests.py"
 printf '# synthetic probe (selftest)\ncredentials = {"account_id": "%s"}\n' "$LAB_ACCT" > "$TMP/leak_labeled_account.py"
 printf '# synthetic probe (selftest)\nDEMO_ACCOUNT = %s\n' "$REP_ACCT" > "$TMP/leak_bare_repeat.py"
 printf '# synthetic probe (selftest)\nDEMO_ACCOUNT = %s\n' "$ZP_ACCT" > "$TMP/leak_bare_zero_pad.py"
@@ -96,7 +117,30 @@ except Exception:
     findings = []
 # --no-git mode emits absolute paths; compare on basenames.
 seen = {(f["RuleID"], os.path.basename(f["File"])) for f in findings}
+seen_files = {os.path.basename(f["File"]) for f in findings}
 failed = False
+# --- synthetic namespace (card 62fd6b7c): exempt by VALUE, still scoped to
+# --- the namespace shape; probes use fragment-assembled ids.
+for fname, desc in (("ns_bare.py", "bare-form namespace id"),
+                    ("ns_labeled.py", "labeled-form namespace id")):
+    if any(f == fname for _, f in seen):
+        print(f"FAIL  synthetic namespace {desc} REPORTED in {fname} — "
+              "namespace exemption broke; check .gitleaks.toml allowlist")
+        failed = True
+    else:
+        print(f"PASS  synthetic namespace {desc} exempt (not reported) in {fname}")
+# --- scanner must stay sharp for real-shaped ids everywhere (HR: a loose
+# --- allowlist would blind the scanner; these prove it did not).
+for fname, where in (("leak_real_shaped_src.py", "src/"),
+                     ("leak_real_shaped_tests.py", "tests/")):
+    hit = [r for r in ("ayumi-account-labeled", "ayumi-account-bare-digits")
+           if (r, fname) in seen]
+    if hit:
+        print(f"PASS  real-shaped account under {where} caught in {fname} ({','.join(sorted(hit))})")
+    else:
+        print(f"FAIL  real-shaped account under {where} NOT reported in {fname} — "
+              "allowlist may be blinding the scanner")
+        failed = True
 # The labeled-account line may be reported by the labeled rule, the bare
 # digit rule, or both; any of those proves the scanner caught it.
 caught = [r for r in ("ayumi-account-labeled", "ayumi-account-bare-digits")
