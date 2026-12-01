@@ -204,11 +204,14 @@ def test_pending_slice_close_is_partial_no_slot_release_no_row(
     pid = _track_managed_position(feed, engine, ctl, position_id=4242)
 
     # ladder slice sent (executor faked at the feed level here — drive the
-    # controller state directly to park a pending slice of 0.5)
+    # controller state directly to park a pending slice of 0.5; phase 2d
+    # shape: sl_target/far_tp/sl_r ride the pending dict so the arm-on-
+    # confirmation branch can arm the amend)
     state = ctl.state(str(pid))
     state.pending_slice = {"rung_index": 0, "volume": 0.5,
-                           "close_reason": "ladder_rung_1"}
-    state.pending_amend = {"sl": 2000.0, "tp": 2030.0, "sl_r": 0.0}
+                           "close_reason": "ladder_rung_1",
+                           "sl_target": 2000.0, "far_tp": 2030.0,
+                           "sl_r": 0.0, "r_at_fire": 0.5}
     losses_before = engine._consecutive_losses
     callbacks: list = []
     engine.register_callback("on_position_closed", lambda p: callbacks.append(p))
@@ -243,8 +246,9 @@ def test_remaining_close_after_slice_is_terminal_exactly_once(
 
     state = ctl.state(str(pid))
     state.pending_slice = {"rung_index": 0, "volume": 0.5,
-                           "close_reason": "ladder_rung_1"}
-    state.pending_amend = {"sl": 2000.0, "tp": 2030.0, "sl_r": 0.0}
+                           "close_reason": "ladder_rung_1",
+                           "sl_target": 2000.0, "far_tp": 2030.0,
+                           "sl_r": 0.0, "r_at_fire": 0.5}
     feed._dispatch_order_event({
         "order_id": "ladder-slice-1", "kind": "filled", "status": "filled",
         "filled_price": 2005.5, "position_id": pid, "closed_pnl": 25.0,

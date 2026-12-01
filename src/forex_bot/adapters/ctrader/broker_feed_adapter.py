@@ -324,6 +324,9 @@ class BrokerSpotFeed:
         self._reconcile_thread: threading.Thread | None = None
         self._kill_switch: Any = None
         self._lock = threading.Lock()
+        # Serializes amend-position requests (protective-side gate uses a
+        # point-in-time ref price — phase 2d, card 42c968e7).
+        self._amend_lock = threading.Lock()
         # order_id → (Order, threading.Event)
         self._pending: dict[str, tuple[Order, threading.Event]] = {}
         # fill/reject events that raced ahead of the submit response
@@ -965,6 +968,107 @@ class BrokerSpotFeed:
                 event.set()
             logger.error("BrokerSpotFeed: order submit unavailable: %s", exc)
         return order
+
+    # ── Ladder executor surfaces (card 42c968e7 phase 2d) ────────────
+    # Slice close rides the SAME IPC send-order surface as entries
+    # (action="close", explicit volume_lots — card 0b27abc1) on THE
+    # broker session; SL amend rides amend-position (card 51f6e373).
+    # Both are SYNCHRONOUS-VERDICT / ASYNC-FILL: a True return means the
+    # broker accepted the request, NOT that the fill landed — callers
+    # must treat the fill as confirmed only via the position close/
+    # positions() truth (the ladder controller does exactly that).
+    def close_position(self, position_id, volume_lots) -> bool:
+        """Partial-close ``volume_lots`` of broker position ``position_id``
+        via broker IPC (RULE #1: THE single owned session). Returns True
+        only on an accepted submit verdict; any transport/shape error is
+        logged and False returned (ladder retries next tick, fail-closed)."""
+        client = self._client
+        if client is None:
+            logger.error("BrokerSpotFeed.close_position: no broker client")
+            return False
+        try:
+            params: dict[str, Any] = {
+                "action": "close",
+                "position_id": int(position_id),
+                "volume_lots": float(volume_lots),
+                "comment": "ladder-rung",
+            }
+            if self._account_id is not None:
+                params["account_id"] = self._account_id
+            result = client.send_order(params, timeout_s=self._order_timeout)
+            ok = bool(result.get("order_id")) and not result.get("error_code")
+            if not ok:
+                logger.error(
+                    "BrokerSpotFeed.close_position: rejected verdict for %s "
+                    "(%.4f lots): %r", position_id, volume_lots, result,
+                )
+            return ok
+        except Exception as exc:  # noqa: BLE001 — fail-closed, retried by caller
+            logger.error(
+                "BrokerSpotFeed.close_position failed for %s (%.4f lots): %r",
+                position_id, volume_lots, exc,
+            )
+            return False
+
+    def amend_sl_tp(self, position_id, sl, tp) -> bool:
+        """Amend ONE position's server-side SL/TP via broker IPC
+        (amend-position, card 51f6e373). ``ref_price`` is resolved from
+        the freshest local tick on the position's symbol (protective-side
+        gate input); serialized — concurrent amends corrupt the gate."""
+        client = self._client
+        if client is None:
+            logger.error("BrokerSpotFeed.amend_sl_tp: no broker client")
+            return False
+        pid = int(position_id)
+        tracked = self._tracked_positions.get(pid) or {}
+        symbol_name = str(tracked.get("symbol") or "")
+        with self._amend_lock:
+            try:
+                ref_price: float | None = None
+                tick = self.get_tick(symbol_name) if symbol_name else None
+                if tick is not None:
+                    direction = str(tracked.get("direction") or "").lower()
+                    bid = float(getattr(tick, "bid", 0.0) or 0.0)
+                    ask = float(getattr(tick, "ask", 0.0) or 0.0)
+                    # Protective side of ref for the gate: buy → SL < ref,
+                    # sell → SL > ref; use the conservative fillable side.
+                    ref_price = bid if direction == "long" else (
+                        ask if direction == "short" else (bid or ask)
+                    )
+                if not ref_price:
+                    logger.error(
+                        "BrokerSpotFeed.amend_sl_tp: no ref price for %s "
+                        "(symbol=%r) — refusing (fail-closed, shape error "
+                        "otherwise)", position_id, symbol_name,
+                    )
+                    return False
+                params: dict[str, Any] = {
+                    "position_id": pid,
+                    "ref_price": ref_price,
+                }
+                if sl is not None:
+                    params["sl"] = float(sl)
+                if tp is not None:
+                    params["tp"] = float(tp)
+                if self._account_id is not None:
+                    params["account_id"] = self._account_id
+                result = client.request(
+                    "amend-position", params, timeout_s=25.0
+                )
+                status = str(result.get("status", result.get("verdict", "")))
+                ok = status in ("submitted", "accepted", "ok") and not result.get("error_code")
+                if not ok:
+                    logger.error(
+                        "BrokerSpotFeed.amend_sl_tp: non-accept verdict for "
+                        "%s (sl=%s tp=%s): %r", position_id, sl, tp, result,
+                    )
+                return ok
+            except Exception as exc:  # noqa: BLE001 — fail-closed, retried by caller
+                logger.error(
+                    "BrokerSpotFeed.amend_sl_tp failed for %s: %r",
+                    position_id, exc,
+                )
+                return False
 
     def _submit_and_await(
         self,
