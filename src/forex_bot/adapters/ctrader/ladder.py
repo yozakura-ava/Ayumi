@@ -552,13 +552,14 @@ class LadderController:
         sent = False
         if self._slice_closer is not None:
             sent = bool(self._slice_closer(order.position_id, order.volume))
+        # SAFETY (a): send failed / no executor — state is left COMPLETELY
+        # untouched (rung stays unfired, SL untouched; the amend arms only
+        # on close CONFIRMATION via resolve_close) and the rung retries on
+        # the next tick. The attempted order is still RETURNED as the
+        # classification signal (AC observability), but a returned order is
+        # NOT a fill — confirmation is exclusively via resolve_close.
+        # CRITICAL log so ops Eyes see the fail-closed retry loop.
         if not sent:
-            # No executor (classify-only via kill switch) or send failed —
-            # retry next tick, NO state change (design §2.3 failure
-            # semantics). SAFETY (a) fail-closed: a rejected partial close
-            # must never let the stop move ahead of a filled rung — since
-            # the amend is only armed on close CONFIRMATION (below), a
-            # rejected slice can never move the SL. CRITICAL for ops Eyes.
             logger.critical(
                 "LADDER slice close FAILED for %s rung %d volume %.4f — "
                 "will retry next tick; SL untouched (fail-closed)",
@@ -568,7 +569,7 @@ class LadderController:
                 "event": "slice_send_failed", "position_id": state.position_id,
                 "rung": order.rung_index + 1, "volume": order.volume,
             })
-            return None
+            return order  # attempted, NOT confirmed — state untouched
 
         # SAFETY (a): the slice is SENT but the rung is NOT treated as
         # filled yet. The SL amend is armed ONLY when the close event

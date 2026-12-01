@@ -239,7 +239,10 @@ def test_controller_full_lifecycle_with_fakes():
     assert amends == []  # amend waits for the next tick
     state = ctl.state("POS-1")
     assert state.pending_slice["volume"] == pytest.approx(0.5)
-    assert state.pending_amend["sl"] == pytest.approx(2000.0)
+    # FAIL-CLOSED (card 42c968e7 phase 2d): the amend NO LONGER pre-arms at
+    # send time — it arms only on close confirmation below (supersedes the
+    # old send-time amend behaviour).
+    assert state.pending_amend is None
 
     # close event confirms the slice → PARTIAL verdict, remaining 0.5
     verdict = ctl.resolve_close("POS-1", 0.5)
@@ -308,7 +311,10 @@ def test_controller_amend_failure_retries_next_tick_without_reslice():
 def test_controller_slice_send_failure_no_state_change():
     ctl = LadderController(L2_DEFAULT_CONFIG, lambda pid, vol: False, None)
     ctl.register("POS-1", 2000.0, 10.0, "long", 1.0)
-    assert ctl.on_tick({"POS-1": (2005.0, 2005.5)}) == []
+    # phase 2d: the attempted order is RETURNED as classification signal
+    # (documented NOT-a-fill); the safety contract below is the state
+    # staying untouched.
+    assert len(ctl.on_tick({"POS-1": (2005.0, 2005.5)})) == 1
     state = ctl.state("POS-1")
     assert state.pending_slice is None
     assert state.pending_amend is None
@@ -321,7 +327,8 @@ def test_controller_executorless_classifies_only():
     still classifies close events (engine paper-mode contract)."""
     ctl = LadderController(L2_DEFAULT_CONFIG, None, None)
     ctl.register("POS-1", 2000.0, 10.0, "long", 1.0)
-    assert ctl.on_tick({"POS-1": (2010.0, 2010.5)}) == []
+    # phase 2d: attempted order returned (classification signal), nothing sent
+    assert len(ctl.on_tick({"POS-1": (2010.0, 2010.5)})) == 1
     # unsolicited partial close tracked, no slot release mid-trade
     verdict = ctl.resolve_close("POS-1", 0.5)
     assert verdict["kind"] == CLOSE_PARTIAL

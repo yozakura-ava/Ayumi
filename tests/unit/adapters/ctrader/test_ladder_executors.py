@@ -143,7 +143,8 @@ def test_restart_mid_ladder_restores_and_does_not_refire():
     # Roster restart: fresh controller, restores from snapshot; the broker
     # truth says 1.0 lots remain.
     persisted = [{"snapshots": snap}]  # shape the engine persists
-    c2 = _controller(lambda pid, vol: pytest.fail("no close in this phase"),
+    closes2: list[float] = []
+    c2 = _controller(lambda pid, vol: closes2.append(vol) or True,
                      lambda pid, sl, tp: True)
     restored = c2.restore(persisted[0]["snapshots"], live_volumes={"1001": 1.0})
     assert restored == 1
@@ -154,6 +155,7 @@ def test_restart_mid_ladder_restores_and_does_not_refire():
     orders = _tick(c2, bid=104.0, ask=104.05)
     assert len(orders) == 1 and orders[0].rung_index == 1
     assert orders[0].volume == pytest.approx(0.5)
+    assert closes2 == [0.5]
 
 
 def test_reconcile_drops_position_closed_while_down():
@@ -252,7 +254,8 @@ def test_final_rung_min_lot_guard_closes_full_remainder():
     _register(c, vol=1.0)
     _tick(c, bid=101.0, ask=101.05)
     c.resolve_close("1001", None)
-    orders = _tick(c, bid=104.0, ask=104.05)
+    orders = _tick(c, bid=104.0, ask=104.05)  # first tick: clears the armed SL amend
+    orders = _tick(c, bid=104.0, ask=104.05)  # second tick: fires the final rung
     # 5% = 0.05 fine, but the min_lot_guard on the FINAL rung closes the
     # full remainder regardless of rounding residue.
     assert orders and orders[0].volume > 0
