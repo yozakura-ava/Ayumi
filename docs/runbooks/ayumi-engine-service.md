@@ -69,7 +69,19 @@ Operational rule: if the ACCT_SLOT_B roster loses its feed, check the broker
 daemon first (`journalctl --user -u ayumi-ctrader-broker`); never "fix" it
 by starting a direct session.
 
-## Update procedure (checkout relocation)
+## Update procedure (deploy-from-main clone swap, card 86a4184e)
+
+Deploy = fetch + clone-swap + positions-gated roster restart (2026-12-01, T0-verified):
+
+1. Fresh clone: `git clone git@github-yozakura:yozakura-ava/Ayumi.git ayumi-engine-next` (same filesystem as `services/ayumi-engine`, ext4 — the `mv` rollback stays instant and open fds stay valid).
+2. Carry over runtime-local state: `data/`, `logs/`, numeric config dirs, `chmod 600` all `account*.yaml`/`account.local.yaml` (0600).
+3. Gates: `py_compile` all `src/**/*.py` + smoke import under the unit PYTHONPATH (`AYUMI_BROKER_ROOT=… .venv python -c "import ctrader_broker, run_wave5_paper_demo, storage.market_duckdb_writer"`); slot↔account mapping vs broker `accounts_held` (broker IPC only).
+4. **Sanitizer sweep (mandatory): `grep -rn '/home/<user>' src config` must return ZERO live-path hits.** The fresh-history import (id recorded in card 86a4184e's T0 verify record) baked `/home/<user>/` placeholders into runtime defaults and slot YAMLs; missing this gate fail-closes both rosters at restart (2026-12-01 incident: `broker_socket:` placeholder in `slot-{a,b}/demo-roster.yaml` + `DEFAULT_BROKER_ROOT`/`DEFAULT_SNAPSHOT_PATH` placeholders → binding guard refused to trade). Env overrides do NOT save you: config YAML `broker_socket:` takes priority over `AYUMI_CTRADER_BROKER_SOCKET`.
+5. Stop both roster units; `mv ayumi-engine ayumi-engine.bak-<date> && mv ayumi-engine-next ayumi-engine`; start both rosters. Broker daemon is NEVER restarted (holds the single cTrader connection).
+6. Verify: both units active; journal shows `roster account binding active … verified against accounts_held` per roster; positions before/after via broker IPC (no lost positions).
+7. Rollback at any anomaly: `mv` back + restart rosters; never debug live.
+
+## Update procedure (legacy checkout relocation — superseded)
 
 ```bash
 git clone <source> /home/<user>/services/ayumi-engine
