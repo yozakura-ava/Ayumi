@@ -67,7 +67,6 @@ from rsi_v2.artifacts import (
 from rsi_v2.contract import TFT_ROWS_NAME, TFT_SCHEMA, validate_row
 from rsi_v2.per_trade_emission import (  # card eb8063b8: ONE memo-reason source
     CONFLUENCE_NULL_REASON,
-    REGIME_NULL_REASON,
 )
 
 logger = logging.getLogger("rsi_v2.live_emission")
@@ -135,18 +134,35 @@ def sizing_meta_block(*, sizing_source: Any = None,
     }
 
 
-def memo_meta_block() -> dict[str, Any]:
-    """Memo-schema fields entry rows carry as null-with-reason (AC3).
+REGIME_LABEL_UNAVAILABLE = (
+    "RegimeDetector H1 label unavailable at emission (insufficient H1 "
+    "history or detector failure); PartB-2 card 9351d23d"
+)
 
-    ConfluenceScorer / RegimeDetector wiring is DEFERRED to PartB-2/3 —
-    the null reasons make the deferral machine-readable instead of
-    silently absent.
+
+def memo_meta_block(*, regime_label: Any = None,
+                    regime_label_reason: Any = None) -> dict[str, Any]:
+    """Memo-schema fields entry rows carry (PartB-2, card 9351d23d).
+
+    ``regime_label`` carries the caller's RegimeDetector H1 label when one
+    was computed; a missing label degrades HONESTLY to None + a reason
+    string (never a fabricated default, never ``quiet`` for no-data).
+    ``entry_confidence`` STAYS null-with-reason: ConfluenceScorer wiring is
+    DEFERRED to the PartB-3 follow-up card.
     """
+    label = str(regime_label) if regime_label else None
+    if label:
+        label_reason: Any = None
+    else:
+        label_reason = (
+            str(regime_label_reason) if regime_label_reason
+            else REGIME_LABEL_UNAVAILABLE
+        )
     return {
         "entry_confidence": None,
         "entry_confidence_reason": CONFLUENCE_NULL_REASON,
-        "regime_label": None,
-        "regime_label_reason": REGIME_NULL_REASON,
+        "regime_label": label,
+        "regime_label_reason": label_reason,
     }
 
 
