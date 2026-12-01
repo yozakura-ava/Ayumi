@@ -296,7 +296,6 @@ tests/unit/risk/test_guardrail_yaml.py:ayumi-account-bare-digits:37
 tests/unit/scripts/test_blend_harness_isolation.py:ayumi-account-bare-digits:134
 tests/unit/test_deals_history.py:ayumi-account-bare-digits:49
 tests/unit/test_fetch_trendbars.py:ayumi-account-bare-digits:52
-
 # --- round-2 note (2026-11-30): the ab2818b8/a8d23828 entries were
 # evaluated for pruning. They are NOT reachable from the branch head,
 # but remain reachable from origin refs (dependabot/pip/pytest-cov-gte-7.1.0
@@ -335,7 +334,6 @@ ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/
 ab2818b8a24a898226606ed81c845cd560612087:docs/decisions/ARCHIVED/calgo-planning/obtain-ctrader-api-access.md:ayumi-account-labeled:78
 ab2818b8a24a898226606ed81c845cd560612087:docs/runbooks/ctrader-fix-connection.md:ayumi-account-bare-digits:49
 ab2818b8a24a898226606ed81c845cd560612087:tests/integration/ctrader/test_account_state.py:ayumi-account-bare-digits:111
-
 # Rin r3 (2026-11-30): commit 1a8a75a pinned scripts/gitleaks_selftest.sh line
 # the quoted shell-variable-reference TOKEN assignment — fragments, never a
 # literal value (fragments are assembled at runtime into probe files, which the
@@ -366,7 +364,6 @@ tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:4
 tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:527
 tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:533
 tests/test_run_wave5_paper_demo_lock.py:ayumi-account-bare-digits:152
-
 # Card 62a741f3: full-history CI scan (fetch-depth 0) sweeps every pushed
 # ref, so an unmerged branch's own ignore-file edit (0e67d8f0, card
 # 751c5268, bare digits inside .gitleaksignore itself) reds every PR until
@@ -412,3 +409,18 @@ e2f84cd86a09dca8e16d8f7d67b4c5cfc24447fb:.gitleaksignore:ayumi-account-bare-digi
 021486d3b4db1919a89567fc1fc73b8b51f0469a:tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:57
 021486d3b4db1919a89567fc1fc73b8b51f0469a:tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:58
 021486d3b4db1919a89567fc1fc73b8b51f0469a:tests/unit/scripts/test_verify_demo_execution.py:ayumi-account-bare-digits:59
+# Orchestrator scope ruling #3, card 751c5268, 2026-11-30 (reina): paperwork-only
+# widening per the 3ebc5f12 precedent. These 7 findings are PRE-EXISTING on main
+# (introduced by c7d2c43c (re-landed, card 4ae2b460 — another lane), card 4ae2b460 — another lane) and are the same admitted
+# house synthetic dummy-id class (enumerated fake fixtures, card b3a20b79 convention, zero real
+# account values). They surface only under gitleaks history-simplification on a
+# PR merge-ref scan (main CI passes; CI run 46504011530). Secret-scan is a
+# REQUIRED gate, so suppression is mandatory for merge. A follow-up [DEBT] card
+# (c921e1d8 sibling) should retag these fixtures to non-bare-digit dummies.
+c7d2c43c19eb64ce0f9d728ea9b7a3d5939cdb27:.gitleaksignore:ayumi-account-bare-digits:349
+c7d2c43c19eb64ce0f9d728ea9b7a3d5939cdb27:tests/unit/adapters/ctrader/test_broker_feed_close_seam.py:ayumi-account-bare-digits:40
+c7d2c43c19eb64ce0f9d728ea9b7a3d5939cdb27:tests/unit/ctrader/test_forward_test_broker_transport.py:ayumi-account-bare-digits:37
+c7d2c43c19eb64ce0f9d728ea9b7a3d5939cdb27:tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:418
+c7d2c43c19eb64ce0f9d728ea9b7a3d5939cdb27:tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:431
+c7d2c43c19eb64ce0f9d728ea9b7a3d5939cdb27:tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:527
+c7d2c43c19eb64ce0f9d728ea9b7a3d5939cdb27:tests/unit/adapters/ctrader/test_broker_feed_glue.py:ayumi-account-bare-digits:533
