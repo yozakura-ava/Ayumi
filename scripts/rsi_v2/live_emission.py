@@ -65,6 +65,10 @@ from rsi_v2.artifacts import (
     write_json_atomic,
 )
 from rsi_v2.contract import TFT_ROWS_NAME, TFT_SCHEMA, validate_row
+from rsi_v2.per_trade_emission import (  # card eb8063b8: ONE memo-reason source
+    CONFLUENCE_NULL_REASON,
+    REGIME_NULL_REASON,
+)
 
 logger = logging.getLogger("rsi_v2.live_emission")
 
@@ -85,6 +89,65 @@ LIVE_ROW_EXTRA_FIELDS = (
 #: Environment override for the code commit recorded in run identity
 #: (deploy-time pinning; falls back to ``git rev-parse`` then ``unknown``).
 CODE_COMMIT_ENV = "AYUMI_CODE_COMMIT"
+
+
+# ---------------------------------------------------------------------------
+# entry-side sizing + memo meta block (card eb8063b8 — ONE shared
+# implementation; downstream cards d157eaa7 parts 1-2 import THIS, never
+# re-implement).  Sizing facts the live wire does not carry stay ``None``
+# with a machine-readable ``*_reason`` — NEVER a fabricated value (the
+# per_trade_emission.py null-with-reason pattern).
+# ---------------------------------------------------------------------------
+SIZING_SOURCE_UNTRACKED = (
+    "no tracked sizer/order context for this fill (late or unmapped fill)"
+)
+PIP_VALUE_UNTRACKED = "pip value per lot not tracked on the order context"
+IMPLIED_RISK_UNTRACKED = (
+    "implied risk needs sl distance x pip value x lots; components not "
+    "all tracked on the fill context"
+)
+
+
+def sizing_meta_block(*, sizing_source: Any = None,
+                      pip_value_per_lot_used: Any = None,
+                      risk_amount_target: Any = None,
+                      risk_amount_implied: Any = None) -> dict[str, Any]:
+    """Sizing-fields block for entry rows (card eb8063b8 AC3).
+
+    Every component degrades independently and HONESTLY: a missing value
+    ships ``None`` plus a ``*_reason`` string, never a default.
+    """
+    return {
+        "sizing_source": str(sizing_source) if sizing_source else None,
+        "sizing_source_reason": None if sizing_source else SIZING_SOURCE_UNTRACKED,
+        "pip_value_per_lot_used": pip_value_per_lot_used,
+        "pip_value_per_lot_used_reason": (
+            None if pip_value_per_lot_used is not None else PIP_VALUE_UNTRACKED
+        ),
+        "risk_amount_target": risk_amount_target,
+        "risk_amount_target_reason": (
+            None if risk_amount_target is not None else "tracked risk amount unavailable"
+        ),
+        "risk_amount_implied": risk_amount_implied,
+        "risk_amount_implied_reason": (
+            None if risk_amount_implied is not None else IMPLIED_RISK_UNTRACKED
+        ),
+    }
+
+
+def memo_meta_block() -> dict[str, Any]:
+    """Memo-schema fields entry rows carry as null-with-reason (AC3).
+
+    ConfluenceScorer / RegimeDetector wiring is DEFERRED to PartB-2/3 —
+    the null reasons make the deferral machine-readable instead of
+    silently absent.
+    """
+    return {
+        "entry_confidence": None,
+        "entry_confidence_reason": CONFLUENCE_NULL_REASON,
+        "regime_label": None,
+        "regime_label_reason": REGIME_NULL_REASON,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -240,12 +303,15 @@ def build_fill_row(*, row_key: str, trade_id: str, symbol: Any, direction: Any,
                    strategy: Any, run: LiveRunIdentity, now: datetime,
                    timeframe: Any = "unknown", risk_amount: Any = None,
                    lots: Any = None, order_id: Any = None,
-                   position_id: Any = None) -> dict[str, Any]:
+                   position_id: Any = None,
+                   sizing_meta: dict[str, Any] | None = None) -> dict[str, Any]:
     """Row for the FILL verdict: entry-side truth, exit still open.
 
     ``order_id``/``position_id`` carry the broker identity when known
     (card 568cdccf — late fills identify by order when the verdict message
-    dropped the positionId).
+    dropped the positionId). ``sizing_meta`` (card eb8063b8) merges the
+    sizing + memo meta block into the row's ``features`` section; callers
+    build it via :func:`sizing_meta_block` / :func:`memo_meta_block`.
     """
     row = _base_row(event="fill", row_key=row_key, trade_id=trade_id, symbol=symbol,
                     direction=direction, strategy=strategy, timeframe=timeframe,
@@ -262,6 +328,8 @@ def build_fill_row(*, row_key: str, trade_id: str, symbol: Any, direction: Any,
         "position_id": position_id,
         "session_at_entry": _session_at_entry(entry_ts),
     })
+    if sizing_meta:
+        row["features"].update(sizing_meta)
     return row
 
 
@@ -273,7 +341,8 @@ def build_close_row(*, row_key: str, trade_id: str, symbol: Any, pnl: float,
                     strategy: Any = None, timeframe: Any = "unknown",
                     risk_amount: Any = None,
                     exit_reason: Any = None,
-                    position_id: Any = None) -> dict[str, Any]:
+                    position_id: Any = None,
+                    extra_fields: dict[str, Any] | None = None) -> dict[str, Any]:
     """Row for the TERMINAL CLOSE verdict (SL/TP/manual/server-side).
 
     ``outcome_r`` = realized pnl / order risk amount (the R multiple the
@@ -321,6 +390,11 @@ def build_close_row(*, row_key: str, trade_id: str, symbol: Any, pnl: float,
         "risk_amount": risk_amount,
         "position_id": position_id,
     })
+    if extra_fields:
+        # Card eb8063b8: exit-ledger extras (realised pnl, deal facts,
+        # honest None-with-reason entries) merge at TOP LEVEL, beyond the
+        # contract minimum (validate_row checks presence, not exclusion).
+        row.update(extra_fields)
     return row
 
 
@@ -391,6 +465,17 @@ class LiveTradeEmitter:
         now = self._now_fn()
         row = build_close_row(run=self._run, now=now, **kwargs)
         return self._emit("close", row)
+
+    def emit_prebuilt(self, event: str, row: dict[str, Any]) -> bool:
+        """Emit an already-shaped row (card eb8063b8: exit-ledger rows built
+        from broker deal facts by ``rsi_v2.exit_ledger``). Same exactly-once
+        + contract gate + LOUD-not-fatal path as the verdict emitters."""
+        return self._emit(event, row)
+
+    def has_row(self, event: str, row_key: str) -> bool:
+        """True when this exact event/row_key already landed (incl. rows
+        scanned from disk at construction — restart-safe)."""
+        return f"{event}:{row_key}" in self._emitted_keys
 
     def emit_rejection(self, **kwargs: Any) -> bool:
         """Emit the rejection-verdict row (exactly-once by row_key)."""

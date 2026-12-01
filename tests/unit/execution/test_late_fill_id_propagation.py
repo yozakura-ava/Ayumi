@@ -207,7 +207,8 @@ def test_id_dropped_late_fill_maps_emits_and_closes(tmp_path):
     assert close_row["row_key"] == f"close:{POSITION_ID}"
     assert close_row["position_id"] == str(POSITION_ID)
     assert close_row["outcome_r"] == pytest.approx(25.0 / risk_amount)
-    assert close_row["exit_reason"] == "tp_hit"
+    # Card eb8063b8: a roster-requested close (close_position) is a MANUAL exit.
+    assert close_row["exit_reason"] == "manual"
     assert runner._sizer.open_risk == pytest.approx(0.0), (
         "sizer risk slot must release when a late-fill position closes")
 
