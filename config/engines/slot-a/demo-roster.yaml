@@ -37,6 +37,9 @@ transport: broker
 auto_enable_cap: 11
 bar_period_minutes: 5
 starting_balance: 10000.0
+# Card 42c968e7 arm (owner GO 2026-12-01 14:10Z): L1 scaled-exit ladder —
+# 50% close @+1R (SL->entry), 25% @+3R (SL->+1R), tail TP +5R.
+ladder_variant: L1
 strategies:
   - candidate_id: kz-adx-m5-usdjpy-rnd20261107-47
     family: killzone_adx_grid_v5
