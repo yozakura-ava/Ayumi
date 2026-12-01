@@ -1,4 +1,4 @@
-#!/home/<user>/projects/Ayumi/.venv/bin/python
+#!/home/ava-agent/projects/Ayumi/.venv/bin/python
 """Nightly DuckDB backup for the Ayumi engine live surface (card db43689f).
 
 BACKUP METHOD (documented per checklist edge case 1): option (b) —
@@ -6,7 +6,7 @@ BACKUP METHOD (documented per checklist edge case 1): option (b) —
 
 Why not option (a) (ATTACH-based checkpoint export): DuckDB permits only one
 process to hold a read-write connection to a database file. The live engine
-keeps /home/<user>/projects/Ayumi/data/ayumi_market.duckdb open read-write
+keeps /home/ava-agent/projects/Ayumi/data/ayumi_market.duckdb open read-write
 with an ACTIVE .wal (verified 2026-11-15 23:45Z and 2026-11-16 00:00Z, agent
 owned), so a second process cannot ATTACH the live file at all — method (a)
 is unavailable without stopping the engine, which is forbidden (engine under
@@ -66,11 +66,11 @@ from pathlib import Path
 
 # --- Production constants (absolute; cron environments inherit nothing) ----
 
-PYTHON = "/home/<user>/projects/Ayumi/.venv/bin/python"
-LIVE_DB = Path("/home/<user>/projects/Ayumi/data/ayumi_market.duckdb")
+PYTHON = "/home/ava-agent/projects/Ayumi/.venv/bin/python"
+LIVE_DB = Path("/home/ava-agent/projects/Ayumi/data/ayumi_market.duckdb")
 LIVE_WAL = Path(str(LIVE_DB) + ".wal")
-BACKUP_DIR = Path("/home/<user>/projects/Ayumi/data/ops/backups/ayumi-duckdb")
-OPS_DIR = Path("/home/<user>/projects/Ayumi/data/ops")
+BACKUP_DIR = Path("/home/ava-agent/projects/Ayumi/data/ops/backups/ayumi-duckdb")
+OPS_DIR = Path("/home/ava-agent/projects/Ayumi/data/ops")
 
 KEEP_DAILY = 14                 # retention window (see docstring prior-art note)
 MIN_BYTES_ABS = 10 * 1024 * 1024  # 10 MiB absolute floor
@@ -83,6 +83,25 @@ CRON_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 class BackupError(RuntimeError):
     """A fail-loud backup/guard failure."""
+
+
+def assert_no_placeholder_paths() -> None:
+    """Fail loud if a sanitized checkout (placeholder paths) is deployed.
+
+    Card 6de132d8: origin/main carried <user> placeholder constants, so the
+    nightly run failed with a misleading 'live database is missing' error.
+    This guard makes that deployment state fail with an actionable message
+    instead (DELEG-REF: 6de132d8).
+    """
+    for _name, _val in (("PYTHON", PYTHON), ("LIVE_DB", str(LIVE_DB)),
+                        ("LIVE_WAL", str(LIVE_WAL)), ("BACKUP_DIR", str(BACKUP_DIR)),
+                        ("OPS_DIR", str(OPS_DIR))):
+        if "<user>" in _val:
+            raise BackupError(
+                "placeholder-paths detected — sanitized checkout deployed; "
+                "restore real-path script "
+                "(see data/bug-diagnoses/6de132d8-a2ec-4b48-9c0d-b15d3721d0bf.md)"
+            )
 
 
 class TornSnapshot(BackupError):
@@ -321,6 +340,7 @@ def verify_artifact(path: Path, *, backup_dir: Path = BACKUP_DIR,
 
 
 def main(argv: list[str] | None = None) -> int:
+    assert_no_placeholder_paths()  # card 6de132d8: fail loud BEFORE any backup work
     os.environ["PATH"] = CRON_PATH  # defensive: cron environments inherit nothing
     ap = argparse.ArgumentParser(description="Nightly DuckDB backup (card db43689f)")
     ap.add_argument("--verify-artifact", metavar="PATH", default=None,

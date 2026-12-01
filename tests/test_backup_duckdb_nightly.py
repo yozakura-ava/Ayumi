@@ -21,6 +21,41 @@ _spec.loader.exec_module(backup)
 BackupError = backup.BackupError
 
 
+def test_production_constants_have_no_placeholder_paths():
+    """Card 6de132d8: constants must be REAL paths — no '<user>' placeholders.
+
+    origin/main carried sanitized placeholders, making the nightly job fail
+    with a misleading 'live database is missing' error.
+    """
+    for name, val in (("PYTHON", backup.PYTHON), ("LIVE_DB", str(backup.LIVE_DB)),
+                      ("LIVE_WAL", str(backup.LIVE_WAL)),
+                      ("BACKUP_DIR", str(backup.BACKUP_DIR)),
+                      ("OPS_DIR", str(backup.OPS_DIR))):
+        assert "<user>" not in val, f"{name} still carries a placeholder: {val}"
+    assert backup.PYTHON.startswith("/home/ava-agent/projects/Ayumi/")
+    assert str(backup.LIVE_DB).startswith("/home/ava-agent/projects/Ayumi/")
+
+
+def test_placeholder_guard_raises_actionable_error():
+    """Card 6de132d8: the guard must fail loud with the actionable message,
+    not a generic missing-file error, on a sanitized checkout."""
+    # On real-path constants the guard passes silently; simulate the sanitized
+    # deploy by monkeypatching a constant to the placeholder form.
+    import types
+    real = backup.PYTHON
+    backup.PYTHON = "/home/<user>/projects/Ayumi/.venv/bin/python"
+    try:
+        with pytest.raises(BackupError) as excinfo2:
+            backup.assert_no_placeholder_paths()
+        assert "placeholder-paths detected" in str(excinfo2.value)
+        assert "6de132d8" in str(excinfo2.value)
+    finally:
+        backup.PYTHON = real
+    assert "<user>" not in str(backup.PYTHON)
+    # and the passing path raises nothing
+    backup.assert_no_placeholder_paths()
+
+
 def _make_bars_db(db_path: Path, n_rows: int = 5) -> duckdb.DuckDBPyConnection:
     """Create a tiny `bars` db; leave the connection OPEN so a WAL exists,
     mimicking the live engine's active-WAL state."""
@@ -41,7 +76,7 @@ def test_production_constants_are_absolute_and_pinned():
     assert os.path.isabs(str(backup.LIVE_DB))
     assert os.path.isabs(str(backup.BACKUP_DIR))
     assert os.path.isabs(str(backup.OPS_DIR))
-    assert backup.PYTHON == "/home/<user>/projects/Ayumi/.venv/bin/python"
+    assert backup.PYTHON == "/home/ava-agent/projects/Ayumi/.venv/bin/python"
     assert backup.KEEP_DAILY == 14
     assert str(backup.LIVE_WAL) == str(backup.LIVE_DB) + ".wal"
 

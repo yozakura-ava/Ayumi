@@ -16,6 +16,13 @@ WorkingDirectory=/home/<user>/projects/Ayumi
 # or the 2nd consecutive failure, which additionally writes
 # data/ops/ALERT-duckdb-nightly-backup-*.md). A non-zero exit flips this
 # unit to failed and is visible in `systemctl --user list-timers --all`.
+# card 6de132d8: bounded restart for transient failure classes. Oneshot
+# retries after RestartSec; StartLimit caps at 3 starts per 180s so a hard
+# failure (e.g. placeholder-path deploy) does not hammer the live file.
+Restart=on-failure
+RestartSec=60s
+StartLimitIntervalSec=180
+StartLimitBurst=3
 # Engine-safety: the script only reads the live file with plain filesystem
 # copies; it never opens the engine's DuckDB file and never touches the
 # ayumi-engine service.
