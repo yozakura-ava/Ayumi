@@ -37,6 +37,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Mapping, Sequence
 
 from backtest.engine import Bar
@@ -52,8 +53,10 @@ logger = logging.getLogger("ayumi.warmup_seed")
 ENV_GATE = "AYUMI_WARMUP_SEED"
 
 #: Canonical store location (card 032fd09e). Override per-call in tests;
-#: never point a TEST at the real store.
-DEFAULT_SNAPSHOT_PATH = "/home/<user>/projects/Ayumi/data/ayumi_market.duckdb"
+#: never point a TEST at the real store. Derived from the home dir — the
+#: fresh-history import sanitized the literal path into a ``<user>``
+#: placeholder that broke the default at runtime.
+DEFAULT_SNAPSHOT_PATH = str(Path.home() / "projects" / "Ayumi" / "data" / "ayumi_market.duckdb")
 
 _GATE_ENABLE = {"1", "true", "yes", "on"}
 _GATE_DISABLE = {"0", "false", "no", "off", ""}
