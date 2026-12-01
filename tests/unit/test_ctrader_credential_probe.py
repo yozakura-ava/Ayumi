@@ -408,6 +408,40 @@ class TestVerifiedAuthViaBroker:
         assert "fail-closed" in msg
         assert "DOWN" in msg
 
+    def test_placeholder_socket_default_is_pinned_to_project_root(
+        self, probe_module, monkeypatch
+    ):
+        """Card 19c0e511: a ``/home/<user>/`` placeholder default must never
+        leak into the broker socket path — the probe pins it to its own
+        project root instead (broker IPC only; RULE #1 untouched)."""
+        import ctrader_broker.config as broker_config
+        captured = {}
+
+        class _RecordingClient:
+            def __init__(self, socket_path=None):
+                captured["socket_path"] = str(socket_path)
+
+            def request(self, method):
+                assert method == "auth-check"
+                return {"authenticated": True, "mode": "session_state",
+                        "account_id": 123456}
+
+        monkeypatch.setattr(
+            broker_config,
+            "default_socket_path",
+            lambda environ=None: Path("/home/<user>/projects/Ayumi/data/ctrader-broker.sock"),
+        )
+        import ctrader_broker as broker_pkg
+        monkeypatch.setattr(broker_pkg, "BrokerClient", _RecordingClient)
+
+        ok, msg = probe_module._verified_auth_via_broker(sender=None)
+        assert ok is True
+        resolved = captured["socket_path"]
+        assert "<user>" not in resolved
+        assert resolved == str(
+            probe_module.project_root / "data" / "ctrader-broker.sock"
+        )
+
 
 # ── main(): wiring end-to-end with mocked auth round-trip ─────────────────
 

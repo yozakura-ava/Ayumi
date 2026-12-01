@@ -375,7 +375,17 @@ def _verified_auth_via_broker(sender=None) -> tuple[bool, str]:
     """
     if sender is None:
         from ctrader_broker import BrokerClient
-        client = BrokerClient()
+        from ctrader_broker.config import default_socket_path
+
+        socket_path = default_socket_path()
+        # Sanitized-lineage guard (card 19c0e511): some checkouts/commits
+        # carry a literal ``/home/<user>/`` placeholder default (fresh-history
+        # sanitization, e.g. 984c731e). The probe always talks to the broker
+        # of ITS OWN project root, never a templated path — but still via
+        # broker IPC only (RULE #1: no direct cTrader connection).
+        if "<user>" in str(socket_path):
+            socket_path = project_root / "data" / "ctrader-broker.sock"
+        client = BrokerClient(socket_path=socket_path)
 
         def sender():
             return client.request("auth-check")
