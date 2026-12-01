@@ -82,7 +82,13 @@ def test_blend_accepted_position_is_mirrored_and_closes_on_stop(tmp_path):
     assert mirrored.stop_loss == pytest.approx(3350.37)
     assert mirrored.take_profit == pytest.approx(3365.00)
 
-    paper_trader.update_market_prices({"XAUUSD": 3340.0})
+    # Card 9f051898: the SL guard evaluates the QUOTE SIDE (bid for LONG,
+    # ask for SHORT); a zero/missing side is a no-quote sentinel that skips
+    # the check. These tests drive a real SL cross, so pass the crossed
+    # side explicitly instead of a bare mid.
+    paper_trader.update_market_prices(
+        {"XAUUSD": 3340.0}, bids={"XAUUSD": 3340.0}
+    )
     closed = paper_trader._order_manager.get_position(position_id)
     assert closed is not None
     assert closed.status is PositionStatus.CLOSED
@@ -266,11 +272,15 @@ def test_blend_short_position_is_mirrored_as_short_and_closes_on_take_profit(tmp
     assert mirrored.stop_loss > mirrored.entry_price
     assert mirrored.take_profit < mirrored.entry_price
 
-    # Drive the price below the SHORT take-profit and assert closure with
+    # Drive price below the SHORT take-profit and assert closure with
     # a positive realized PnL.  If the bug had returned, the position
     # would be tagged LONG with TP=3345 above entry, so 3340 would have
     # been below the (mirrored LONG) SL and produced a negative PnL.
-    paper_trader.update_market_prices({"XAUUSD": 3340.0})
+    # TP check does not need a quote side (TP evaluates on the mid), but
+    # pass the bid anyway for consistency with the 9f051898 sentinel rule.
+    paper_trader.update_market_prices(
+        {"XAUUSD": 3340.0}, bids={"XAUUSD": 3340.0}
+    )
     closed = paper_trader._order_manager.get_position(position_id)
     assert closed is not None
     assert closed.status is PositionStatus.CLOSED
@@ -322,8 +332,12 @@ def test_blend_short_position_closes_with_negative_pnl_on_stop_loss(tmp_path):
     assert mirrored.direction is TradeDirection.SHORT
 
     # Drive price above the SHORT stop-loss — should trigger closure with
-    # negative PnL for a genuine SHORT.
-    paper_trader.update_market_prices({"XAUUSD": 3365.0})
+    # negative PnL for a genuine SHORT. Card 9f051898: SHORT SL evaluates
+    # the ASK side; pass it explicitly (a bare mid is the no-quote
+    # sentinel that skips the check).
+    paper_trader.update_market_prices(
+        {"XAUUSD": 3365.0}, asks={"XAUUSD": 3365.0}
+    )
     closed = paper_trader._order_manager.get_position("POS_PAPER_SHORT_SL")
     assert closed is not None
     assert closed.status is PositionStatus.CLOSED
