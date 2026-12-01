@@ -287,6 +287,11 @@ class ForwardTestConfig:
     # ladder_variant to be set; ignored otherwise.
     ladder_rungs: Optional[list] = None
     ladder_far_tp_r: Optional[float] = None
+    # Card 42c968e7 phase 2d KILL SWITCH (safety-d): False reverts the
+    # ladder to classifying-only (no slice closes, no SL amends) with a
+    # config change only — no code change, no redeploy of code.
+    ladder_executors_enabled: bool = True
+    ladder_state_path: Optional[str] = None  # restart-idempotency snapshot
     # ── Per-account routing (card 3ebc5f12) ──────────────────────────────
     # Broker account this roster trades on: a slot alias token
     # (``ACCT_SLOT_*``) or a numeric account id. ``None`` keeps the
@@ -951,6 +956,23 @@ class ForwardTestEngine:
                 self._seed_existing_positions(positions, blend_runner._sizer)
             except Exception as exc:
                 logger.warning("Preflight reconcile failed: %s", exc)
+                positions = []
+            # Ladder restart reconciliation (phase 2d, safety-b): correct
+            # provisionally-restored states against the LIVE broker volume
+            # truth (closed-while-down positions are dropped, never
+            # resurrected; fired rungs are never re-fired).
+            if self._ladder is not None:
+                try:
+                    live_vols = {
+                        str(getattr(p, "position_id")): float(
+                            getattr(p, "volume", 0.0) or 0.0
+                        )
+                        for p in (positions or [])
+                        if getattr(p, "position_id", None) is not None
+                    }
+                    self._ladder.reconcile_volumes(live_vols)
+                except Exception:  # noqa: BLE001 — reconcile must not kill startup
+                    logger.exception("ladder reconcile_volumes failed (non-fatal)")
 
         # Sync live balance from cTrader after feed connects (two-balance model)
         if isinstance(self._market_feed, OpenApiSpotFeed):
@@ -1508,18 +1530,80 @@ class ForwardTestEngine:
                 return False
 
         self._ladder = LadderController(
-            ladder_config, _slice_closer, _sl_amender,
+            ladder_config,
+            _slice_closer if self._config.ladder_executors_enabled else None,
+            _sl_amender if self._config.ladder_executors_enabled else None,
             telemetry=self._ladder_telemetry,
+            persist_hook=self._persist_ladder_state,
         )
         self._reach_gate = ReachGateShadow()  # shadow: never gates (§6.5)
+        # AC3: close-verdict rows carry per-rung attribution via the blend
+        # runner's provider seam.
+        _blend = getattr(self, "_blend_runner", None)
+        if _blend is not None and hasattr(_blend, "set_ladder_attribution_provider"):
+            _controller = self._ladder
+            _blend.set_ladder_attribution_provider(
+                lambda pid: (
+                    _controller.rung_actions(pid) if _controller is not None else []
+                )
+            )
+        self._restore_ladder_state()
+        executors_mode = (
+            "lazy-bound (activated when the broker feed attaches)"
+            if self._config.ladder_executors_enabled
+            else "none (classifying only — ladder_executors_enabled=false)"
+        )
         logger.info(
             "Scaled-exit ladder enabled: variant=%s rungs=%s far_tp_r=%s "
             "(executors: %s)",
             variant,
             [(r.trigger_r, r.close_pct, r.sl_r) for r in ladder_config.rungs],
             ladder_config.far_tp_r,
-            "broker" if getattr(self, "_market_feed", None) is not None else "none (classifying only)",
+            executors_mode,
         )
+
+    def _ladder_state_path(self):
+        import os
+        base = os.environ.get("RSI_V2_LIVE_ARTIFACTS_DIR") or "data/rsi_v2/live"
+        from pathlib import Path
+        return Path(self._config.ladder_state_path or (str(base) + "/ladder_state.json"))
+
+    def _persist_ladder_state(self):
+        """Snapshot ladder states for restart idempotency (safety-b).
+        Atomic write; failures logged, never raised. Skipped under pytest
+        (the workspace data/ guard forbids test writes; persistence is a
+        production-runtime concern)."""
+        import json
+        import os
+        if "PYTEST_CURRENT_TEST" in os.environ:
+            return
+        controller = self._ladder
+        if controller is None:
+            return
+        path = self._ladder_state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = str(path) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"snapshots": controller.snapshot()}, fh)
+        os.replace(tmp, path)
+
+    def _restore_ladder_state(self):
+        """Restore ladder states saved by a previous process (safety-b:
+        never re-fire a rung after a roster restart). The live broker
+        volume reconciles remaining_volume at the preflight reconcile."""
+        import json
+        controller = self._ladder
+        if controller is None:
+            return
+        path = self._ladder_state_path()
+        if not path.exists():
+            return
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            controller.restore(data.get("snapshots", []), live_volumes={})
+        except Exception:  # noqa: BLE001 — a corrupt snapshot must not kill startup
+            logger.exception("ladder state restore failed — starting fresh")
 
     def _ladder_telemetry(self, row: dict):
         """R4 zero-tolerance seam telemetry (design §4.2/§7): every close
@@ -1744,6 +1828,15 @@ class ForwardTestEngine:
             logger.info("Broker feed connected via broker IPC for %s "
                         "(feed=%s, orders routed on THE broker session)",
                         self._config.symbols, feed_class)
+            if self._ladder is not None:
+                logger.info(
+                    "ladder executors bound: slice_close=%s amend_sl_tp=%s "
+                    "(feed=%s, enabled=%s)",
+                    hasattr(self._market_feed, "close_position"),
+                    hasattr(self._market_feed, "amend_sl_tp"),
+                    feed_class,
+                    self._config.ladder_executors_enabled,
+                )
             if getattr(self._config, "account", None) is not None or (
                     os.environ.get("AYUMI_ROSTER_ACCOUNT", "").strip()):
                 bound = getattr(self._market_feed, "account_id", None)
@@ -1822,6 +1915,14 @@ class ForwardTestEngine:
         success = self._market_feed.start(auto_subscribe=subscribe_names)
         if success:
             logger.info("Open API spot feed connected for %s", self._config.symbols)
+            if self._ladder is not None:
+                logger.info(
+                    "ladder executors bound: slice_close=%s amend_sl_tp=%s "
+                    "(feed=OpenApiSpotFeed, enabled=%s)",
+                    hasattr(self._market_feed, "close_position"),
+                    hasattr(self._market_feed, "amend_sl_tp"),
+                    self._config.ladder_executors_enabled,
+                )
             self._maybe_attach_collector()
         return success
 

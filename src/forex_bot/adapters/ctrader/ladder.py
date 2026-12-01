@@ -192,6 +192,10 @@ class LadderState:
     pending_slice: dict | None = None  # slice sent, close event not yet seen
     pending_amend: dict | None = None  # slice confirmed, amend outstanding
     carried_pct: float = 0.0  # merged forward from skipped sub-lot slices
+    rung_actions: list[dict] = field(default_factory=list)
+    # Rung attribution ledger (card 42c968e7 phase 2d, AC3): one row per
+    # CONFIRMED rung action — {rung, r_multiple, volume_closed,
+    # sl_before_r, sl_after_r, ts}. Rides on the terminal tft_trade_v1 row.
 
 
 @dataclass(frozen=True)
@@ -350,13 +354,25 @@ class LadderController:
         sl_amender: Callable[[str, float, float], bool] | None,
         *,
         telemetry: Callable[[dict], None] | None = None,
+        persist_hook: Callable[[], None] | None = None,
     ):
         self.config = config
         self._slice_closer = slice_closer
         self._sl_amender = sl_amender
         self._telemetry = telemetry or (lambda row: None)
+        self._persist_hook = persist_hook
         self._states: dict[str, LadderState] = {}
         self._lock = threading.Lock()
+
+    def _persist(self):
+        """Best-effort state snapshot for restart idempotency (phase 2d,
+        safety-b): never raises into the trading path."""
+        if self._persist_hook is None:
+            return
+        try:
+            self._persist_hook()
+        except Exception:  # noqa: BLE001 — persistence must not gate trading
+            logger.exception("ladder state persist failed (non-fatal)")
 
     # ── registration ──
     def register(self, position_id: str, entry_price: float, risk_dist: float,
@@ -374,6 +390,7 @@ class LadderController:
         )
         with self._lock:
             self._states[str(position_id)] = state
+        self._persist()
         return state
 
     def is_managed(self, position_id: str) -> bool:
@@ -384,6 +401,110 @@ class LadderController:
 
     def managed_ids(self) -> list[str]:
         return list(self._states)
+
+    # ── restart idempotency (phase 2d, safety-b) ──────────────────────
+    def snapshot(self) -> list[dict]:
+        """JSON-serializable snapshot of all managed ladder states."""
+        with self._lock:
+            out = []
+            for s in self._states.values():
+                out.append({
+                    "position_id": s.position_id,
+                    "entry_price": s.entry_price,
+                    "risk_dist": s.risk_dist,
+                    "side": s.side,
+                    "original_volume": s.original_volume,
+                    "remaining_volume": s.remaining_volume,
+                    "rungs_fired": sorted(s.rungs_fired),
+                    "sl_r": s.sl_r,
+                    "carried_pct": s.carried_pct,
+                    "rung_actions": list(s.rung_actions),
+                })
+            return out
+
+    def restore(self, snapshots: list[dict], live_volumes: dict[str, float] | None = None):
+        """Restore states after a roster restart. When ``live_volumes``
+        carries a position with volume <= 0 it is dropped (closed while we
+        were down — never resurrected). Positions absent from the dict are
+        restored PROVISIONALLY on their snapshot remaining_volume and must
+        be corrected via :meth:`reconcile_volumes` once the broker position
+        list is available. Rungs already fired are NOT re-fired
+        (idempotency incl. restart). Returns the number restored."""
+        restored = 0
+        with self._lock:
+            for snap in snapshots or []:
+                pid = str(snap.get("position_id", ""))
+                if not pid:
+                    continue
+                live_vols = live_volumes or {}
+                if pid in live_vols:
+                    live_vol = float(live_vols.get(pid, 0.0) or 0.0)
+                    if live_vol <= 0:
+                        continue  # closed while we were down
+                    remaining = live_vol
+                else:
+                    remaining = float(snap.get("remaining_volume", 0.0) or 0.0)
+                    if remaining <= 0:
+                        continue  # closed/empty — do not resurrect
+                try:
+                    state = LadderState(
+                        position_id=pid,
+                        entry_price=float(snap["entry_price"]),
+                        risk_dist=float(snap["risk_dist"]),
+                        side=str(snap["side"]),
+                        original_volume=float(snap["original_volume"]),
+                        remaining_volume=remaining,
+                        rungs_fired=set(int(i) for i in snap.get("rungs_fired", [])),
+                        sl_r=(
+                            float(snap["sl_r"])
+                            if snap.get("sl_r") is not None else None
+                        ),
+                        carried_pct=float(snap.get("carried_pct", 0.0) or 0.0),
+                        rung_actions=list(snap.get("rung_actions", [])),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    logger.warning(
+                        "ladder restore: malformed snapshot for %s — skipped", pid
+                    )
+                    continue
+                self._states[pid] = state
+                restored += 1
+        if restored:
+            self._persist()
+            logger.info("ladder restore: %d position(s) resumed", restored)
+        return restored
+
+    def reconcile_volumes(self, live_volumes: dict[str, float]):
+        """Correct provisionally-restored states against the live broker
+        position list: remaining_volume = live volume; positions gone
+        broker-side are dropped (their rung actions already rode the last
+        persisted snapshot). Call once after the preflight reconcile."""
+        with self._lock:
+            for pid in list(self._states):
+                state = self._states[pid]
+                if pid not in live_volumes:
+                    continue  # not yet seen — keep provisional volume
+                live_vol = float(live_volumes.get(pid, 0.0) or 0.0)
+                if live_vol <= 0:
+                    self._states.pop(pid, None)
+                    logger.info(
+                        "ladder reconcile: %s closed broker-side — state dropped",
+                        pid,
+                    )
+                elif abs(live_vol - state.remaining_volume) > 1e-9:
+                    logger.info(
+                        "ladder reconcile: %s remaining %.4f → %.4f (broker)",
+                        pid, state.remaining_volume, live_vol,
+                    )
+                    state.remaining_volume = live_vol
+            self._persist()
+
+    def rung_actions(self, position_id: str) -> list[dict]:
+        """Confirmed rung attribution rows for a position (empty list when
+        unmanaged/none)."""
+        with self._lock:
+            state = self._states.get(str(position_id))
+            return list(state.rung_actions) if state else []
 
     # ── per-tick drive ──
     def on_tick(self, quotes: dict[str, tuple[float, float]]) -> list[LadderOrder]:
@@ -404,6 +525,10 @@ class LadderController:
         return fired
 
     def _drive_one(self, state: LadderState, bid: float, ask: float) -> LadderOrder | None:
+        # Unconfirmed slice in flight: do NOT re-send (the close event will
+        # confirm it; a re-send would double-close the rung).
+        if state.pending_slice is not None:
+            return None
         # Outstanding SL amend first (design §2.3c: slice already closed —
         # the amend is the only outstanding leg; retry until it lands).
         if state.pending_amend is not None:
@@ -413,6 +538,7 @@ class LadderController:
             ):
                 state.sl_r = amend["sl_r"]
                 state.pending_amend = None
+                self._persist()
                 self._telemetry({
                     "event": "sl_amend_ok", "position_id": state.position_id,
                     "sl": amend["sl"], "tp": amend["tp"],
@@ -427,23 +553,39 @@ class LadderController:
         if self._slice_closer is not None:
             sent = bool(self._slice_closer(order.position_id, order.volume))
         if not sent:
-            # No executor (paper / not certified) or send failed — retry
-            # next tick, NO state change (design §2.3 failure semantics).
+            # No executor (classify-only via kill switch) or send failed —
+            # retry next tick, NO state change (design §2.3 failure
+            # semantics). SAFETY (a) fail-closed: a rejected partial close
+            # must never let the stop move ahead of a filled rung — since
+            # the amend is only armed on close CONFIRMATION (below), a
+            # rejected slice can never move the SL. CRITICAL for ops Eyes.
+            logger.critical(
+                "LADDER slice close FAILED for %s rung %d volume %.4f — "
+                "will retry next tick; SL untouched (fail-closed)",
+                order.position_id, order.rung_index + 1, order.volume,
+            )
             self._telemetry({
                 "event": "slice_send_failed", "position_id": state.position_id,
                 "rung": order.rung_index + 1, "volume": order.volume,
             })
             return None
 
+        # SAFETY (a): the slice is SENT but the rung is NOT treated as
+        # filled yet. The SL amend is armed ONLY when the close event
+        # confirms the slice (resolve_close, pending_slice branch). A send
+        # that the broker accepted but never fills therefore never moves
+        # the stop ahead of a filled rung.
         state.pending_slice = {
             "rung_index": order.rung_index,
             "volume": order.volume,
             "close_reason": order.close_reason,
-        }
-        state.pending_amend = {
-            "sl": order.sl_target,
-            "tp": order.far_tp,
+            "sl_target": order.sl_target,
+            "far_tp": order.far_tp,
             "sl_r": self.config.rungs[order.rung_index].sl_r,
+            "r_at_fire": unrealized_r(
+                state.entry_price, state.risk_dist, state.side,
+                bid if state.side == "long" else ask,
+            ),
         }
         self._telemetry({
             "event": "slice_sent", "position_id": state.position_id,
@@ -476,6 +618,25 @@ class LadderController:
                 state.remaining_volume = max(
                     0.0, state.remaining_volume - pending["volume"]
                 )
+                # SAFETY (a): the rung is now FILLED (close event seen) —
+                # only now is the SL amend armed. Before this point a
+                # broker rejection leaves the stop untouched.
+                state.pending_amend = {
+                    "sl": pending["sl_target"],
+                    "tp": pending["far_tp"],
+                    "sl_r": pending["sl_r"],
+                }
+                # Rung attribution row (AC3): rides on the terminal ledger
+                # row via rung_actions.
+                state.rung_actions.append({
+                    "rung": pending["rung_index"] + 1,
+                    "r_multiple": round(float(pending.get("r_at_fire") or 0.0), 4),
+                    "volume_closed": round(float(pending["volume"]), 6),
+                    "sl_before_r": state.sl_r,
+                    "sl_after_r": pending["sl_r"],
+                    "close_reason": pending["close_reason"],
+                })
+                self._persist()
                 self._telemetry({
                     "event": "slice_confirmed", "position_id": pid,
                     "rung": pending["rung_index"] + 1,
@@ -483,29 +644,37 @@ class LadderController:
                     "remaining_volume": state.remaining_volume,
                 })
                 if state.remaining_volume <= 0:
+                    actions = list(state.rung_actions)
                     self._states.pop(pid, None)
+                    self._persist()
                     return {"kind": CLOSE_TERMINAL,
                             "slice_volume": pending["volume"],
-                            "rung": pending["rung_index"], "managed": True}
+                            "rung": pending["rung_index"], "managed": True,
+                            "rung_actions": actions}
                 return {"kind": CLOSE_PARTIAL,
                         "slice_volume": pending["volume"],
-                        "rung": pending["rung_index"], "managed": True}
+                        "rung": pending["rung_index"], "managed": True,
+                        "rung_actions": list(state.rung_actions)}
 
             kind = classify_close(close_volume, state.remaining_volume)
             if kind in (CLOSE_TERMINAL, CLOSE_UNKNOWN_VOLUME):
                 # No pending slice: an SL/far-TP/manual full close of the
                 # remainder — terminal, drop state (existing path runs).
+                actions = list(state.rung_actions)
                 self._states.pop(pid, None)
+                self._persist()
                 self._telemetry({
                     "event": "terminal_close", "position_id": pid,
                     "close_volume": close_volume,
                     "rungs_fired": sorted(state.rungs_fired),
                 })
                 return {"kind": CLOSE_TERMINAL, "slice_volume": close_volume,
-                        "rung": None, "managed": True}
+                        "rung": None, "managed": True,
+                        "rung_actions": actions}
             # Unsolicited partial close (manual slice outside the ladder):
             # track the volume but do NOT release the slot mid-trade.
             state.remaining_volume -= close_volume
+            self._persist()
             self._telemetry({
                 "event": "external_partial", "position_id": pid,
                 "slice_volume": close_volume,

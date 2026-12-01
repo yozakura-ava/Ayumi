@@ -129,6 +129,7 @@ class BlendForwardTestRunner:
         )
         self._live_emission_service: str = config.get("service_name", "blend_forward_test")
         self._live_emitter = None  # lazy: None = disabled or init failed (retried)
+        self._ladder_attribution_provider = None  # engine-injected (phase 2d)
 
         # Build pipeline components
         spread_pips = config.get("spread_pips", {})
@@ -259,6 +260,14 @@ class BlendForwardTestRunner:
                 log_path=self._heartbeat_log_path,
             )
         return self._heartbeat
+
+    def set_ladder_attribution_provider(self, provider) -> None:
+        """Card 42c968e7 phase 2d (AC3): the engine injects a callable
+        ``position_id -> list[rung-action-dict]`` so every close verdict
+        row can carry per-rung attribution (rung index, r-multiple,
+        volume closed, sl_before/after). Empty/None results emit nothing
+        (baseline rows byte-identical to pre-ladder shape)."""
+        self._ladder_attribution_provider = provider
 
     def _get_live_emitter(self):
         """Lazy-init the RSI v2 live emission emitter (card 3a4b6f1a).
@@ -1503,6 +1512,19 @@ class BlendForwardTestRunner:
             # pnl-sign fallback still yields the coarse tp_hit/sl_hit —
             # the ledger basis records that it was NOT classified.
             _exit_reason = None if _reason == "unknown" else _reason
+            # Card 42c968e7 AC3: ladder rung attribution onto the close row
+            # (best-effort; a provider failure must never kill emission).
+            _ladder_rungs = None
+            _provider = getattr(self, "_ladder_attribution_provider", None)
+            if _provider is not None and _position_id:
+                try:
+                    _ladder_rungs = list(_provider(str(_position_id)) or [])
+                except Exception as _lad_exc:  # noqa: BLE001
+                    logger.warning(
+                        "ladder attribution provider failed (non-fatal): %r",
+                        _lad_exc,
+                    )
+                    _ladder_rungs = None
             if _exit_reason is None:
                 _reason_basis = (
                     "unclassified at the close verdict (no tracked SL/TP "
@@ -1534,6 +1556,9 @@ class BlendForwardTestRunner:
                 position_id=_position_id,
                 exit_reason=_exit_reason,
                 extra_fields={
+                    **({
+                        "ladder_rungs": _ladder_rungs,
+                    } if _ladder_rungs else {}),
                     "exit_ledger": {
                         "schema": "ayumi-exit-ledger-v1",
                         "reconciled": False,
