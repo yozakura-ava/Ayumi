@@ -8,7 +8,7 @@ import sys
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from common.logging_config import setup_logging
 from confidence.engine import ConfidenceEngine
@@ -300,6 +300,88 @@ class BlendForwardTestRunner:
             return None
         return self._live_emitter
 
+    def _entry_sizing_meta(self, *, risk_amount: Any, lots: Any) -> dict:
+        """Card eb8063b8 AC3: the shared sizing + memo meta block for entry
+        (fill) rows. ONE implementation lives in rsi_v2.live_emission —
+        downstream cards import it; components the tracked order context
+        does not carry stay None-with-reason, never silently defaulted."""
+        try:
+            from rsi_v2.live_emission import memo_meta_block, sizing_meta_block
+            meta = sizing_meta_block(
+                sizing_source=("tracked-order" if (risk_amount or lots) else None),
+                pip_value_per_lot_used=None,  # not tracked on order context
+                risk_amount_target=risk_amount if risk_amount else None,
+                risk_amount_implied=None,  # needs sl-dist x pip value x lots
+            )
+            meta.update(memo_meta_block())
+            return meta
+        except Exception as exc:  # noqa: BLE001 — ledger-only, never fatal
+            logger.error("RSI v2 sizing meta build failed (non-fatal): %r", exc)
+            return {}
+
+    def reconcile_exits_from_deals(
+        self,
+        deals: list[dict],
+        *,
+        manual_position_ids: list[str] | set[str] | None = None,
+    ) -> dict:
+        """Card eb8063b8 AC2: startup reconcile of exits that happened while
+        the roster was down.
+
+        ``deals`` comes from a ``BrokerClient.deals_history`` pull over the
+        EXISTING broker IPC (never a second cTrader session) — this method
+        opens no connections itself. Tracked entry contexts (still-known
+        position mappings) enrich the recovered rows with symbol/SL/TP/risk
+        so tp/sl/manual classification works; everything else lands with
+        honest ``unknown``/``server-closed`` reasons + notes — never
+        silently dropped. LOUD-not-fatal: failures return an error summary.
+        """
+        try:
+            emitter = self._get_live_emitter()
+            if emitter is None:
+                return {"reconcile_skipped": "live emission disabled (no artifacts dir)"}
+            from rsi_v2.exit_ledger import startup_reconcile
+            ctx_by_pos: dict[str, dict] = {}
+            for _pid, _sid in list(self._position_id_to_signal_id.items()):
+                _tracked = self._open_positions.get(_sid)
+                if not isinstance(_tracked, dict):
+                    continue
+                _order = _tracked.get("order")
+                _sig = getattr(_order, "signal", None)
+                if _sig is None:
+                    continue
+                _meta = getattr(_sig, "metadata", None)
+                ctx_by_pos[str(_pid)] = {
+                    "entry_ts": getattr(_sig, "timestamp", None),
+                    "entry_price": (
+                        float(getattr(_sig, "entry_price", 0.0) or 0.0) or None
+                    ),
+                    "sl_price": (
+                        float(getattr(_sig, "stop_loss", 0.0) or 0.0) or None
+                    ),
+                    "tp_price": (
+                        float(getattr(_sig, "take_profit", 0.0) or 0.0) or None
+                    ),
+                    "risk_amount": _tracked.get("risk_amount"),
+                    "symbol": str(getattr(_sig, "symbol", "unknown")),
+                    "direction": str(getattr(_sig, "direction", "")) or None,
+                    "strategy": str(getattr(_sig, "strategy_id", None)),
+                    "timeframe": (
+                        str(_meta.get("timeframe", "unknown"))
+                        if isinstance(_meta, dict) else "unknown"
+                    ),
+                    "lots": float(getattr(_order, "lots", 0.0) or 0.0) or None,
+                }
+            return startup_reconcile(
+                deals,
+                emitter=emitter,
+                entry_ctx_by_position=ctx_by_pos,
+                manual_position_ids=set(manual_position_ids or ()),
+            )
+        except Exception as exc:  # noqa: BLE001 — ledger-only, never fatal
+            logger.error("exit-ledger startup reconcile failed (non-fatal): %r", exc)
+            return {"reconcile_error": repr(exc)}
+
     def notify_late_fill(self, *, order_id: str, symbol: str, direction=None,
                          entry_ts=None, strategy=None, position_id=None,
                          entry_price=None, sl_price=None, tp_price=None,
@@ -355,6 +437,9 @@ class BlendForwardTestRunner:
                 lots=lots,
                 order_id=str(order_id),
                 position_id=position_id,
+                sizing_meta=self._entry_sizing_meta(
+                    risk_amount=risk_amount, lots=lots,
+                ),
                 alias_row_key=alias_row_key,
             )
             logger.info(
@@ -1083,6 +1168,10 @@ class BlendForwardTestRunner:
                         ),
                         risk_amount=_risk_amount,
                         lots=float(getattr(_order, "lots", 0.0) or 0.0),
+                        sizing_meta=self._entry_sizing_meta(
+                            risk_amount=_risk_amount,
+                            lots=float(getattr(_order, "lots", 0.0) or 0.0),
+                        ),
                     )
                 else:
                     logger.warning(
@@ -1094,7 +1183,8 @@ class BlendForwardTestRunner:
             logger.error("RSI v2 live emission hook failed (non-fatal): %r", _rsi_exc)
 
     def on_fill(self, order_id: str, fill_price: float, pnl: float | None, *,
-                position_id: str | None = None) -> None:
+                position_id: str | None = None,
+                exit_reason_hint: str | None = None) -> None:
         """Handle position fill/close — update sizer state and persist.
 
         Args:
@@ -1115,6 +1205,10 @@ class BlendForwardTestRunner:
                 present, the close row keys ``close:<position_id>`` (card
                 df83a7e6 row_key contract, mirroring the fill-side
                 position-keyed dedup form).
+            exit_reason_hint: Card eb8063b8 — the caller's exit-reason
+                evidence (``manual`` for roster/operator-requested closes).
+                Used when tracked SL/TP context cannot classify; the row
+                never fabricates a reason from pnl sign alone.
         """
         order_id = self._resolve_registered_signal_id(order_id)
         pos = self._open_positions.pop(order_id, None)
@@ -1136,7 +1230,7 @@ class BlendForwardTestRunner:
                 # (degraded attribution), so the ledger records the close.
                 self._emit_live_close_row(
                     order_id=order_id, pnl=pnl, pos=None, position_id=position_id,
-                    fill_price=fill_price,
+                    fill_price=fill_price, exit_reason_hint=exit_reason_hint,
                 )
             logger.warning("on_fill: signal_id %s not registered in sizer", order_id)
             return
@@ -1219,7 +1313,7 @@ class BlendForwardTestRunner:
         # known). Fire-and-forget: LOUD, never fatal.
         self._emit_live_close_row(
             order_id=order_id, pnl=pnl, pos=pos, position_id=position_id,
-            fill_price=fill_price,
+            fill_price=fill_price, exit_reason_hint=exit_reason_hint,
         )
 
         # Persist state after fill
@@ -1233,6 +1327,7 @@ class BlendForwardTestRunner:
         pos: dict | None,
         position_id: str | None,
         fill_price: float | None = None,
+        exit_reason_hint: str | None = None,
     ) -> None:
         """Emit ONE close-verdict row via the RSI v2 live emitter.
 
@@ -1276,6 +1371,42 @@ class BlendForwardTestRunner:
             else:
                 _row_key = str(order_id)
                 _trade_id = f"live/{order_id}"
+            # Card eb8063b8: exit-reason classification from tracked context
+            # (manual request flag / SL-TP price match), hint fallback —
+            # NEVER pnl-sign guessing alone. With no tracked context and no
+            # hint the row stays honestly ``unknown``.
+            _entry_price = (
+                float(getattr(_sig, "entry_price", 0.0) or 0.0)
+                if _sig is not None else None
+            )
+            _sl_price = (
+                float(getattr(_sig, "stop_loss", 0.0) or 0.0)
+                if _sig is not None else None
+            )
+            _tp_price = (
+                float(getattr(_sig, "take_profit", 0.0) or 0.0)
+                if _sig is not None else None
+            )
+            from rsi_v2.exit_ledger import classify_exit_reason
+            _reason, _reason_basis = classify_exit_reason(
+                exit_price=fill_price if fill_price else None,
+                entry_price=_entry_price,
+                sl_price=_sl_price,
+                tp_price=_tp_price,
+                manual=str(exit_reason_hint or "").lower() == "manual",
+                has_close_detail=False,
+            )
+            # v1-book compatibility (card df83a7e6 lineage): when tracked
+            # context classifies nothing, exit_reason passes None so the
+            # pnl-sign fallback still yields the coarse tp_hit/sl_hit —
+            # the ledger basis records that it was NOT classified.
+            _exit_reason = None if _reason == "unknown" else _reason
+            if _exit_reason is None:
+                _reason_basis = (
+                    "unclassified at the close verdict (no tracked SL/TP "
+                    "match, no manual hint); exit_reason fell back to the "
+                    "pnl-sign heuristic"
+                )
             _emitted = _emitter.emit_close(
                 row_key=_row_key,
                 trade_id=_trade_id,
@@ -1283,18 +1414,9 @@ class BlendForwardTestRunner:
                 pnl=pnl,
                 direction=str(_sig.direction) if _sig is not None else None,
                 entry_ts=getattr(_sig, "timestamp", None) if _sig is not None else None,
-                entry_price=(
-                    float(getattr(_sig, "entry_price", 0.0) or 0.0)
-                    if _sig is not None else None
-                ),
-                sl_price=(
-                    float(getattr(_sig, "stop_loss", 0.0) or 0.0)
-                    if _sig is not None else None
-                ),
-                tp_price=(
-                    float(getattr(_sig, "take_profit", 0.0) or 0.0)
-                    if _sig is not None else None
-                ),
+                entry_price=_entry_price,
+                sl_price=_sl_price,
+                tp_price=_tp_price,
                 exit_price=fill_price if fill_price else None,
                 strategy=(
                     str(getattr(_sig, "strategy_id", None))
@@ -1308,6 +1430,20 @@ class BlendForwardTestRunner:
                 ),
                 risk_amount=_risk_amount if _risk_amount else None,
                 position_id=_position_id,
+                exit_reason=_exit_reason,
+                extra_fields={
+                    "exit_ledger": {
+                        "schema": "ayumi-exit-ledger-v1",
+                        "reconciled": False,
+                        "exit_reason_basis": _reason_basis,
+                        "mfe_r": None,
+                        "mfe_r_reason": "not measurable at the live close verdict",
+                        "mae_r": None,
+                        "mae_r_reason": "not measurable at the live close verdict",
+                        "bars_held": None,
+                        "bars_held_reason": "not measurable at the live close verdict",
+                    },
+                },
             )
             if not _emitted:
                 logger.info(
@@ -1342,9 +1478,10 @@ class BlendForwardTestRunner:
         signal_id = self._resolve_registered_signal_id(signal_id)
         # Card 568cdccf: carry the resolved position identity into on_fill —
         # the mapping entry is already popped here, so on_fill's reverse scan
-        # could not recover it for the close row.
+        # could not recover it for the close row. Card eb8063b8: a close the
+        # roster itself requested is a MANUAL exit in the ledger taxonomy.
         self.on_fill(signal_id, fill_price=exit_price or 0.0, pnl=pnl,
-                     position_id=str(position_id))
+                     position_id=str(position_id), exit_reason_hint="manual")
 
     def stop(self) -> None:
         """Persist state and shutdown cleanly."""
