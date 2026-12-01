@@ -130,6 +130,12 @@ class BlendForwardTestRunner:
         self._live_emission_service: str = config.get("service_name", "blend_forward_test")
         self._live_emitter = None  # lazy: None = disabled or init failed (retried)
         self._ladder_attribution_provider = None  # engine-injected (phase 2d)
+        # One-shot attribution override (card 42c968e7, Rin review M1): the
+        # engine forwards the terminal verdict's rung_actions BEFORE the
+        # controller pops the state — the provider lookup at emission time
+        # returns [] for a terminal close (state already popped), so the
+        # last verdict's actions ride this one-shot slot instead.
+        self._ladder_attribution_override: list | None = None
 
         # Build pipeline components
         spread_pips = config.get("spread_pips", {})
@@ -268,6 +274,12 @@ class BlendForwardTestRunner:
         volume closed, sl_before/after). Empty/None results emit nothing
         (baseline rows byte-identical to pre-ladder shape)."""
         self._ladder_attribution_provider = provider
+
+    def set_ladder_attribution_override(self, actions: list | None) -> None:
+        """Arm a ONE-SHOT attribution override consumed by the next emitted
+        close row when the provider lookup comes back empty (terminal close:
+        controller state already popped). Consumed-and-cleared on use."""
+        self._ladder_attribution_override = list(actions or []) or None
 
     def _get_live_emitter(self):
         """Lazy-init the RSI v2 live emission emitter (card 3a4b6f1a).
@@ -1525,6 +1537,12 @@ class BlendForwardTestRunner:
                         _lad_exc,
                     )
                     _ladder_rungs = None
+            if not _ladder_rungs:
+                # Terminal close: controller state is already popped, so the
+                # provider cannot answer — fall back to the engine-forwarded
+                # verdict actions (one-shot; consumed-and-cleared on use).
+                _ladder_rungs = getattr(self, "_ladder_attribution_override", None)
+                self._ladder_attribution_override = None
             if _exit_reason is None:
                 _reason_basis = (
                     "unclassified at the close verdict (no tracked SL/TP "

@@ -5182,6 +5182,17 @@ class ForwardTestEngine:
                     getattr(position, "position_id", "?"),
                 )
                 verdict = {"kind": CLOSE_TERMINAL}
+            # Rin M1: the terminal emission path runs AFTER the controller
+            # popped the state, so the provider lookup there returns [].
+            # Forward the verdict's rung actions as a ONE-SHOT override the
+            # blend runner consumes on the next emitted close row.
+            if verdict.get("rung_actions"):
+                _br = getattr(self, "_blend_runner", None)
+                if _br is not None and hasattr(_br, "set_ladder_attribution_override"):
+                    try:
+                        _br.set_ladder_attribution_override(verdict["rung_actions"])
+                    except Exception:  # noqa: BLE001 — attribution must not drop a close
+                        logger.exception("ladder attribution override failed (non-fatal)")
             if verdict["kind"] != CLOSE_TERMINAL:
                 # Partial slice close: accrue nothing terminal. The slice's
                 # realized PnL rides on the position's ledger via the

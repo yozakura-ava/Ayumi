@@ -350,3 +350,95 @@ def test_feed_no_client_fails_closed():
     feed = _bare_feed(None)
     assert feed.close_position(1, 0.1) is False
     assert feed.amend_sl_tp(1, 1.0, 2.0) is False
+
+
+# ── Rin M1: attribution survives the terminal pop (override seam) ─────
+
+
+def _attribution_runner(provider):
+    from forex_bot.forward_test.blend_runner import BlendForwardTestRunner
+    runner = BlendForwardTestRunner.__new__(BlendForwardTestRunner)
+    runner._position_id_to_signal_id = {}
+    runner._ladder_attribution_provider = provider
+    runner._ladder_attribution_override = None
+    rows: list[dict] = []
+
+    class _StubEmitter:
+        def emit_close(self, **kw):
+            rows.append(kw)
+
+    # instance shadow of the lazy-init (no FS artifacts in tests)
+    runner._get_live_emitter = lambda: _StubEmitter()
+    return runner, rows
+
+
+def test_terminal_row_carries_forwarded_rung_actions():
+    """Rin M1 end-to-end seam: provider is empty after the terminal pop;
+    the engine-forwarded one-shot override must ride the emitted row."""
+    runner, rows = _attribution_runner(lambda pid: [])  # state already popped
+    actions = [{"rung": 1, "r_multiple": 1.0, "volume_closed": 0.5,
+                "sl_before_r": None, "sl_after_r": 0.0,
+                "close_reason": "ladder_rung_1"}]
+    runner.set_ladder_attribution_override(actions)
+    runner._emit_live_close_row(order_id="ord-9", pnl=25.0, pos=None,
+                                position_id="4242", fill_price=101.0)
+    assert len(rows) == 1
+    assert rows[0]["extra_fields"]["ladder_rungs"] == actions
+    # one-shot: consumed-and-cleared
+    runner._emit_live_close_row(order_id="ord-10", pnl=1.0, pos=None,
+                                position_id="4243", fill_price=100.5)
+    assert rows[1]["extra_fields"].get("ladder_rungs") in (None, {}) or \
+        not rows[1]["extra_fields"].get("ladder_rungs")
+
+
+def test_provider_actions_preferred_while_state_alive():
+    """While the controller still holds the state, the provider answers and
+    the override slot is left untouched."""
+    provider_actions = [{"rung": 2, "r_multiple": 3.0, "volume_closed": 0.25,
+                         "sl_before_r": 0.0, "sl_after_r": 1.0,
+                         "close_reason": "ladder_rung_2"}]
+    runner, rows = _attribution_runner(lambda pid: provider_actions)
+    runner.set_ladder_attribution_override([{"stale": True}])
+    runner._emit_live_close_row(order_id="ord-11", pnl=10.0, pos=None,
+                                position_id="4244", fill_price=103.0)
+    assert rows[0]["extra_fields"]["ladder_rungs"] == provider_actions
+    assert runner._ladder_attribution_override == [{"stale": True}]
+
+
+# ── Rin M2: in-flight legs are durable (snapshot/restore + persist-at-send)
+
+
+def test_pending_legs_persist_at_send_and_block_refire_after_restart():
+    persist_calls: list[list[dict]] = []
+    c1 = LadderController(L1_OWNER_CONFIG, lambda pid, vol: True,
+                          lambda pid, sl, tp: True,
+                          persist_hook=lambda: persist_calls.append(c1.snapshot()))
+    _register(c1)
+    _tick(c1, bid=101.0, ask=101.05)  # slice sent — pending leg durable NOW
+    assert persist_calls, "persist hook must fire at send time"
+    snap = persist_calls[-1]
+    assert snap[0]["pending_slice"] is not None
+    assert snap[0]["rungs_fired"] == [], "unconfirmed rung stays unfired"
+
+    # Restart before the fill event: restore carries the pending leg...
+    closes2: list[float] = []
+    c2 = LadderController(L1_OWNER_CONFIG,
+                          lambda pid, vol: closes2.append(vol) or True,
+                          lambda pid, sl, tp: True)
+    c2.restore(snap, live_volumes={"1001": 1.0})
+    # ...and the rung is NOT re-sent (double-close prevented).
+    orders = _tick(c2, bid=101.2, ask=101.25)
+    assert orders == [] and closes2 == []
+
+    # Pending AMEND also rides the snapshot: a restart between fill-confirm
+    # and amend-ok keeps the tighten alive (never silently dropped).
+    c2.resolve_close("1001", None)
+    assert c2.state("1001").pending_amend is not None
+    snap2 = c2.snapshot()
+    c3 = LadderController(L1_OWNER_CONFIG,
+                          lambda pid, vol: pytest.fail("no close"),
+                          lambda pid, sl, tp: True)
+    c3.restore(snap2, live_volumes={"1001": 0.5})
+    assert c3.state("1001").pending_amend is not None
+    _tick(c3, bid=100.2, ask=100.25)  # amend lane retries and lands
+    assert c3.state("1001").sl_r == pytest.approx(0.0)

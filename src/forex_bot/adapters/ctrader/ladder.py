@@ -362,7 +362,9 @@ class LadderController:
         self._telemetry = telemetry or (lambda row: None)
         self._persist_hook = persist_hook
         self._states: dict[str, LadderState] = {}
-        self._lock = threading.Lock()
+        # RLock (Rin M2 follow-up): _persist() runs while the lock is held
+        # (resolve_close/reconcile_volumes) and re-enters via snapshot().
+        self._lock = threading.RLock()
 
     def _persist(self):
         """Best-effort state snapshot for restart idempotency (phase 2d,
@@ -419,6 +421,11 @@ class LadderController:
                     "sl_r": s.sl_r,
                     "carried_pct": s.carried_pct,
                     "rung_actions": list(s.rung_actions),
+                    # Rin M2: in-flight legs ride the snapshot so a restart
+                    # between send and fill-confirm cannot re-fire the rung
+                    # or drop its SL tighten.
+                    "pending_slice": dict(s.pending_slice) if s.pending_slice else None,
+                    "pending_amend": dict(s.pending_amend) if s.pending_amend else None,
                 })
             return out
 
@@ -461,6 +468,14 @@ class LadderController:
                         ),
                         carried_pct=float(snap.get("carried_pct", 0.0) or 0.0),
                         rung_actions=list(snap.get("rung_actions", [])),
+                        pending_slice=(
+                            dict(snap["pending_slice"])
+                            if snap.get("pending_slice") else None
+                        ),
+                        pending_amend=(
+                            dict(snap["pending_amend"])
+                            if snap.get("pending_amend") else None
+                        ),
                     )
                 except (KeyError, TypeError, ValueError):
                     logger.warning(
@@ -588,6 +603,10 @@ class LadderController:
                 bid if state.side == "long" else ask,
             ),
         }
+        # Rin M2: persist the in-flight slice IMMEDIATELY at send time — a
+        # crash before the fill event must still see the pending leg on
+        # restore (no re-fire, no double-close).
+        self._persist()
         self._telemetry({
             "event": "slice_sent", "position_id": state.position_id,
             "rung": order.rung_index + 1, "volume": order.volume,
@@ -627,6 +646,7 @@ class LadderController:
                     "tp": pending["far_tp"],
                     "sl_r": pending["sl_r"],
                 }
+                self._persist()  # Rin M2: armed amend is durable
                 # Rung attribution row (AC3): rides on the terminal ledger
                 # row via rung_actions.
                 state.rung_actions.append({
