@@ -57,6 +57,44 @@ def _no_db_persist_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 # and is not under the repo tree).
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# Card bad1fb7b (xdist cross-worker race): the negative-probe test in
+# tests/unit/risk/test_risk_lifecycle.py holds a real probe file under
+# <repo>/data/ for its body window. Under pytest-xdist, OTHER worker
+# processes' guard snapshots/teardown rescans observed that probe and
+# failed an innocent neighbour. Fix: cross-process flock handshake on a
+# repo-root lock file (never under data/, so the guard itself does not
+# see it). Guard critical sections (snapshot, rescan) take EXCLUSIVE
+# locks; the probe window takes a SHARED lock, so concurrent probe
+# windows coexist while every guard scan waits until no probe window is
+# open. Exclusive sections are short and NEVER held across ``yield``,
+# so no deadlock is possible.
+import fcntl
+
+_PYTEST_DATA_GUARD_LOCK = _REPO_ROOT / ".pytest_data_guard.lock"
+
+
+def _data_guard_flock(mode: int):
+    """Open the repo-root guard lock file and take a blocking flock.
+
+    Returns the open file handle; the caller MUST release with
+    ``fcntl.flock(fh.fileno(), fcntl.LOCK_UN)`` and close it. Small
+    helper shared by the autouse guard fixture (EXCLUSIVE) and the
+    negative-probe test (SHARED).
+    """
+    fh = open(_PYTEST_DATA_GUARD_LOCK, "a+")
+    try:
+        fcntl.flock(fh.fileno(), mode)
+    except BaseException:
+        fh.close()
+        raise
+    return fh
+
+
+def _data_guard_unlock(fh) -> None:
+    """Release and close a handle from :func:`_data_guard_flock`."""
+    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    fh.close()
+
 
 # ---------------------------------------------------------------------------
 # Per-test cwd + os.environ isolation (card 751c5268)
@@ -275,48 +313,56 @@ def _guard_repo_data_writes():
     engine_running = _is_engine_running()
     excluded_names = _EXTERNAL_WRITER_FILES if engine_running else frozenset()
 
-    snapshot: dict[str, tuple[int, int, int]] = {}
-    for path in data_dir.rglob("*"):
-        if path.is_file() and path.name not in excluded_names:
-            st = path.stat()
-            snapshot[str(path.resolve())] = (st.st_mtime_ns, st.st_size, st.st_ino)
+    lock_fh = _data_guard_flock(fcntl.LOCK_EX)
+    try:
+        snapshot: dict[str, tuple[int, int, int]] = {}
+        for path in data_dir.rglob("*"):
+            if path.is_file() and path.name not in excluded_names:
+                st = path.stat()
+                snapshot[str(path.resolve())] = (st.st_mtime_ns, st.st_size, st.st_ino)
+    finally:
+        _data_guard_unlock(lock_fh)
 
     yield
 
-    violations: list[str] = []
-    current_files: set[str] = set()
-    if data_dir.is_dir():
-        for path in data_dir.rglob("*"):
-            if path.is_file() and path.name not in excluded_names:
-                key = str(path.resolve())
-                current_files.add(key)
-                if key in snapshot:
-                    pre_mtime, pre_size, pre_ino = snapshot[key]
-                    st = path.stat()
-                    if (
-                        st.st_mtime_ns != pre_mtime
-                        or st.st_size != pre_size
-                        or st.st_ino != pre_ino
-                    ):
+    lock_fh = _data_guard_flock(fcntl.LOCK_EX)
+    try:
+        violations: list[str] = []
+        current_files: set[str] = set()
+        if data_dir.is_dir():
+            for path in data_dir.rglob("*"):
+                if path.is_file() and path.name not in excluded_names:
+                    key = str(path.resolve())
+                    current_files.add(key)
+                    if key in snapshot:
+                        pre_mtime, pre_size, pre_ino = snapshot[key]
+                        st = path.stat()
+                        if (
+                            st.st_mtime_ns != pre_mtime
+                            or st.st_size != pre_size
+                            or st.st_ino != pre_ino
+                        ):
+                            try:
+                                rel = path.relative_to(_REPO_ROOT)
+                            except ValueError:
+                                rel = path
+                            violations.append(f"modified: {rel}")
+                    else:
                         try:
                             rel = path.relative_to(_REPO_ROOT)
                         except ValueError:
                             rel = path
-                        violations.append(f"modified: {rel}")
-                else:
-                    try:
-                        rel = path.relative_to(_REPO_ROOT)
-                    except ValueError:
-                        rel = path
-                    violations.append(f"created: {rel}")
+                        violations.append(f"created: {rel}")
 
-    deleted = set(snapshot.keys()) - current_files
-    for key in sorted(deleted):
-        try:
-            rel = Path(key).relative_to(_REPO_ROOT)
-        except ValueError:
-            rel = Path(key)
-        violations.append(f"deleted: {rel}")
+        deleted = set(snapshot.keys()) - current_files
+        for key in sorted(deleted):
+            try:
+                rel = Path(key).relative_to(_REPO_ROOT)
+            except ValueError:
+                rel = Path(key)
+            violations.append(f"deleted: {rel}")
+    finally:
+        _data_guard_unlock(lock_fh)
 
     if violations:
         pytest.fail(
