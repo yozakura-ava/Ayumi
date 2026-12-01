@@ -728,6 +728,16 @@ def _run(args: argparse.Namespace) -> int:
         # engine-side fallback for deployments that set only the unit env.
         account=str(roster_cfg.get("account")
                     or roster_cfg.get("account_id") or "").strip() or None,
+        # Card 42c968e7 arm (owner GO 2026-12-01): optional per-cell ladder
+        # enable from the roster yaml — ladder_variant selects the registered
+        # variant (L1/L2); optional ladder_rungs/ladder_far_tp_r override the
+        # variant's rungs/tail (validated fail-loud in the engine).
+        ladder_variant=str(roster_cfg.get("ladder_variant") or "").strip() or None,
+        ladder_rungs=roster_cfg.get("ladder_rungs") or None,
+        ladder_far_tp_r=(
+            float(roster_cfg["ladder_far_tp_r"])
+            if roster_cfg.get("ladder_far_tp_r") is not None else None
+        ),
         log_dir="logs/wave5_demo_paper",
         health_monitor_interval_sec=5.0,
         max_reconnect_attempts=20,

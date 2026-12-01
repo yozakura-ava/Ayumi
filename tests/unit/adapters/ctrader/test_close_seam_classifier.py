@@ -70,6 +70,71 @@ def test_l2_setup_builds_controller_and_shadow_gate(tmp_path, monkeypatch):
     assert engine._reach_gate.observe_entry({"s": "x"}, 0.01) == "would_skip"
 
 
+# ── Card 42c968e7 arm: L1 registration + yaml rung override ─────────────
+
+
+def test_l1_variant_registered(tmp_path, monkeypatch):
+    """Owner default L1 (50% @+1R SL→entry; 25% @+3R SL→+1R; tail @5R)
+    must be selectable alongside L2 (owner ruling 2026-12-01 14:10Z)."""
+    from adapters.ctrader.ladder import L1_OWNER_CONFIG
+
+    engine, _feed, _closes = _build_live_engine(tmp_path, monkeypatch)
+    engine._config.ladder_variant = "L1"
+    engine._setup_ladder()
+    assert engine._ladder is not None
+    assert engine._ladder.config is L1_OWNER_CONFIG
+    assert [(r.trigger_r, r.close_pct, r.sl_r) for r in engine._ladder.config.rungs] == [
+        (1.0, 0.50, 0.0),
+        (3.0, 0.25, 1.0),
+    ]
+    assert engine._ladder.config.far_tp_r == 5.0
+
+
+def test_ladder_rung_yaml_override(tmp_path, monkeypatch):
+    """Roster-yaml ladder_rungs/ladder_far_tp_r override the variant's
+    rungs (rungs and percentages tunable per owner ruling)."""
+    engine, _feed, _closes = _build_live_engine(tmp_path, monkeypatch)
+    engine._config.ladder_variant = "L2"
+    engine._config.ladder_rungs = [
+        {"trigger_r": 0.8, "close_pct": 0.4, "sl_r": 0.1},
+        {"trigger_r": 2.0, "close_pct": 0.3, "sl_r": 0.8},
+    ]
+    engine._config.ladder_far_tp_r = 4.0
+    engine._setup_ladder()
+    cfg = engine._ladder.config
+    assert cfg.name == "L2"  # variant identity preserved
+    assert [(r.trigger_r, r.close_pct, r.sl_r) for r in cfg.rungs] == [
+        (0.8, 0.4, 0.1),
+        (2.0, 0.3, 0.8),
+    ]
+    assert cfg.far_tp_r == 4.0
+
+
+def test_ladder_rung_override_fail_loud_on_bad_pct(tmp_path, monkeypatch):
+    engine, _feed, _closes = _build_live_engine(tmp_path, monkeypatch)
+    engine._config.ladder_variant = "L1"
+    engine._config.ladder_rungs = [
+        {"trigger_r": 1.0, "close_pct": 0.7, "sl_r": 0.0},
+        {"trigger_r": 3.0, "close_pct": 0.6, "sl_r": 1.0},
+    ]
+    with pytest.raises(ValueError):
+        engine._setup_ladder()
+
+
+def test_ladder_rung_override_ignored_without_variant(tmp_path, monkeypatch):
+    """Engine-level gate: with variant None the setup guard never calls
+    _setup_ladder, so a stray override cannot arm anything (fail-loud
+    validation inside _setup_ladder rejects a None variant)."""
+    engine, _feed, _closes = _build_live_engine(tmp_path, monkeypatch)
+    engine._config.ladder_rungs = [{"trigger_r": 1.0, "close_pct": 0.5}]
+    # Mirror the engine's activation guard exactly:
+    if engine._config.ladder_variant is not None:
+        engine._setup_ladder()
+    assert engine._ladder is None
+    with pytest.raises(ValueError):
+        engine._setup_ladder()  # direct call with variant None fails loud
+
+
 # ── TERMINAL regression pins: the close-row path is unchanged ─────────────
 
 def test_disabled_ladder_full_close_releases_slot_and_writes_row(
