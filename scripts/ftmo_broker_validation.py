@@ -78,6 +78,51 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 OUTPUT_DIR = PROJECT_ROOT / "data" / "ftmo_broker_validation"
 RESULTS_FILE = OUTPUT_DIR / "results.json"
+# Card 008ddaa6: one JSONL ledger row per validation leg so residual
+# positions are explainable post-hoc (results.json alone was not enough).
+LEDGER_FILE = OUTPUT_DIR / "validation_ledger.jsonl"
+
+# ─── Close-verify contract (card 008ddaa6) ───────────────────────────
+# 2026-11-27 incident: alternating buy/sell legs on a hedging account
+# with NO close and NO close-verify left six residual positions that the
+# owner closed by hand. Contract now:
+#   * legs are FLAT BY CONSTRUCTION — one BUY and one SELL of the same
+#     volume per round, both closed before the next round; odd per-pair
+#     order shapes are refused loudly instead of silently truncated;
+#   * every fill gets protective SL/TP amended immediately (post-fill
+#     amend pattern of scripts/verify_demo_execution.py, card 0fa826ac);
+#     an amend failure closes the position defensively and fails loud;
+#   * after EVERY close, open positions are re-read (broker IPC
+#     positions() when the daemon answers, else the script's own session
+#     reconcile) and ANY residual on a tracked position id prints the
+#     exact residual row (ids masked, HR55) and raises
+#     ResidualPositionError — exit non-zero, never silent.
+PIP_SIZES = {"EURUSD": 0.0001, "GBPUSD": 0.0001, "USDJPY": 0.01, "XAUUSD": 0.1}
+DEFAULT_PIP_SIZE = 0.0001
+#: Protective offsets (card 0fa826ac pattern: fixed pips from fill price).
+DEFAULT_SL_PIPS = 300.0
+DEFAULT_TP_PIPS = 300.0
+#: verify via broker IPC read; reconcile fallback covers the validation
+#: posture where the daemon holds no session (RULE #1 gate let the run
+#: proceed precisely BECAUSE the daemon dial was proven unreachable).
+EXIT_RESIDUAL_POSITIONS = 9
+
+
+class ResidualPositionError(RuntimeError):
+    """A tracked position survived its close — residual exposure left."""
+
+
+def mask_id(value: Any) -> str:
+    """HR55 display form for ANY 6+ digit id (account/position/order).
+
+    5 digits or fewer pass through (test/synthetic ids stay readable);
+    6+ digits collapse to ``****`` + last 2 digits.
+    """
+    raw = str(value)
+    digits = raw.lstrip("+")
+    if digits.isdigit() and len(digits) >= 6:
+        return "****" + digits[-2:]
+    return raw
 
 # ─── FTMO credentials store (card 25030c8e) ──────────────────────────
 # Canonical FTMO validation credential store: key=value lines, mode 0600,
@@ -939,6 +984,155 @@ class FTMOBrokerSession:
             self._feed.stop()
             self._feed = None
 
+    # ── Close-verify / flat-leg surface (card 008ddaa6) ─────────────
+
+    async def execute_leg(
+        self,
+        pair: str,
+        side: str,
+        volume_lots: float,
+        condition: str,
+    ) -> tuple[OrderRecord, int | None]:
+        """Execute one leg and capture its position id from the fill path."""
+        record = await self.execute_market_order(pair=pair, side=side, volume_lots=volume_lots)
+        record.condition = condition
+        position_id: int | None = None
+        if record.status == "filled" and self._feed is not None:
+            try:
+                journal = self._feed.seam_journal()
+            except Exception:  # noqa: BLE001 — journal read is best-effort;
+                journal = []    # a missing id fails loud in the verify step.
+            for row in reversed(journal):
+                if (
+                    str(row.get("symbol", "")).upper() == pair.upper()
+                    and str(row.get("side", "")).upper() == side.upper()
+                    and str(row.get("status", "")).upper() == "FILLED"
+                    and row.get("position_id") is not None
+                ):
+                    position_id = int(row["position_id"])
+                    break
+        return record, position_id
+
+    def amend_protective_sl_tp(
+        self,
+        position_id: int,
+        pair: str,
+        side: str,
+        fill_price: float,
+    ) -> bool:
+        """Amend protective SL/TP post-fill (verify_demo_execution pattern).
+
+        Buy: SL below / TP above; sell inverted. Returns False when the
+        feed refuses/limits the amend — the caller must close defensively.
+        """
+        if self._feed is None:
+            raise RuntimeError("Broker session not connected — call connect() first")
+        pip = PIP_SIZES.get(pair.upper(), DEFAULT_PIP_SIZE)
+        sign = 1.0 if side.lower() == "buy" else -1.0
+        sl = fill_price - sign * DEFAULT_SL_PIPS * pip
+        tp = fill_price + sign * DEFAULT_TP_PIPS * pip
+        symbol_id = None
+        try:
+            symbol_id = self._feed.name_to_id().get(pair.upper())
+        except Exception:  # noqa: BLE001 — catalog is optional for the amend
+            symbol_id = None
+        ok = bool(self._feed.amend_sl_tp(position_id, sl, tp, symbol_id=symbol_id))
+        if ok:
+            logger.info(
+                "protective SL/TP amended on position %s (%s %s @ %s: sl=%.6f tp=%.6f)",
+                mask_id(position_id),
+                pair,
+                side,
+                fill_price,
+                sl,
+                tp,
+            )
+        return ok
+
+    def close_leg(self, position_id: int, pair: str, volume_lots: float) -> bool:
+        """Close one leg position at the same volume it opened with."""
+        if self._feed is None:
+            raise RuntimeError("Broker session not connected — call connect() first")
+        symbol_id = None
+        try:
+            symbol_id = self._feed.name_to_id().get(pair.upper())
+        except Exception:  # noqa: BLE001
+            symbol_id = None
+        ok = bool(self._feed.close_position(position_id, volume_lots, symbol_id=symbol_id))
+        logger.info("close_position(%s) %s -> %s", mask_id(position_id), pair, ok)
+        return ok
+
+    def read_open_positions(self) -> list[dict[str, Any]]:
+        """Read open positions: broker IPC first, own-session reconcile fallback.
+
+        The broker IPC read (card d6f9384d's fixed BrokerClient.positions()
+        — real symbol names, per-symbol lotSize volumes) is authoritative
+        when the daemon answers. In the validation posture the RULE #1 gate
+        let this run proceed precisely because the daemon dial was proven
+        unreachable — the script then owns the session, so its own feed
+        reconcile is the fallback read (same dict shape as the IPC rows).
+        """
+        rows = _daemon_positions()
+        if rows is not None:
+            return rows
+        if self._feed is None:
+            raise RuntimeError("Broker session not connected — call connect() first")
+        try:
+            positions = self._feed.reconcile()
+        except Exception as exc:  # noqa: BLE001 — a failed read must be loud
+            raise RuntimeError(
+                "close-verify position read failed on BOTH sources: broker IPC "
+                f"unreachable and reconcile raised {type(exc).__name__}: {exc}") from exc
+        return [
+            {
+                "position_id": getattr(p, "position_id", None),
+                "symbol": getattr(p, "symbol", None),
+                "side": getattr(p, "side", None),
+                "volume_lots": str(getattr(p, "volume_lots", "")),
+            }
+            for p in positions
+        ]
+
+    def close_verify(self, tracked_ids: list[int]) -> None:
+        """Fail loud if ANY position remains open after flat legs.
+
+        Legs are flat by construction, so after a close round ANY open
+        position on the account is residual exposure of this run —
+        tracked (a close that didn't land) or untracked (hedging drift,
+        the 2026-11-27 incident shape). Prints the exact residual rows
+        (ids masked, HR55) and raises ResidualPositionError — no silent
+        continuation, ever.
+        """
+        tracked = {int(pid) for pid in tracked_ids}
+        open_positions = self.read_open_positions()
+        if not open_positions:
+            return
+        residual = []
+        for row in open_positions:
+            try:
+                row_pid = int(row.get("position_id"))
+            except (TypeError, ValueError):
+                row_pid = None
+            residual.append((row_pid in tracked if row_pid is not None else False, row))
+        for is_tracked, row in residual:
+            logger.error(
+                "RESIDUAL POSITION (%s): position_id=%s symbol=%s side=%s volume_lots=%s",
+                "tracked-close-failed" if is_tracked else "unexpected-open",
+                mask_id(row.get("position_id")),
+                row.get("symbol"),
+                row.get("side"),
+                row.get("volume_lots"),
+            )
+        summary = "; ".join(
+            f"position_id={mask_id(r.get('position_id'))} symbol={r.get('symbol')} "
+            f"side={r.get('side')} volume_lots={r.get('volume_lots')}"
+            for _, r in residual
+        )
+        raise ResidualPositionError(
+            f"{len(residual)} residual position(s) remained open after close "
+            f"— MANUAL CLEANUP REQUIRED: {summary}"
+        )
+
 
 # ─── Utilities ───────────────────────────────────────────────────────
 
@@ -970,6 +1164,142 @@ def _classify_trigger(condition: str) -> str:
     if "session" in condition.lower():
         return "session_transition"
     return "unknown"
+
+
+def _daemon_positions() -> list[dict[str, Any]] | None:
+    """Best-effort broker IPC read of open positions (close-verify source).
+
+    Lazy-import seam (mirrors ``_broker_status_probe``; tests monkeypatch
+    this function — no real socket in tests). Returns the positions rows
+    when the daemon ANSWERS, ``None`` when the dial is PROVEN-unreachable
+    (``BrokerUnavailableError``/``OSError`` — the validation posture where
+    the script owns the session). Any answered-error raises — a silent
+    empty read could mask residual exposure.
+    """
+    try:
+        from ctrader_broker.client import BrokerClient
+        from ctrader_broker.errors import BrokerUnavailableError
+    except ImportError:
+        try:
+            from forex_bot.ctrader_broker.client import BrokerClient
+            from forex_bot.ctrader_broker.errors import BrokerUnavailableError
+        except ImportError:
+            return None
+    try:
+        payload = BrokerClient().positions()
+    except (BrokerUnavailableError, OSError):
+        return None
+    positions = payload.get("positions") if isinstance(payload, dict) else None
+    return list(positions) if isinstance(positions, list) else None
+
+
+def _append_ledger(rows: list[dict[str, Any]], ledger_path: Path | None = None) -> None:
+    """Append one JSONL row per validation leg (ids masked, HR55).
+
+    The ledger is the post-hoc explainability source for residual
+    positions — results.json alone was the 2026-11-27 blind spot.
+    """
+    if not rows:
+        return
+    ledger_path = ledger_path if ledger_path is not None else LEDGER_FILE
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(ledger_path, "a", encoding="utf-8") as f:
+        for row in rows:
+            masked = {
+                k: (mask_id(v) if k.endswith("_id") and v is not None else v)
+                for k, v in row.items()
+            }
+            f.write(json.dumps(masked, default=str) + "\n")
+    logger.info("Ledger rows appended to %s", ledger_path)
+
+
+async def _run_flat_legs(
+    session: FTMOBrokerSession,
+    pairs: list[str],
+    conditions: list[str],
+    orders_per_condition: int,
+) -> list[OrderRecord]:
+    """Flat-by-construction live legs (card 008ddaa6).
+
+    Per (condition, pair): exactly ``orders_per_condition // len(pairs)``
+    orders in BUY/SELL pairs of the SAME volume; each pair is opened,
+    protected (post-fill SL/TP amend), closed, and CLOSE-VERIFIED before
+    the next round. An odd per-pair shape is refused loudly BEFORE any
+    order — truncating an alternating loop is the 2026-11-27 defect.
+    """
+    per_pair = orders_per_condition // len(pairs)
+    if per_pair % 2 != 0:
+        raise RuntimeError(
+            f"odd per-pair order shape: {orders_per_condition} orders over "
+            f"{len(pairs)} pair(s) = {per_pair} per pair — alternating legs "
+            "would leave a NET RESIDUAL position; use an even shape"
+        )
+    rounds = per_pair // 2
+    orders: list[OrderRecord] = []
+    ledger_rows: list[dict[str, Any]] = []
+
+    for condition in conditions:
+        logger.info("Executing orders for condition: %s", condition)
+        for pair in pairs:
+            for _ in range(rounds):
+                legs: list[tuple[OrderRecord, int | None]] = []
+                for side in ("buy", "sell"):
+                    record, position_id = await session.execute_leg(
+                        pair=pair, side=side, volume_lots=DEFAULT_LOT_SIZE,
+                        condition=condition,
+                    )
+                    if record.status != "filled" or position_id is None:
+                        # A half-open leg is residual exposure by definition.
+                        raise RuntimeError(
+                            f"leg not filled cleanly: {pair} {side} status="
+                            f"{record.status} position_id={position_id!r} — "
+                            "refusing to continue with a possibly-naked leg"
+                        )
+                    if not session.amend_protective_sl_tp(
+                        position_id, pair, side, record.fill_price
+                    ):
+                        logger.error(
+                            "protective SL/TP amend failed on %s (%s) — closing "
+                            "defensively", mask_id(position_id), pair,
+                        )
+                        session.close_leg(position_id, pair, DEFAULT_LOT_SIZE)
+                        raise RuntimeError(
+                            f"protective SL/TP amend failed on position "
+                            f"{mask_id(position_id)} ({pair} {side}) — closed "
+                            "defensively; run refused"
+                        )
+                    legs.append((record, position_id))
+                    await asyncio.sleep(0.5)  # Throttle
+
+                for _record, position_id in legs:
+                    if not session.close_leg(position_id, pair, DEFAULT_LOT_SIZE):
+                        raise RuntimeError(
+                            f"close failed for position {mask_id(position_id)} "
+                            f"({pair}) — refusing; close-verify will confirm"
+                        )
+                # Close-verify after EVERY leg-pair close (read-only).
+                session.close_verify([pid for _, pid in legs])
+
+                for record, position_id in legs:
+                    orders.append(record)
+                    ledger_rows.append(
+                        {
+                            "timestamp": record.timestamp,
+                            "condition": condition,
+                            "pair": pair,
+                            "side": record.side,
+                            "position_id": position_id,
+                            "fill_price": record.fill_price,
+                            "slippage_pips": record.slippage_pips,
+                            "spread_pips_at_execution": record.spread_pips_at_execution,
+                            "volume_lots": record.volume_lots,
+                            "status": record.status,
+                            "closed": True,
+                            "close_verified": True,
+                        }
+                    )
+    _append_ledger(ledger_rows)
+    return orders
 
 
 def _write_results(result: ValidationResult, output_path: Path) -> None:
@@ -1033,21 +1363,11 @@ async def run_validation(
             validate_live_seams()
             await session.connect(pairs=pairs)
 
-            for condition in conditions:
-                logger.info("Executing orders for condition: %s", condition)
-                for pair in pairs:
-                    for i in range(orders_per_condition // len(pairs) + 1):
-                        side = "buy" if i % 2 == 0 else "sell"
-                        record = await session.execute_market_order(
-                            pair=pair,
-                            side=side,
-                            volume_lots=DEFAULT_LOT_SIZE,
-                        )
-                        record.condition = condition
-                        orders.append(record)
-                        await asyncio.sleep(0.5)  # Throttle
+            orders = await _run_flat_legs(session, pairs, conditions, orders_per_condition)
 
-                    # Sample spreads between order batches
+            # Sample spreads between order batches (post-legs, still live)
+            for condition in conditions:
+                for pair in pairs:
                     samples = await session.sample_spread(pair, spread_sampling_duration)
                     for s in samples:
                         s.condition = condition
