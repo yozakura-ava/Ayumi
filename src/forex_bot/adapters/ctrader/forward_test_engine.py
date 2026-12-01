@@ -79,9 +79,11 @@ from .order_manager import PositionSizeConfig
 from .paper_trader import PaperTrader
 from .ladder import (
     CLOSE_TERMINAL,
+    L1_OWNER_CONFIG,
     L2_DEFAULT_CONFIG,
     LadderConfig,
     LadderController,
+    LadderRung,
     ReachGateShadow,
 )
 from .position_monitor import PositionMonitor
@@ -277,6 +279,14 @@ class ForwardTestConfig:
     # executors wire at certification time; without them the controller
     # classifies + logs only (no live behavior change, AC3).
     ladder_variant: Optional[str] = None
+    # Card 42c968e7 arm (owner ruling 2026-12-01 14:10Z): optional per-cell
+    # rung override from the roster yaml. ``ladder_rungs`` is a list of
+    # {trigger_r, close_pct, sl_r} dicts replacing the selected variant's
+    # rungs (LadderConfig invariants re-validated fail-loud);
+    # ``ladder_far_tp_r`` overrides the tail TP level. Both require
+    # ladder_variant to be set; ignored otherwise.
+    ladder_rungs: Optional[list] = None
+    ladder_far_tp_r: Optional[float] = None
     # ── Per-account routing (card 3ebc5f12) ──────────────────────────────
     # Broker account this roster trades on: a slot alias token
     # (``ACCT_SLOT_*``) or a numeric account id. ``None`` keeps the
@@ -1442,12 +1452,38 @@ class ForwardTestEngine:
         (design §6.5): it observes entries and blocks nothing.
         """
         variant = self._config.ladder_variant
-        configs = {"L2": L2_DEFAULT_CONFIG}
+        configs = {"L1": L1_OWNER_CONFIG, "L2": L2_DEFAULT_CONFIG}
         if variant not in configs:
             raise ValueError(
                 f"unknown ladder_variant {variant!r} — supported: {sorted(configs)}"
             )
         ladder_config: LadderConfig = configs[variant]
+        # Card 42c968e7 (owner ruling 2026-12-01): rungs/percentages/far-TP
+        # overridable per cell from the roster yaml. Validation is LadderConfig
+        # itself — a bad override raises before the controller is built.
+        if self._config.ladder_rungs:
+            rungs = tuple(
+                LadderRung(
+                    trigger_r=float(r["trigger_r"]),
+                    close_pct=float(r["close_pct"]),
+                    sl_r=float(r.get("sl_r", 0.0)),
+                )
+                for r in self._config.ladder_rungs
+            )
+            far_tp = (
+                float(self._config.ladder_far_tp_r)
+                if self._config.ladder_far_tp_r is not None
+                else ladder_config.far_tp_r
+            )
+            ladder_config = LadderConfig(
+                name=ladder_config.name, rungs=rungs, far_tp_r=far_tp
+            )
+            logger.info(
+                "ladder rung override applied for variant %s: %s far_tp_r=%s",
+                variant,
+                [(r.trigger_r, r.close_pct, r.sl_r) for r in rungs],
+                far_tp,
+            )
 
         def _slice_closer(position_id: str, volume: float) -> bool:
             feed = getattr(self, "_market_feed", None)
