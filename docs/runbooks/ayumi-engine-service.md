@@ -1,8 +1,19 @@
 # ayumi-engine service runbook (production checkout: /home/<user>/services/ayumi-engine)
 
-> DRAFT — card 7f28ef3c relocation r2, 2026-11-20. Awaiting orchestrator approval/merge.
+> LIVE — clone-swap flip completed 2026-12-01 (card 86a4184e; PRs #30/#32).
+> Supersedes the 2026-11-20 relocation draft below where they differ.
 
-## Production layout
+## Production layout (current, 2026-12-01)
+
+- **Checkout:** `/home/ava-agent/services/ayumi-engine` is a **direct clone of
+  `origin/main`** (flip completed 2026-12-01). Deploy = `git fetch` +
+  `git merge --ff-only` + roster restart. Rollback tree:
+  `ayumi-engine.bak-20261201`. NEVER deploy individual cards outside the
+  weekly Wednesday dist-release windows (Tomoe-only, Craig present).
+- Residue from the flip (dev-checkout alignment D3, watchdog re-point,
+  placeholder copies): card `2b99e705-ed1a-41ba-9697-345b678acf30`.
+
+## Production layout (2026-11-20 relocation, historical)
 
 - **Unit:** user unit `~/.config/systemd/user/ayumi-engine.service` (always `systemctl --user`, never bare `systemctl`).
 - **Checkout:** `/home/<user>/services/ayumi-engine` @ `761445b5` (relocated 2026-11-20 00:00:58Z from `projects/Ayumi/wt/36b7e91f-service`).

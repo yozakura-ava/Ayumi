@@ -1,5 +1,15 @@
 # demo-roster-deploy — ayumi-demo-roster.service (card 5f367c7c)
 
+> **2026-12-01 update (deploy flip, card 86a4184e / PRs #30/#32):** the
+> service checkout is now `/home/ava-agent/services/ayumi-engine`, a direct
+> clone of `origin/main` — deploy = fetch + `--ff-only` + roster restart
+> (see `docs/runbooks/ayumi-engine-service.md`). The pre-flip
+> `wt/36b7e91f-service` fast-forward path below is historical. Both rosters
+> are LIVE as of 2026-12-01 (@468***02 / @4973***6); the 2026-11-18
+> credential-gate block below is RESOLVED (bindings verified). Live rosters
+> still run pre-PartB code until the Wed 2026-12-02 deploy window lands the
+> `e60dda8c` lineage.
+
 User-scope systemd service (`systemctl --user`) running
 `src/forex_bot/run_wave5_paper_demo.py` WITHOUT `--dry-run`: REAL order
 execution on the cTrader DEMO account ACCT_SLOT_A (owner directive
@@ -12,7 +22,7 @@ ruling 2026-11-17T17:15Z). NOT via cpu_guard.
 | | |
 |---|---|
 | Unit | `deploy/systemd/ayumi-demo-roster.service` (user scope) |
-| Checkout | service worktree `wt/36b7e91f-service` fast-forwarded to merged main (same pattern as ayumi-engine.service) |
+| Checkout | `/home/ava-agent/services/ayumi-engine` = `origin/main` (clone-swap flip 2026-12-01; pre-flip: worktree `wt/36b7e91f-service` ff'd to merged main) |
 | Entry | `python -m run_wave5_paper_demo --config /home/<user>/projects/Ayumi/config/engines/slot-a/demo-roster.yaml` (PYTHONPATH=`<repo>/src/forex_bot:<repo>/src`) |
 | Roster config | `config/engines/slot-a/demo-roster.yaml` (schema `demo_roster_v1`; cap, transport, params all owner-adjustable there) |
 | Credentials | canonical store `/home/<user>/projects/Ayumi/data/.credentials` via `AYUMI_BROKER_ROOT` (RULE #2, card a5f8db22/C1); no secrets in the unit |
