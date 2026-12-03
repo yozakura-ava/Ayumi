@@ -412,3 +412,126 @@ def test_release_late_calls_helper_in_filled_branch():
         "_release_late must invoke _register_blend_position_mapping — "
         "this is the audit §5.4 fix for the late-fill race."
     )
+
+
+# ---------------------------------------------------------------------------
+# Startup rehydration (card 25059e0b-fbd0-4fb7-a71d-80ce0c480227)
+# ---------------------------------------------------------------------------
+
+
+def _rehydrate_runner(sizer_snapshot=None, sizer=None):
+    """BlendForwardTestRunner with __init__ bypassed; rehydrate surface only."""
+    from collections import deque
+
+    from forex_bot.forward_test.blend_runner import BlendForwardTestRunner
+
+    with patch.object(BlendForwardTestRunner, "__init__", return_value=None):
+        runner = BlendForwardTestRunner.__new__(BlendForwardTestRunner)
+    runner._open_positions = {}
+    runner._position_id_to_signal_id = {}
+    runner._signal_id_to_position_id = {}
+    runner._unmapped_signal_ids = deque()
+    runner._mapped_signal_ids = set()
+    if sizer is None:
+        from types import SimpleNamespace as NS
+
+        sizer = NS(open_positions=sizer_snapshot or {})
+    runner._sizer = sizer
+    return runner
+
+
+def _rehydrate_position(pid="11"):
+    from types import SimpleNamespace as NS
+
+    return NS(position_id=pid, symbol="USDJPY")
+
+
+class TestRehydrateOpenPositions:
+    def test_rebuilds_entries_and_maps_with_seeded_keys(self):
+        runner = _rehydrate_runner(sizer_snapshot={"seeded_11": 25.0})
+
+        result = runner.rehydrate_open_positions([_rehydrate_position("11")])
+
+        assert result == {"rebuilt": 1, "skipped": 0, "errors": 0}
+        tracked = runner._open_positions["seeded_11"]
+        assert tracked["risk_amount"] == 25.0
+        assert tracked["rehydrated"] is True
+        assert runner._position_id_to_signal_id["11"] == "seeded_11"
+        assert runner._signal_id_to_position_id["seeded_11"] == "11"
+        assert "seeded_11" in runner._mapped_signal_ids
+
+    def test_double_rehydrate_is_idempotent(self):
+        runner = _rehydrate_runner(sizer_snapshot={"seeded_11": 25.0})
+        runner.rehydrate_open_positions([_rehydrate_position("11")])
+
+        result = runner.rehydrate_open_positions([_rehydrate_position("11")])
+
+        assert result == {"rebuilt": 0, "skipped": 1, "errors": 0}
+        assert len(runner._open_positions) == 1
+
+    def test_live_mapped_position_is_skipped(self):
+        runner = _rehydrate_runner()
+        runner._position_id_to_signal_id["11"] = "TTC_123.0"
+
+        result = runner.rehydrate_open_positions([_rehydrate_position("11")])
+
+        assert result["skipped"] == 1
+        assert "seeded_11" not in runner._open_positions
+
+    def test_missing_sizer_seed_still_rebuilds_with_zero_risk(self):
+        runner = _rehydrate_runner(sizer_snapshot={})
+
+        result = runner.rehydrate_open_positions([_rehydrate_position("42")])
+
+        assert result == {"rebuilt": 1, "skipped": 0, "errors": 0}
+        assert runner._open_positions["seeded_42"]["risk_amount"] == 0.0
+
+    def test_missing_id_is_counted_not_fatal(self):
+        from types import SimpleNamespace as NS
+
+        runner = _rehydrate_runner()
+
+        result = runner.rehydrate_open_positions([NS(position_id=None), NS()])
+
+        assert result["errors"] == 2
+        assert result["rebuilt"] == 0
+
+    def test_empty_positions_is_clean_noop(self):
+        runner = _rehydrate_runner()
+
+        assert runner.rehydrate_open_positions([]) == {
+            "rebuilt": 0, "skipped": 0, "errors": 0,
+        }
+        assert runner.rehydrate_open_positions(None) == {
+            "rebuilt": 0, "skipped": 0, "errors": 0,
+        }
+
+    def test_composes_with_sizer_without_corrupting_it(self):
+        """The blend pass must never re-register or mutate sizer state —
+        reconcile_with_broker already seeded ``seeded_{position_id}`` keys."""
+        sizer = MagicMock()
+        sizer.open_positions = {"seeded_11": 25.0}
+        runner = _rehydrate_runner(sizer=sizer)
+
+        runner.rehydrate_open_positions([_rehydrate_position("11")])
+        runner.rehydrate_open_positions([_rehydrate_position("11")])
+
+        sizer.register.assert_not_called()
+        sizer.reconcile_with_broker.assert_not_called()
+        sizer.cancel.assert_not_called()
+
+    def test_per_position_failure_is_non_fatal(self):
+        from types import SimpleNamespace as NS
+
+        class BadStr:
+            def __str__(self):
+                raise ValueError("unreadable")
+
+        runner = _rehydrate_runner(sizer_snapshot={})
+        # An id whose str() raises exercises the per-position guard.
+        result = runner.rehydrate_open_positions(
+            [NS(position_id=BadStr()), _rehydrate_position("12")]
+        )
+
+        assert result["rebuilt"] == 1
+        assert result["errors"] == 1

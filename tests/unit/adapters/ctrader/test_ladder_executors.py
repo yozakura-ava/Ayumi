@@ -442,3 +442,126 @@ def test_pending_legs_persist_at_send_and_block_refire_after_restart():
     assert c3.state("1001").pending_amend is not None
     _tick(c3, bid=100.2, ask=100.25)  # amend lane retries and lands
     assert c3.state("1001").sl_r == pytest.approx(0.0)
+
+
+# ── startup rehydration (card 25059e0b-fbd0-4fb7-a71d-80ce0c480227) ───────
+
+
+def _rehydrate_engine(controller, blend_runner=None):
+    """Engine with ``__init__`` bypassed; only the rehydrate surface is live."""
+    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine
+
+    with patch.object(ForwardTestEngine, "__init__", return_value=None):
+        engine = ForwardTestEngine.__new__(ForwardTestEngine)
+    engine._ladder = controller
+    engine._blend_runner = blend_runner
+    return engine
+
+
+def _broker_position(pid="1001", entry=100.0, sl=99.0, direction=None, vol=1.0):
+    from forex_bot.core.types import TradeDirection
+
+    return SimpleNamespace(
+        position_id=pid,
+        entry_price=entry,
+        stop_loss=sl,
+        direction=direction if direction is not None else TradeDirection.LONG,
+        volume=vol,
+    )
+
+
+def test_rehydrate_registers_unmanaged_position_geometry():
+    from forex_bot.adapters.ctrader.ladder import L1_OWNER_CONFIG
+
+    c = LadderController(L1_OWNER_CONFIG, None, None)
+    engine = _rehydrate_engine(c)
+    engine._rehydrate_startup_positions([_broker_position()])
+
+    assert c.is_managed("1001")
+    state = c._states["1001"]
+    assert state.entry_price == 100.0
+    assert state.risk_dist == 1.0
+    assert state.side == "long"
+    assert state.original_volume == 1.0
+
+
+def test_rehydrate_is_idempotent_and_preserves_remaining_volume():
+    from forex_bot.adapters.ctrader.ladder import L1_OWNER_CONFIG
+
+    c = LadderController(L1_OWNER_CONFIG, None, None)
+    engine = _rehydrate_engine(c)
+    engine._rehydrate_startup_positions([_broker_position()])
+    # Simulate partial progress: TP1 slice already closed.
+    c._states["1001"].remaining_volume = 0.5
+
+    engine._rehydrate_startup_positions([_broker_position()])
+
+    assert c._states["1001"].remaining_volume == 0.5
+    assert c._states["1001"].original_volume == 1.0
+
+
+def test_rehydrate_skips_already_managed_positions():
+    from forex_bot.adapters.ctrader.ladder import L1_OWNER_CONFIG
+
+    c = LadderController(L1_OWNER_CONFIG, None, None)
+    c.register("1001", 50.0, 5.0, "short", 2.0)
+    engine = _rehydrate_engine(c)
+
+    engine._rehydrate_startup_positions([_broker_position()])
+
+    state = c._states["1001"]
+    assert state.entry_price == 50.0
+    assert state.side == "short"
+
+
+def test_rehydrate_bad_geometry_falls_back_without_registering():
+    from forex_bot.adapters.ctrader.ladder import L1_OWNER_CONFIG
+
+    c = LadderController(L1_OWNER_CONFIG, None, None)
+    engine = _rehydrate_engine(c)
+    bad = [
+        _broker_position(pid="2001", sl=None),
+        _broker_position(pid="2002", entry=0.0),
+        _broker_position(pid="2003", vol=0.0),
+        _broker_position(pid="abc"),
+        _broker_position(pid="0"),
+        _broker_position(pid=""),
+    ]
+    engine._rehydrate_startup_positions(bad)
+
+    assert not any(c.is_managed(p) for p in ("2001", "2002", "2003", "abc"))
+
+
+def test_rehydrate_delegates_blend_and_swallows_blend_failure():
+    from forex_bot.adapters.ctrader.ladder import L1_OWNER_CONFIG
+    from unittest.mock import MagicMock
+
+    c = LadderController(L1_OWNER_CONFIG, None, None)
+    blend = MagicMock()
+    blend.rehydrate_open_positions.side_effect = RuntimeError("boom")
+    engine = _rehydrate_engine(c, blend_runner=blend)
+    positions = [_broker_position()]
+
+    engine._rehydrate_startup_positions(positions)  # must not raise
+
+    blend.rehydrate_open_positions.assert_called_once_with(positions)
+    assert c.is_managed("1001")
+
+
+def test_rehydrate_no_ladder_no_blend_is_clean_noop():
+    engine = _rehydrate_engine(None, blend_runner=None)
+    engine._rehydrate_startup_positions([_broker_position()])  # must not raise
+
+
+def test_rehydrate_source_has_no_write_order_ipc():
+    """AC2 lock: the rehydrate path must contain ZERO write-order calls."""
+    import inspect
+    import re
+
+    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine
+    from forex_bot.forward_test.blend_runner import BlendForwardTestRunner
+
+    src_a = inspect.getsource(ForwardTestEngine._rehydrate_startup_positions)
+    src_b = inspect.getsource(BlendForwardTestRunner.rehydrate_open_positions)
+    for src in (src_a, src_b):
+        assert not re.search(r"amend|close_position|modify|new_order", src)
