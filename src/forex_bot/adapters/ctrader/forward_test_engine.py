@@ -1713,6 +1713,33 @@ class ForwardTestEngine:
                 logger.exception("ladder slice close failed for %s", position_id)
                 return False
 
+        # c25adf0c Rework 2: startup placeholder-symbol resolver. Built
+        # lazily on first need; configured symbols come from the engine
+        # config. A broken import/init disables resolution (fail-closed
+        # as before) without touching startup.
+        _resolver = None
+        _resolver_broken = False
+
+        def _get_resolver():
+            nonlocal _resolver, _resolver_broken
+            if _resolver is None and not _resolver_broken:
+                try:
+                    from adapters.ctrader.placeholder_symbol_resolver import (
+                        PlaceholderSymbolResolver,
+                    )
+
+                    _resolver = PlaceholderSymbolResolver(
+                        getattr(self, "_market_feed", None),
+                        getattr(self._config, "symbols", None) or [],
+                    )
+                except Exception:  # noqa: BLE001 — resolver is an enhancer, never a startup blocker
+                    logger.exception(
+                        "placeholder-symbol resolver init failed — amend "
+                        "stays fail-closed without it"
+                    )
+                    _resolver_broken = True
+            return _resolver
+
         def _sl_amender(position_id: str, sl: float, tp: float) -> bool:
             feed = getattr(self, "_market_feed", None)
             amender = getattr(feed, "amend_sl_tp", None)
@@ -1720,8 +1747,10 @@ class ForwardTestEngine:
                 return False
             # c25adf0c (d23d3180 pattern): the pid may be rehydrated — no
             # order event this run — so the feed has no tracked symbol.
-            # ONE read-only reconcile lookup for this pid; on empty/placeholder
-            # symbol or lookup failure: fail closed LOUD, retry next tick.
+            # Fallback chain (Rework 2 design, binding): ladder-state
+            # symbol (real) → resolver cache → reconcile row (if real) →
+            # resolver (placeholder row only). On empty/placeholder symbol
+            # or lookup failure: fail closed LOUD, retry next tick.
             symbol: str | None = None
             direction = None
             _tracked = getattr(feed, "_tracked_positions", None)
@@ -1738,6 +1767,15 @@ class ForwardTestEngine:
                         symbol = known
                         direction = entry.get("direction")
             if symbol is None:
+                resolver = _get_resolver()
+                if resolver is not None:
+                    cached_symbol, cached_dir, cache_stale = resolver.cached(
+                        position_id
+                    )
+                    if cached_symbol and not cache_stale:
+                        symbol = cached_symbol
+                        direction = cached_dir
+            if symbol is None:
                 try:
                     for row in (feed.reconcile_positions() or []):
                         if str(row.get("position_id")) == str(position_id):
@@ -1746,11 +1784,39 @@ class ForwardTestEngine:
                                     and not row_sym.upper().startswith("SYMBOL_")):
                                 symbol = row_sym
                                 direction = row.get("direction")
+                            elif row_sym:
+                                # Placeholder row: honor any symbol_id flip
+                                # a later reconcile observed for this pid.
+                                resolver = _get_resolver()
+                                if resolver is not None:
+                                    try:
+                                        resolver.invalidate(
+                                            position_id,
+                                            observed_symbol_id=row.get("symbol_id"),
+                                            observed_symbol=row_sym or None,
+                                        )
+                                    except (TypeError, ValueError):
+                                        pass
                             break
                 except Exception:  # noqa: BLE001 — lookup failure retries next tick
                     logger.exception(
                         "ladder SL amend symbol lookup failed for %s", position_id
                     )
+            if symbol is None:
+                # Placeholder row and no cache entry → trigger the
+                # resolver (bounded: once per pid per backoff window).
+                resolver = _get_resolver()
+                if resolver is not None:
+                    try:
+                        symbol = resolver.resolve(position_id)
+                        if symbol and not direction:
+                            _, direction, _stale = resolver.cached(position_id)
+                    except Exception:  # noqa: BLE001 — resolution failure retries after backoff
+                        logger.exception(
+                            "placeholder-symbol resolution failed for %s",
+                            position_id,
+                        )
+                        symbol = None
             if not symbol:
                 logger.critical(
                     "ladder SL amend for %s (sl=%s tp=%s): symbol UNKNOWN "
