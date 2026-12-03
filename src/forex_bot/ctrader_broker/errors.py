@@ -50,6 +50,18 @@ class BrokerBadRequestError(BrokerError):
     code = "E_BAD_REQUEST"
 
 
+class WrongSideSLRefused(BrokerBadRequestError):
+    """Amend refused by the protective-side gate (card 0afb8779): the
+    request is well-formed, but the SL/TP would sit on the LOSING side of
+    the current ref price (buy: sl < ref, tp > ref; sell: sl > ref,
+    tp < ref). Structured, NOT free-text: the wire envelope carries
+    ``E_WRONG_SIDE`` so the ladder can classify a price-side refusal and
+    back off until a fresh ref price permits the level (or the back-off
+    timer elapses) instead of retrying every tick."""
+
+    code = "E_WRONG_SIDE"
+
+
 class BrokerNotConnectedError(BrokerError):
     """Broker-side: the cTrader session is not operational for this request.
 

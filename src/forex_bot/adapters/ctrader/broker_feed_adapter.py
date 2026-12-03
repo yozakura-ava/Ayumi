@@ -42,7 +42,7 @@ from typing import Any, Callable, Optional
 from ctrader_broker import BrokerClient, BrokerError, BrokerFeedClient
 from ctrader_broker.client import account_binding_ok
 from ctrader_broker.config import default_socket_path
-from ctrader_broker.errors import BrokerProtocolError
+from ctrader_broker.errors import BrokerProtocolError, WrongSideSLRefused
 
 from .market_data_feed import SymbolInfo, Tick
 from .models import Order, OrderStatus, OrderType, TradeDirection
@@ -1120,6 +1120,21 @@ class BrokerSpotFeed:
                         "%s (sl=%s tp=%s): %r", position_id, sl, tp, result,
                     )
                 return ok
+            except WrongSideSLRefused:
+                raise  # card 0afb8779: typed, never swallowed
+            except BrokerProtocolError as exc:
+                # card 0afb8779: a wrong-side refusal crosses the wire as
+                # E_WRONG_SIDE — re-typed HERE (structured error_code,
+                # never message sniffing) so the ladder can classify the
+                # refusal as PRICE-SIDE and back off. Everything else
+                # keeps the fail-loud log + False contract.
+                if str(getattr(exc, "error_code", "") or "") == "E_WRONG_SIDE":
+                    raise WrongSideSLRefused(str(exc)) from exc
+                logger.error(
+                    "BrokerSpotFeed.amend_sl_tp failed for %s: %r",
+                    position_id, exc,
+                )
+                return False
             except Exception as exc:  # noqa: BLE001 — fail-closed, retried by caller
                 logger.error(
                     "BrokerSpotFeed.amend_sl_tp failed for %s: %r",

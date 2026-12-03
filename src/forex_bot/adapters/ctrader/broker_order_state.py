@@ -102,7 +102,7 @@ from ctrader_open_api.protobuf import Protobuf
 # not E_INTERNAL. Import direction adapters → ctrader_broker.errors is
 # safe: errors.py is stdlib-only and the fail-closed confinement guard
 # (test_failclosed) restricts the REVERSE direction only.
-from ctrader_broker.errors import BrokerBadRequestError
+from ctrader_broker.errors import BrokerBadRequestError, WrongSideSLRefused
 
 logger = logging.getLogger("ayumi.broker.broker_order_state")
 
@@ -778,7 +778,10 @@ class SessionOrderApi:
 
         for _name, _value in (("sl", sl), ("tp", tp)):
             if _value is not None and not _protective(_name, float(_value)):
-                raise BrokerBadRequestError(
+                # card 0afb8779: a PRICE-SIDE refusal is typed, not
+                # free-text — the wire envelope carries E_WRONG_SIDE so
+                # the ladder can back off instead of retrying per tick.
+                raise WrongSideSLRefused(
                     f"wrong-side {_name} refused for position {pid} "
                     f"(side={side_name}, {_name}={_value}, "
                     f"ref_price={ref_price}) — placing it would move "
