@@ -538,6 +538,11 @@ def _real_feed_with_ipc(positions_row, deals_rows):
         raise AssertionError(f"unexpected IPC method {method}")
 
     feed._client.request.side_effect = _ipc
+    # card c25adf0c iteration 5: the resolver prefers a typed
+    # deals_history method when present — these tests pin the RAW
+    # deals-history wire path (request()-only, R3 limit bounds), so
+    # explicitly null the typed attr the MagicMock would auto-create.
+    feed._client.deals_history = None
     return feed, ipc_calls
 
 
@@ -758,6 +763,89 @@ def test_cached_path_one_deals_history_call_no_per_tick_repeats(tmp_path):
         assert eng._ladder_amend_executor("777", 154.0, 157.0) is True
     assert sum(1 for m, _ in ipc_calls if m == "deals-history") == 1
     assert feed._client.fetch_trendbars.call_count == 2
+
+
+# ── card c25adf0c iteration 5 hotfix: raw request()-only client surface ───
+
+
+class _RequestOnlyClient:
+    """Mimics the DEPLOYED BrokerFeedClient IPC surface: ONLY request().
+    No fetch_trendbars / deals_history typed methods at all — attribute
+    access raises AttributeError, exactly like production."""
+
+    def __init__(self, dispatch):
+        self._dispatch = dispatch
+        self.calls: list[tuple] = []
+
+    def request(self, method, params=None, *, timeout_s=None):
+        self.calls.append((method, params, timeout_s))
+        return self._dispatch(method, params)
+
+
+def test_resolver_request_only_client_resolves_identically(tmp_path):
+    """Resolver driven through a client exposing ONLY request() must
+    resolve identically to the typed path: raw 'deals-history' +
+    'fetch-trendbars' wire shapes, limits bounded, amend carries the
+    resolved symbol's ref price."""
+    positions_row = {
+        "position_id": "777", "symbol": "SYMBOL_4", "side": "BUY",
+        "volume_lots": "1.0", "entry_price": "155.0", "sl": None,
+        "tp": None, "open_time": None,
+    }
+    feed, _typed_ipc = _real_feed_with_ipc(positions_row, [])
+    deal = _deals_symbol_setup(feed)
+    exec_s = (int(time.time() * 1000) - 120_000) // 1000
+    raw_calls: list[tuple] = []
+    ipc_calls: list[tuple] = []
+
+    def _dispatch(method, params):
+        raw_calls.append((method, params))
+        ipc_calls.append((method, params))
+        if method == "positions":
+            return {"positions": [positions_row]}
+        if method == "deals-history":
+            return {"deals": [deal], "count": 1, "has_more": False,
+                    "next_from_ms": None, "next_deal_id": None, "as_of": ""}
+        if method == "fetch-trendbars":
+            sym = params["symbol"]
+            if sym == "USDJPY":
+                bar = _trendbar(sym, exec_s - 60, 154.5, 155.3, 155.1)
+            else:
+                bar = _trendbar(sym, exec_s - 60, 1.0800, 1.0900, 1.0850)
+            return bar
+        if method == "amend-position":
+            return {"status": "submitted", "error_code": None}
+        raise AssertionError(method)
+
+    raw_client = _RequestOnlyClient(_dispatch)
+    feed._client = raw_client
+    feed.get_tick = lambda name: types.SimpleNamespace(bid=155.0, ask=155.02)
+
+    eng = _resolver_engine(tmp_path, feed, ["EURUSD", "USDJPY"])
+    assert eng._ladder_amend_executor("777", 154.0, 157.0) is True
+
+    # resolved identically: amend went out with the resolved symbol
+    amend_params = [p for m, p in ipc_calls if m == "amend-position"]
+    assert len(amend_params) == 1
+    assert amend_params[0]["ref_price"] == pytest.approx(155.0)
+    assert feed._tracked_positions[777]["symbol"] == "USDJPY"
+    # exactly one deals-history request, bounded limit 1..100
+    deals_reqs = [p for m, p in raw_calls if m == "deals-history"]
+    assert len(deals_reqs) == 1
+    assert 1 <= deals_reqs[0]["limit"] <= 100
+    assert set(deals_reqs[0]) == {"from_ms", "to_ms", "limit"}
+    # ONE fetch-trendbars request per configured symbol, frozen wire shape
+    tb_reqs = [p for m, p in raw_calls if m == "fetch-trendbars"]
+    assert sorted(p["symbol"] for p in tb_reqs) == ["EURUSD", "USDJPY"]
+    for p in tb_reqs:
+        assert set(p) == {"symbol", "timeframe", "start_ts", "end_ts", "limit"}
+        assert 1 <= p["limit"] <= 500
+        assert p["timeframe"] == "M1"
+        assert p["start_ts"] < p["end_ts"]
+    # NO typed-method attribute access ever happened (would AttributeError
+    # on the real BrokerFeedClient): raw request() carried everything
+    assert not hasattr(raw_client, "fetch_trendbars")
+    assert not hasattr(raw_client, "deals_history")
 
 
 def test_is_placeholder_symbol_matrix():

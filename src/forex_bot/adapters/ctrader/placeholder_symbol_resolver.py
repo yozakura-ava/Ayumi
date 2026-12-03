@@ -67,6 +67,13 @@ DEALS_PAGE_LIMIT = 100
 #: (including the first) per resolve attempt.
 DEALS_MAX_PAGES = 3
 
+#: One fetch-trendbars PAGE limit. Mirrors the frozen wire contract's
+#: ``protocol.MAX_TRENDBARS_PER_PAGE`` (500) — the broker hard-validates
+#: limit in 1..500. The resolver serves ONE page per symbol per attempt
+#: (bounded exactly like the typed client path with ``max_pages=1``);
+#: ``has_more`` continuation is deliberately NOT followed.
+TRENDBARS_PAGE_LIMIT = 500
+
 #: A cached pairing is re-validated against a fresh reconcile row at
 #: most once per this interval (bounded — never per-tick IPC).
 CACHE_REVALIDATE_S = 60.0
@@ -274,9 +281,49 @@ class PlaceholderSymbolResolver:
 
     def _latest_deal(self, client: Any, key: int) -> Optional[dict[str, Any]]:
         """Bounded read-only deals-history paging (≤ DEALS_MAX_PAGES pages
-        of DEALS_PAGE_LIMIT ≤ 100 each), filtered to the pid."""
+        of DEALS_PAGE_LIMIT ≤ 100 each), filtered to the pid.
+
+        Works against BOTH client surfaces: a typed client exposing
+        ``deals_history`` (auto-paging, one merged call), and a raw
+        ``request(method, params)``-only client (manual keyset paging
+        under the frozen deals-history wire contract).
+        """
         to_ms = int(time.time() * 1000)
         from_ms = to_ms - DEALS_LOOKBACK_MS
+        typed_deals = getattr(client, "deals_history", None)
+        if callable(typed_deals):
+            try:
+                reply = typed_deals(
+                    from_ms,
+                    to_ms,
+                    page_limit=DEALS_PAGE_LIMIT,
+                    max_pages=DEALS_MAX_PAGES,
+                    timeout_s=30.0,
+                )
+            except Exception as exc:  # noqa: BLE001 — resolver failure is non-fatal
+                logger.error(
+                    "placeholder-symbol resolver: pid %s — deals-history IPC "
+                    "failed (%r) — caching NOTHING, fail-closed, will retry "
+                    "after backoff", key, exc,
+                )
+                return None
+            deals = reply.get("deals") if isinstance(reply, dict) else None
+            if not isinstance(deals, list):
+                logger.error(
+                    "placeholder-symbol resolver: pid %s — deals-history reply "
+                    "missing deals list: %r — fail-closed", key, reply,
+                )
+                return None
+            mine = [
+                d for d in deals
+                if isinstance(d, dict) and str(d.get("position_id")) == str(key)
+            ]
+            if mine:
+                return max(mine, key=lambda d: int(d.get("executed_ms", 0) or 0))
+            return None
+        # Raw request()-only surface (e.g. BrokerFeedClient): manual keyset
+        # paging under the frozen deals-history wire contract, same page
+        # budget and limit bounds as the typed path.
         page_from_ms = from_ms
         for _page in range(DEALS_MAX_PAGES):
             try:
@@ -315,6 +362,37 @@ class PlaceholderSymbolResolver:
                 break
             page_from_ms = int(reply["next_from_ms"])
 
+    def _trendbars_page(
+        self,
+        client: Any,
+        name: str,
+        start_s: int,
+        end_s: int,
+    ) -> dict[str, Any]:
+        """ONE fetch-trendbars page for ``name`` over [start_s, end_s].
+
+        Typed clients (``fetch_trendbars`` present) get the auto-paging
+        method pinned to ``max_pages=1`` — exactly today's bound. Raw
+        ``request()``-only clients (e.g. BrokerFeedClient) get the frozen
+        wire shape ``{symbol, timeframe, start_ts, end_ts, limit}`` with
+        ``limit ≤ TRENDBARS_PAGE_LIMIT``; one page, ``has_more`` not
+        followed — same single-page bound, no resolution-semantics change.
+        """
+        typed = getattr(client, "fetch_trendbars", None)
+        if callable(typed):
+            return typed(name, self._timeframe, start_s, end_s, max_pages=1)
+        return client.request(
+            "fetch-trendbars",
+            {
+                "symbol": name,
+                "timeframe": self._timeframe,
+                "start_ts": start_s,
+                "end_ts": end_s,
+                "limit": TRENDBARS_PAGE_LIMIT,
+            },
+            timeout_s=30.0,
+        )
+
     def _match_trendbars(
         self,
         client: Any,
@@ -331,9 +409,7 @@ class PlaceholderSymbolResolver:
         end_s = exec_s + 60
         for name in self._symbols:
             try:
-                res = client.fetch_trendbars(
-                    name, self._timeframe, start_s, end_s, max_pages=1,
-                )
+                res = self._trendbars_page(client, name, start_s, end_s)
             except Exception as exc:  # noqa: BLE001 — one bad symbol must not kill the sweep
                 logger.warning(
                     "placeholder-symbol resolver: pid %s — fetch-trendbars "
