@@ -565,3 +565,203 @@ def test_rehydrate_source_has_no_write_order_ipc():
     src_b = inspect.getsource(BlendForwardTestRunner.rehydrate_open_positions)
     for src in (src_a, src_b):
         assert not re.search(r"amend|close_position|modify|new_order", src)
+
+
+# ── Card 5ffe2472 C3: entry TP at far_tp_r when ladder_variant set ────────
+
+
+def _c3_signal(entry=100.0, sl=99.0, tp1=101.0, direction="long"):
+    from forex_bot.adapters.ctrader.models import CTraderTradeSignal, TradeDirection
+    return CTraderTradeSignal(
+        symbol="USDJPY",
+        direction=TradeDirection.LONG if direction == "long" else TradeDirection.SHORT,
+        entry_price=entry,
+        stop_loss=sl,
+        take_profit_1=tp1,
+        take_profit_2=None,
+        take_profit_3=None,
+        volume=1.0,
+        confidence=0.8,
+        rationale="c3 test",
+    )
+
+
+def _c3_engine(ladder_variant=None, ladder=True):
+    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine
+    from unittest.mock import MagicMock
+    with patch.object(ForwardTestEngine, "__init__", return_value=None):
+        engine = ForwardTestEngine.__new__(ForwardTestEngine)
+    engine._config = ForwardTestConfig(ladder_variant=ladder_variant)
+    engine._ladder = _controller(None, None) if ladder else None
+    engine._lock = MagicMock()
+    return engine
+
+
+def test_entry_tp_baseline_ladder_unset_is_take_profit_1():
+    """AC2: ladder_variant unset → byte-identical take_profit_1 behavior."""
+    sig = _c3_signal()
+    engine = _c3_engine(ladder_variant=None)
+    assert engine._live_entry_tp(sig) == 101.0
+    # even with a ladder controller present, the gate is the config
+    engine._config = ForwardTestConfig(ladder_variant=None)
+    assert engine._live_entry_tp(sig) == 101.0
+
+
+def test_entry_tp_moves_to_far_tp_r_when_ladder_variant_set():
+    """AC1: ladder_variant set → entry TP == price_at_r(far_tp_r)."""
+    from forex_bot.adapters.ctrader.ladder import price_at_r
+    sig = _c3_signal(entry=100.0, sl=99.0)
+    engine = _c3_engine(ladder_variant="L1")
+    expected = price_at_r(100.0, 1.0, "long", L1_OWNER_CONFIG.far_tp_r)
+    assert expected == 105.0  # L1 far_tp_r = 5.0
+    assert engine._live_entry_tp(sig) == expected
+
+
+def test_entry_tp_far_tp_falls_back_when_geometry_missing():
+    """AC3 fail-safe: no SL / no entry / zero risk → take_profit_1."""
+    engine = _c3_engine(ladder_variant="L1")
+    no_sl = _c3_signal(sl=0.0)
+    assert engine._live_entry_tp(no_sl) == 101.0
+    no_entry = _c3_signal(entry=0.0)
+    assert engine._live_entry_tp(no_entry) == 101.0
+    zero_risk = _c3_signal(entry=100.0, sl=100.0)
+    assert engine._live_entry_tp(zero_risk) == 101.0
+    no_controller = _c3_engine(ladder_variant="L1", ladder=False)
+    assert no_controller._live_entry_tp(_c3_signal()) == 101.0
+
+
+# ── Migrated counterfactual repro (a59ce7a0) ──────────────────────────────
+
+
+class _FakeBrokerWithTP:
+    """Broker holding a resting TP at tp_price: fills FULL volume on the
+    first tick whose fillable price touches/exceeds it (server-side)."""
+
+    def __init__(self, tp_price):
+        self.tp_price = tp_price
+        self.closed = []
+        self.slices = []
+        self.amends = []
+        self.open_volume = 1.0
+
+    def closer(self, pid, vol):
+        if self.open_volume <= 0:
+            return False
+        self.slices.append((pid, vol))
+        self.open_volume = max(0.0, self.open_volume - vol)
+        return True
+
+    def amender(self, pid, sl, tp):
+        self.amends.append((pid, sl, tp))
+        return True
+
+    def feed_ticks_until(self, controller, pid, prices):
+        for bid, ask in prices:
+            fillable = bid
+            if self.open_volume > 0 and fillable >= self.tp_price:
+                self.closed.append((pid, self.open_volume))
+                self.open_volume = 0.0
+            controller.on_tick({pid: (bid, ask)})
+            if self.open_volume <= 0:
+                break
+
+
+def test_live_geometry_broker_tp_at_1r_preempts_ladder_rung1():
+    pid = "1001"
+    entry, sl = 100.0, 99.0
+    broker = _FakeBrokerWithTP(tp_price=entry + 1.0)
+    ctl = _controller(broker.closer, broker.amender)
+    ctl.register(pid, entry, abs(entry - sl), "long", 1.0)
+
+    prices = [(100.0 + 0.1 * i, 100.0 + 0.1 * i + 0.01) for i in range(12)]
+    broker.feed_ticks_until(ctl, pid, prices)
+
+    assert broker.closed, "broker TP at +1R should fill (live observed)"
+    assert broker.closed[0][1] == 1.0, "TP fill is FULL volume (live observed)"
+    assert broker.slices == [], (
+        "LADDER NEVER SLICES: any same-tick slice attempt hits a position "
+        "already closed by the server-side TP"
+    )
+    assert broker.amends == [], "fail-closed: no SL amend without a confirmed slice"
+
+
+def test_counterfactual_tp_at_far_tp_r_lets_rung1_fire():
+    pid = "1001"
+    entry, sl = 100.0, 99.0
+    far_tp = entry + abs(entry - sl) * L1_OWNER_CONFIG.far_tp_r
+    broker = _FakeBrokerWithTP(tp_price=far_tp)
+    ctl = _controller(broker.closer, broker.amender)
+    ctl.register(pid, entry, abs(entry - sl), "long", 1.0)
+
+    prices = [(100.0 + 0.1 * i, 100.0 + 0.1 * i + 0.01) for i in range(12)]
+    broker.feed_ticks_until(ctl, pid, prices)
+
+    assert broker.slices and broker.slices[0][1] == 0.5, (
+        "with the broker TP at far_tp (5R), rung 1 slices 50% at +1R"
+    )
+
+
+# ── Double-close race: broker TP fill racing a pending rung slice ─────────
+
+
+def test_broker_tp_fill_racing_pending_slice_closes_each_volume_once():
+    """AC4 (owner risk ruling): while pending_slice is set, no second
+    close/slice dispatches for the same position volume; a broker TP that
+    raced the slice and closed the FULL position is classified fail-closed
+    terminal — state drops, no amend, each volume closed exactly once."""
+    pid = "1001"
+    entry, sl = 100.0, 99.0
+    dispatches = []
+
+    def closer(p, vol):
+        dispatches.append(("slice", p, vol))
+        return True
+
+    def amender(p, slp, tpp):
+        dispatches.append(("amend", p, slp))
+        return True
+
+    ctl = _controller(closer, amender)
+    ctl.register(pid, entry, abs(entry - sl), "long", 1.0)
+
+    # Tick to +1R: rung 1 slice dispatches, rung goes pending.
+    orders = _tick(ctl, pid, bid=101.0, ask=101.01)
+    assert orders and orders[0].volume == 0.5
+    assert ctl.state(pid).pending_slice is not None
+
+    # Same-tick / next-tick re-drive: NO second dispatch (fail-closed).
+    assert _tick(ctl, pid, bid=101.5, ask=101.51) == []
+    assert len([d for d in dispatches if d[0] == "slice"]) == 1
+
+    # Broker TP raced the slice and closed the FULL position server-side.
+    verdict = ctl.resolve_close(pid, 1.0)
+    assert verdict["kind"] == CLOSE_TERMINAL
+    assert verdict["rung"] == 0
+    assert not ctl.is_managed(pid), "state must drop with the position"
+
+    # Exactly once: only the rung-1 slice ever dispatched; no amend armed,
+    # no re-dispatch after the raced close.
+    assert dispatches == [("slice", "1001", 0.5)]
+    # And the dropped state carried the raced rung's attribution row.
+    assert verdict["rung_actions"], "raced close keeps rung attribution"
+
+
+def test_pending_slice_blocks_redispatch_state_preserved():
+    """Blocked path (slice in flight) preserves state and never re-sends —
+    even when the close event never arrives."""
+    dispatches = []
+
+    def closer(p, vol):
+        dispatches.append(vol)
+        return True
+
+    ctl = _controller(closer, None)
+    ctl.register("2002", 100.0, 1.0, "long", 1.0)
+    _tick(ctl, "2002", bid=101.0, ask=101.01)
+    assert dispatches == [0.5]
+    for r in range(5):
+        assert _tick(ctl, "2002", bid=101.0 + 0.1 * r, ask=101.11 + 0.1 * r) == []
+    assert dispatches == [0.5], "no double-close while the slice is pending"
+    state = ctl.state("2002")
+    assert state is not None and state.pending_slice is not None, "state preserved"
+    assert state.rungs_fired == set(), "rung not marked fired until close confirms"

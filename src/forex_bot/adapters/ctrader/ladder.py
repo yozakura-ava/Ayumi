@@ -543,6 +543,14 @@ class LadderController:
         # Unconfirmed slice in flight: do NOT re-send (the close event will
         # confirm it; a re-send would double-close the rung).
         if state.pending_slice is not None:
+            # Fail-closed double-close guard (card 5ffe2472 C3): while a
+            # slice is in flight NO second close/slice may dispatch for
+            # the same position volume — the close event confirms it.
+            logger.debug(
+                "ladder %s: slice in flight (rung %d) — rung re-dispatch "
+                "blocked (fail-closed, no double-close)",
+                state.position_id, state.pending_slice["rung_index"] + 1,
+            )
             return None
         # Outstanding SL amend first (design §2.3c: slice already closed —
         # the amend is the only outstanding leg; retry until it lands).
@@ -633,6 +641,43 @@ class LadderController:
 
             pending = state.pending_slice
             if pending is not None:
+                # Card 5ffe2472 C3 (owner risk ruling): a broker TP/SL that
+                # raced the in-flight slice closes the FULL position
+                # server-side. Fail-closed: attribute the pending rung,
+                # do NOT re-dispatch the slice, do NOT arm the SL amend —
+                # the state drops with the position so each volume closes
+                # exactly once.
+                if (close_volume is not None and close_volume > 0
+                        and close_volume >= state.remaining_volume - 1e-9):
+                    state.rungs_fired.add(pending["rung_index"])
+                    state.rung_actions.append({
+                        "rung": pending["rung_index"] + 1,
+                        "r_multiple": round(float(pending.get("r_at_fire") or 0.0), 4),
+                        "volume_closed": round(float(pending["volume"]), 6),
+                        "sl_before_r": state.sl_r,
+                        "sl_after_r": state.sl_r,
+                        "close_reason": pending["close_reason"],
+                    })
+                    actions = list(state.rung_actions)
+                    self._states.pop(pid, None)
+                    self._persist()
+                    logger.critical(
+                        "LADDER %s: broker full close (%s) raced pending rung %d "
+                        "slice (%.4f) — fail-closed terminal, no re-dispatch, "
+                        "no amend (each volume closed exactly once)",
+                        pid, close_volume, pending["rung_index"] + 1,
+                        pending["volume"],
+                    )
+                    self._telemetry({
+                        "event": "raced_full_close_blocked", "position_id": pid,
+                        "close_volume": close_volume,
+                        "rung": pending["rung_index"] + 1,
+                        "pending_slice_volume": pending["volume"],
+                    })
+                    return {"kind": CLOSE_TERMINAL,
+                            "slice_volume": close_volume,
+                            "rung": pending["rung_index"], "managed": True,
+                            "rung_actions": actions}
                 state.pending_slice = None
                 state.rungs_fired.add(pending["rung_index"])
                 state.remaining_volume = max(
