@@ -56,7 +56,7 @@ class _FakeLadder:
         self._managed.add(str(pid))
         self.registrations.append(str(pid))
 
-    def reconcile_volumes(self, live_vols) -> None:
+    def reconcile_volumes(self, live_vols, *, full_coverage: bool = False) -> None:
         pass
 
 
