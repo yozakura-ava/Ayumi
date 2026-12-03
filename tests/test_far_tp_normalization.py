@@ -195,3 +195,62 @@ def test_e_second_run_is_idempotent(monkeypatch) -> None:
     updated = [SimpleNamespace(**_row(FAR_TP))]
     engine._normalize_tracked_far_tp(updated)
     assert feed.amend_calls == [(PID, SL, FAR_TP)]  # no second amend
+
+
+def test_f_broker_sl_missing_defers_fail_closed(monkeypatch, caplog) -> None:
+    """Broker SL unknown (stop_loss None) → fail-closed DEFER, never an
+    amend: a TP-only amend still round-trips the current SL, so amending
+    without knowing it could clobber the stop."""
+    entry_tp = price_at_r(ENTRY, RISK, "long", 1.0)
+    row = _row(entry_tp)
+    row["stop_loss"] = None
+    engine, feed, positions = _engine_with_tracked_position(
+        monkeypatch, row
+    )
+    with caplog.at_level(logging.INFO):
+        engine._normalize_tracked_far_tp(positions)
+    assert feed.amend_calls == []
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        f"far-tp normalization: {PID} deferred" in m and "SL" in m
+        for m in messages
+    )
+    assert any(
+        "far-tp normalization: 0 amended, 0 already-at-target, 1 deferred" in m
+        for m in messages
+    )
+
+
+def test_g_tiering_off_pass_never_runs(monkeypatch, caplog) -> None:
+    """Tiering OFF — ladder controller not registered (variant None) or the
+    amend executor not wired — the normalization pass never runs and no
+    amend is issued."""
+    entry_tp = price_at_r(ENTRY, RISK, "long", 1.0)
+    row = _row(entry_tp)
+
+    # (1) no ladder controller at all (pass not registered)
+    feed = _BrokerFeedStub()
+    cfg = _launcher.ForwardTestConfig(live_mode=False, broker_feed=True)
+    engine = _launcher.BlendForwardTestEngine(config=cfg, strategies=[])
+    engine._market_feed = feed
+    engine._blend_runner = None
+    engine._ladder = None
+    engine._ladder_amend_executor = feed.amend_sl_tp
+    with caplog.at_level(logging.INFO):
+        engine._normalize_tracked_far_tp([SimpleNamespace(**row)])
+    assert feed.amend_calls == []
+    assert not any(
+        "far-tp normalization" in r.getMessage() for r in caplog.records
+    )
+
+    # (2) ladder registered but amend executor None (executors disabled)
+    engine2, feed2, positions2 = _engine_with_tracked_position(
+        monkeypatch, row
+    )
+    engine2._ladder_amend_executor = None
+    with caplog.at_level(logging.INFO):
+        engine2._normalize_tracked_far_tp(positions2)
+    assert feed2.amend_calls == []
+    assert not any(
+        "far-tp normalization" in r.getMessage() for r in caplog.records
+    )

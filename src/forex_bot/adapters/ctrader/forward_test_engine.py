@@ -2201,6 +2201,15 @@ class ForwardTestEngine:
                     pid,
                 )
                 continue
+            if broker_tp_raw is None or broker_tp == 0.0:
+                # Explicit case: no broker TP set at all (0/empty) still
+                # amends to far_tp, but it is logged distinctly so an
+                # operator can tell it apart from a genuine off-target TP.
+                logger.info(
+                    "far-tp normalization: %s — no broker TP set; "
+                    "amending to far_tp",
+                    pid,
+                )
             target = price_at_r(
                 state.entry_price,
                 state.risk_dist,
