@@ -3437,7 +3437,8 @@ class ForwardTestEngine:
             # would log SENT and then never update its state — the most likely
             # silent failure mode after the fix.
             self._register_late_fill_callbacks(
-                order, signal, strategy_id, dispatched_monotonic=dispatched_monotonic
+                order, signal, strategy_id, dispatched_monotonic=dispatched_monotonic,
+                wire_sl=inline_sl, wire_tp=inline_tp,
             )
         elif outcome.status == LiveExecutionStatus.REJECTED:
             logger.warning(
@@ -3476,7 +3477,8 @@ class ForwardTestEngine:
             # registration happens ~wait_s AFTER dispatch, so the threaded
             # value is the only honest latency baseline.
             self._register_late_fill_callbacks(
-                order, signal, strategy_id, dispatched_monotonic=dispatched_monotonic
+                order, signal, strategy_id, dispatched_monotonic=dispatched_monotonic,
+                wire_sl=inline_sl, wire_tp=inline_tp,
             )
         elif outcome.status == LiveExecutionStatus.NOT_CONNECTED:
             logger.warning(
@@ -3983,6 +3985,8 @@ class ForwardTestEngine:
         signal: CTraderTradeSignal,
         strategy_id: str,
         dispatched_monotonic: Optional[float] = None,
+        wire_sl: Optional[float] = None,
+        wire_tp: Optional[float] = None,
     ) -> None:
         """Register one-shot callbacks so a late execution event upgrades SENT
         or TIMEOUT outcomes to a definitive terminal state.
@@ -4202,8 +4206,20 @@ class ForwardTestEngine:
                                 strategy=str(getattr(signal, "strategy_id", "") or ""),
                                 position_id=ctrader_position_id,
                                 entry_price=getattr(signal, "entry_price", None),
-                                sl_price=getattr(signal, "stop_loss", None),
-                                tp_price=getattr(signal, "take_profit_1", None),
+                                # Card 87a0d80a: the ledger fill row must record
+                                # the WIRE SL/TP the broker actually received
+                                # (inline values, incl. ladder far-TP relocation),
+                                # not the strategy target. Falls back to the
+                                # signal values only for legacy seams that call
+                                # this method without the threaded wire values.
+                                sl_price=(
+                                    wire_sl if wire_sl is not None
+                                    else getattr(signal, "stop_loss", None)
+                                ),
+                                tp_price=(
+                                    wire_tp if wire_tp is not None
+                                    else getattr(signal, "take_profit_1", None)
+                                ),
                                 risk_amount=getattr(signal, "risk_amount", None),
                                 lots=getattr(signal, "volume", None),
                             )
