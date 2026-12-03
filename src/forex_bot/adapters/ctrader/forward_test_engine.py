@@ -1733,7 +1733,8 @@ class ForwardTestEngine:
                 if _key is not None:
                     entry = _tracked.get(_key) or {}
                     known = str(entry.get("symbol") or "").strip()
-                    if known and not known.isdigit():
+                    if known and not known.isdigit() \
+                            and not known.upper().startswith("SYMBOL_"):
                         symbol = known
                         direction = entry.get("direction")
             if symbol is None:

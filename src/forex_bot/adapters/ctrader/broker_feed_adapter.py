@@ -1051,6 +1051,13 @@ class BrokerSpotFeed:
                             "opened_monotonic": time.monotonic() - 120.0,
                         }
                 symbol_name = sym_arg
+        # MEDIUM-1 rework: re-read AFTER the seed block — the pre-seed
+        # read above returned {} for rehydrated positions, and deriving
+        # direction from that stale dict sent a rehydrated SHORT's first
+        # amend ref_price=bid instead of ask.
+        tracked = self._tracked_positions.get(pid) or {}
+        if not direction:
+            direction = tracked.get("direction")
         with self._amend_lock:
             try:
                 ref_price: float | None = None

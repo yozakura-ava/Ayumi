@@ -421,6 +421,28 @@ def test_amend_sl_tp_symbol_kwarg_seeds_tracked_and_reaches_ipc():
     assert "enter" in lock.events, "seed must acquire self._lock"
 
 
+def test_amend_sl_tp_rehydrated_short_first_amend_ref_price_uses_ask():
+    """MEDIUM-1 rework: the first amend of a rehydrated SHORT (seeded via
+    the symbol/direction kwargs in this same call) must use the provided
+    direction for ref-price side selection — ask, not bid off a stale
+    empty tracked dict."""
+    feed = _make_feed()
+    feed._client.request.return_value = {"status": "submitted", "error_code": None}
+    feed.get_tick = lambda name: types.SimpleNamespace(bid=2000.0, ask=2001.0)
+    ok = feed.amend_sl_tp(
+        12345, 2002.0, 1900.0,
+        symbol="EURUSD", direction="short", symbol_id=99,
+    )
+    assert ok is True
+    args, _ = feed._client.request.call_args
+    params = args[1]
+    assert params["position_id"] == 12345
+    assert params["ref_price"] == pytest.approx(2001.0)  # ask — short
+    # seeded for later amends
+    assert feed._tracked_positions[12345]["symbol"] == "EURUSD"
+    assert feed._tracked_positions[12345]["direction"] == "short"
+
+
 def test_amend_sl_tp_placeholder_symbol_never_seeded():
     feed = _make_feed()
     feed._client.request.return_value = {"status": "submitted", "error_code": None}
