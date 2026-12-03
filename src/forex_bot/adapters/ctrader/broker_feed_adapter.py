@@ -1015,11 +1015,20 @@ class BrokerSpotFeed:
             )
             return False
 
-    def amend_sl_tp(self, position_id, sl, tp) -> bool:
+    def amend_sl_tp(self, position_id, sl, tp, *, symbol=None,
+                    direction=None, symbol_id=None) -> bool:
         """Amend ONE position's server-side SL/TP via broker IPC
         (amend-position, card 51f6e373). ``ref_price`` is resolved from
         the freshest local tick on the position's symbol (protective-side
-        gate input); serialized — concurrent amends corrupt the gate."""
+        gate input); serialized — concurrent amends corrupt the gate.
+
+        c25adf0c: ``symbol``/``direction`` are optional kwargs for
+        rehydrated positions (no order event this run → no
+        ``_tracked_positions`` entry). A real (non-empty, non-placeholder)
+        symbol seeds the tracked entry so this and later amends/slices
+        resolve; ``symbol_id`` is accepted and ignored (kwarg compat with
+        existing callers). No valid symbol → unchanged fail-closed refusal.
+        """
         client = self._client
         if client is None:
             logger.error("BrokerSpotFeed.amend_sl_tp: no broker client")
@@ -1027,6 +1036,28 @@ class BrokerSpotFeed:
         pid = int(position_id)
         tracked = self._tracked_positions.get(pid) or {}
         symbol_name = str(tracked.get("symbol") or "")
+        if not symbol_name:
+            sym_arg = str(symbol or "").strip()
+            # Real-symbol guard: empty, all-digit, or SYMBOL_N placeholder
+            # labels are not broker symbols — never seed them.
+            if sym_arg and not sym_arg.isdigit() \
+                    and not sym_arg.upper().startswith("SYMBOL_"):
+                with self._lock:
+                    if pid not in self._tracked_positions:
+                        self._tracked_positions[pid] = {
+                            "order_id": f"amend-seed-{pid}",
+                            "symbol": sym_arg,
+                            "direction": direction,
+                            "opened_monotonic": time.monotonic() - 120.0,
+                        }
+                symbol_name = sym_arg
+        # MEDIUM-1 rework: re-read AFTER the seed block — the pre-seed
+        # read above returned {} for rehydrated positions, and deriving
+        # direction from that stale dict sent a rehydrated SHORT's first
+        # amend ref_price=bid instead of ask.
+        tracked = self._tracked_positions.get(pid) or {}
+        if not direction:
+            direction = tracked.get("direction")
         with self._amend_lock:
             try:
                 ref_price: float | None = None
