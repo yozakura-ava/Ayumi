@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import os
 import sys
 from collections import deque
@@ -44,6 +45,17 @@ _DEFAULT_STATS_LOG_PATH = "data/signal_stats.jsonl"
 # the default location.
 _DEFAULT_HEARTBEAT_LOG_PATH = "data/signal_stats.heartbeat.jsonl"
 _HEARTBEAT_ENV_VAR = "STATS_HEARTBEAT_LOG_PATH"
+
+# Card 54a2457e: durable position_id → entry-context join. The in-memory
+# maps (_open_positions / position→signal) are wiped at every restart, so
+# closes for positions opened under a previous process land with
+# symbol='unknown', cell 'live:unknown@unknown', null price/R. This JSONL
+# store (append-only, atomic single-line appends, HR43 append-safe) keeps
+# the join alongside the sizer persistence so the close path can resolve
+# symbol/cell/entry/SL/TP/risk for ANY position, even with no in-memory
+# context. INLINE in blend_runner.py by card contract — no new module.
+_DEFAULT_POSITION_CONTEXT_PATH = "data/blend_position_context.jsonl"
+_POSITION_CONTEXT_ENV_VAR = "BLEND_POSITION_CONTEXT_PATH"
 
 # Card 4efc2be8: close-side exit-reason taxonomy values the caller may
 # hand in pre-classified (``broker`` = broker-side close with no
@@ -271,6 +283,16 @@ class BlendForwardTestRunner:
         # caller may still bind one explicitly (or pass it in config) so a
         # missing Position can be mirrored at the existing mapping boundary.
         self._paper_trader = config.get("paper_trader")
+
+        # Card 54a2457e: durable position-context store (lazy — no disk
+        # touch until first record/lookup, mirroring _get_stats_recorder).
+        self._position_context_path: str = (
+            config.get("position_context_path")
+            or os.environ.get(_POSITION_CONTEXT_ENV_VAR)
+            or _DEFAULT_POSITION_CONTEXT_PATH
+        )
+        self._position_context: dict[str, dict] | None = None
+        self._position_context_loaded = False
 
     def get_edge_tracker(self) -> EdgeTelemetryTracker:
         """Return the EdgeTelemetryTracker instance for this runner.
@@ -596,6 +618,15 @@ class BlendForwardTestRunner:
             return False
         try:
             if position_id is not None:
+                # Card 54a2457e: durable upsert — the late-fill path is the
+                # dominant live fill mode and carries the full entry context.
+                self.record_position_context(
+                    position_id, symbol=symbol, strategy=strategy,
+                    timeframe=timeframe, direction=direction,
+                    entry_ts=entry_ts, entry_price=entry_price,
+                    sl_price=sl_price, tp_price=tp_price,
+                    risk_amount=risk_amount, lots=lots,
+                )
                 row_key = str(position_id)
                 trade_id = f"live/{position_id}"
                 # Card 06e90a1a key convergence: when the id propagated (this
@@ -739,6 +770,19 @@ class BlendForwardTestRunner:
                 self._signal_id_to_position_id[signal_id] = pid
                 self._position_id_to_signal_id[pid] = signal_id
                 self._mapped_signal_ids.add(signal_id)
+                # Card 54a2457e: persist whatever entry context the broker
+                # position carries so post-restart closes join durably.
+                self.record_position_context(
+                    pid,
+                    symbol=getattr(pos, "symbol", None),
+                    entry_price=(
+                        getattr(pos, "entry_price", None)
+                        or getattr(pos, "average_price", None)
+                    ),
+                    sl_price=getattr(pos, "stop_loss", None),
+                    tp_price=getattr(pos, "take_profit", None),
+                    risk_amount=risk_amount or None,
+                )
                 rebuilt += 1
             except Exception:  # noqa: BLE001 — rehydration must never kill startup
                 errors += 1
@@ -754,6 +798,148 @@ class BlendForwardTestRunner:
                 errors,
             )
         return {"rebuilt": rebuilt, "skipped": skipped, "errors": errors}
+
+    # ── Durable position-context join (card 54a2457e) ─────────────────
+
+    def _get_position_context_store(self) -> dict[str, dict]:
+        """Load (once) and return the durable position-context map.
+
+        Append-only JSONL: the LAST record per position_id wins (upsert
+        semantics — re-registration overwrites, never duplicates).
+        Per-line corrupt JSON is skipped LOUDLY; an unreadable/corrupt
+        store yields an empty map so the close path falls back to the
+        pre-card behavior (rehydration / in-memory context) and NEVER
+        crashes the close.
+        """
+        if getattr(self, "_position_context_loaded", False):
+            return self._position_context or {}
+        self._position_context_loaded = True
+        store: dict[str, dict] = {}
+        path = getattr(self, "_position_context_path", None)
+        if not path:
+            self._position_context = store
+            return store
+        try:
+            p = Path(path)
+            if p.exists():
+                with p.open("r", encoding="utf-8") as fh:
+                    for line_no, line in enumerate(fh, 1):
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            rec = json.loads(line)
+                        except ValueError:
+                            logger.warning(
+                                "position context store: corrupt JSON at "
+                                "%s:%d — line skipped (store still usable)",
+                                path, line_no,
+                            )
+                            continue
+                        pid = rec.get("position_id") if isinstance(rec, dict) else None
+                        if pid is None:
+                            continue
+                        store[str(pid)] = rec
+        except OSError as exc:
+            logger.warning(
+                "position context store unreadable (%s): %r — closes fall "
+                "back to in-memory/rehydrated context", path, exc,
+            )
+            store = {}
+        self._position_context = store
+        return store
+
+    def record_position_context(
+        self, position_id, *, symbol=None, strategy=None,
+        timeframe="unknown", direction=None, entry_ts=None,
+        entry_price=None, sl_price=None, tp_price=None,
+        risk_amount=None, lots=None,
+    ) -> bool:
+        """Durably upsert the entry context for ONE position_id (card 54a2457e).
+
+        Idempotent by contract: re-registering the same position_id
+        overwrites the in-memory entry (last-wins on replay) and appends
+        one new JSONL record — never a second logical record, never a
+        mis-join. The write is a single fsync'd append (O_APPEND), so
+        concurrent writers/partial lines stay append-safe (HR43).
+        Failures are LOUD and never fatal — this must never block the
+        open path it rides on.
+        """
+        try:
+            pid = str(position_id)
+            if not pid:
+                return False
+            rec = {
+                "position_id": pid,
+                "symbol": str(symbol) if symbol is not None else None,
+                "strategy": str(strategy) if strategy is not None else None,
+                "timeframe": str(timeframe) if timeframe is not None else "unknown",
+                "direction": str(direction) if direction is not None else None,
+                "entry_ts": (
+                    entry_ts.isoformat()
+                    if isinstance(entry_ts, datetime) else entry_ts
+                ),
+                "entry_price": float(entry_price) if entry_price else None,
+                "sl_price": float(sl_price) if sl_price else None,
+                "tp_price": float(tp_price) if tp_price else None,
+                "risk_amount": float(risk_amount) if risk_amount else None,
+                "lots": float(lots) if lots else None,
+                "recorded_at": datetime.now(timezone.utc).isoformat(),
+            }
+            store = self._get_position_context_store()
+            store[pid] = rec
+            path = Path(self._position_context_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            line = json.dumps(rec, sort_keys=True) + "\n"
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+            return True
+        except Exception:  # noqa: BLE001 — never into the trading path
+            logger.exception(
+                "position context record failed for position_id=%r (non-fatal)",
+                position_id,
+            )
+            return False
+
+    def lookup_entry_context(self, position_id) -> dict | None:
+        """Return the durable entry context for ONE position_id (or None)."""
+        if position_id is None:
+            return None
+        try:
+            return self._get_position_context_store().get(str(position_id))
+        except Exception:  # noqa: BLE001 — never into the trading path
+            logger.exception("position context lookup failed (non-fatal)")
+            return None
+
+    def _record_context_from_signal(self, position_id, sig, order,
+                                    risk_amount=None) -> bool:
+        """Best-effort durable record from a tracked signal/order pair."""
+        try:
+            meta = getattr(sig, "metadata", None)
+            return self.record_position_context(
+                position_id,
+                symbol=getattr(sig, "symbol", None),
+                strategy=getattr(sig, "strategy_id", None),
+                timeframe=(
+                    str(meta.get("timeframe", "unknown"))
+                    if isinstance(meta, dict) else "unknown"
+                ),
+                direction=str(getattr(sig, "direction", "")) or None,
+                entry_ts=getattr(sig, "timestamp", None),
+                entry_price=float(getattr(sig, "entry_price", 0.0) or 0.0),
+                sl_price=float(getattr(sig, "stop_loss", 0.0) or 0.0),
+                tp_price=float(getattr(sig, "take_profit", 0.0) or 0.0),
+                risk_amount=risk_amount,
+                lots=float(getattr(order, "lots", 0.0) or 0.0),
+            )
+        except Exception:  # noqa: BLE001 — never into the trading path
+            logger.exception(
+                "position context record (signal path) failed for %r",
+                position_id,
+            )
+            return False
 
     def _check_daily_reset(self, timestamp: datetime) -> None:
         """Reset daily risk cap on day boundaries.
@@ -1441,6 +1627,12 @@ class BlendForwardTestRunner:
                             symbol=str(_sig.symbol),
                         ),
                     )
+                    # Card 54a2457e: durable upsert of the entry context so
+                    # a post-restart close can still resolve symbol/cell/
+                    # entry/SL/TP/risk. Non-fatal by contract.
+                    self._record_context_from_signal(
+                        position_id, _sig, _order, risk_amount=_risk_amount,
+                    )
                 else:
                     logger.warning(
                         "RSI v2 live emission: fill for position_id=%s has no "
@@ -1639,21 +1831,40 @@ class BlendForwardTestRunner:
             else:
                 _row_key = str(order_id)
                 _trade_id = f"live/{order_id}"
+            # Card 54a2457e: durable join fallback. When no in-memory signal
+            # context survives (pos None / order None after a restart), the
+            # entry context comes from the durable position-context store —
+            # the close row resolves symbol/cell/entry/SL/TP/risk instead of
+            # landing 'unknown'. A missing/corrupt store leaves the honest
+            # pre-card shape; it NEVER crashes the close path.
+            _ctx = None
+            if _sig is None:
+                _ctx = self.lookup_entry_context(_position_id)
+            if _ctx is not None:
+                if _risk_amount is None:
+                    _risk_amount = _ctx.get("risk_amount")
+                logger.info(
+                    "close row joined from durable position context "
+                    "(position_id=%s)", _position_id,
+                )
             # Card eb8063b8: exit-reason classification from tracked context
             # (manual request flag / SL-TP price match), hint fallback —
             # NEVER pnl-sign guessing alone. With no tracked context and no
             # hint the row stays honestly ``unknown``.
             _entry_price = (
                 float(getattr(_sig, "entry_price", 0.0) or 0.0)
-                if _sig is not None else None
+                if _sig is not None
+                else (_ctx.get("entry_price") if _ctx else None)
             )
             _sl_price = (
                 float(getattr(_sig, "stop_loss", 0.0) or 0.0)
-                if _sig is not None else None
+                if _sig is not None
+                else (_ctx.get("sl_price") if _ctx else None)
             )
             _tp_price = (
                 float(getattr(_sig, "take_profit", 0.0) or 0.0)
-                if _sig is not None else None
+                if _sig is not None
+                else (_ctx.get("tp_price") if _ctx else None)
             )
             # Card 4efc2be8: geometry is evaluated BEFORE the manual flag
             # (a manual short-circuit must never mask a real SL/TP match);
@@ -1722,23 +1933,36 @@ class BlendForwardTestRunner:
             _emitted = _emitter.emit_close(
                 row_key=_row_key,
                 trade_id=_trade_id,
-                symbol=str(_sig.symbol) if _sig is not None else "unknown",
+                symbol=(
+                    str(_sig.symbol) if _sig is not None
+                    else (_ctx.get("symbol") or "unknown") if _ctx else "unknown"
+                ),
                 pnl=pnl,
-                direction=str(_sig.direction) if _sig is not None else None,
-                entry_ts=getattr(_sig, "timestamp", None) if _sig is not None else None,
+                direction=(
+                    str(_sig.direction) if _sig is not None
+                    else (_ctx.get("direction") if _ctx else None)
+                ),
+                entry_ts=(
+                    getattr(_sig, "timestamp", None) if _sig is not None
+                    else (_ctx.get("entry_ts") if _ctx else None)
+                ),
                 entry_price=_entry_price,
                 sl_price=_sl_price,
                 tp_price=_tp_price,
                 exit_price=fill_price if fill_price else None,
                 strategy=(
                     str(getattr(_sig, "strategy_id", None))
-                    if _sig is not None else None
+                    if _sig is not None
+                    else (_ctx.get("strategy") if _ctx else None)
                 ),
                 timeframe=(
                     str(_sig.metadata.get("timeframe", "unknown"))
                     if _sig is not None
                     and isinstance(getattr(_sig, "metadata", None), dict)
-                    else "unknown"
+                    else (
+                        (_ctx.get("timeframe") or "unknown")
+                        if _ctx else "unknown"
+                    )
                 ),
                 risk_amount=_risk_amount if _risk_amount else None,
                 position_id=_position_id,
@@ -1808,19 +2032,26 @@ class BlendForwardTestRunner:
         _sig = None
         if _tracked is not None:
             _sig = getattr(_tracked.get("order"), "signal", None)
+        # Card 54a2457e: with no tracked signal (post-restart close) the
+        # geometry classification joins the durable entry context instead
+        # of classifying blind. Missing context classifies as before.
+        _ctx = self.lookup_entry_context(position_id) if _sig is None else None
+        _ctx_entry = _ctx.get("entry_price") if _ctx else None
+        _ctx_sl = _ctx.get("sl_price") if _ctx else None
+        _ctx_tp = _ctx.get("tp_price") if _ctx else None
         _classified_hint, _ = classify_close_exit_reason(
             exit_price=exit_price,
             entry_price=(
                 float(getattr(_sig, "entry_price", 0.0) or 0.0)
-                if _sig is not None else None
+                if _sig is not None else _ctx_entry
             ),
             sl_price=(
                 float(getattr(_sig, "stop_loss", 0.0) or 0.0)
-                if _sig is not None else None
+                if _sig is not None else _ctx_sl
             ),
             tp_price=(
                 float(getattr(_sig, "take_profit", 0.0) or 0.0)
-                if _sig is not None else None
+                if _sig is not None else _ctx_tp
             ),
             ladder_rung=ladder_rung,
             manual=str(exit_reason_hint or "").lower() == "manual",
