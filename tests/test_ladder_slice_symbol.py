@@ -1,0 +1,267 @@
+"""Card d23d3180 — slice-close symbol passthrough tests.
+
+Pins: (1) the position symbol ARRIVES AT IPC PARAMS through
+``BrokerSpotFeed.close_position`` (captured client.send_order params);
+(2) old-schema ladder snapshots (no 'symbol' key) restore with symbol=None
+and the executor resolves via ONE read-only positions() lookup, failing
+closed loud when still unknown; (3) rung fire end-to-end carries the
+symbol; (4) stale-pending clearance (bounded age-out + reconcile-volume
+confirmation) preserves pending_slice semantics; (5) the 'slice close
+FAILED' CRITICAL is rate-limited per (position, rung).
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+import types
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_PROJECT_ROOT / "src" / "forex_bot"))
+
+from adapters.ctrader.broker_feed_adapter import BrokerSpotFeed  # noqa: E402
+from adapters.ctrader.forward_test_engine import ForwardTestEngine  # noqa: E402
+from adapters.ctrader.ladder import (  # noqa: E402
+    L2_DEFAULT_CONFIG,
+    LadderController,
+    LADDER_PENDING_SLICE_TIMEOUT_S,
+)
+
+
+# ── helpers ────────────────────────────────────────────────────────────────
+
+
+def _make_feed(account_id=42) -> BrokerSpotFeed:
+    feed = BrokerSpotFeed(
+        symbols=["EURUSD"],
+        account_id=account_id,
+        client_factory=lambda **_kw: MagicMock(),
+    )
+    feed._client = MagicMock()
+    feed._client.send_order.return_value = {"order_id": 99, "error_code": None}
+    return feed
+
+
+class _FakeFeed:
+    """Minimal broker-surface double for the engine slice closer."""
+
+    def __init__(self, positions_rows=None):
+        self.calls: list[dict] = []
+        self.positions_rows = positions_rows or []
+
+    def close_position(self, position_id, volume, symbol=None):
+        self.calls.append(
+            {"position_id": position_id, "volume": volume, "symbol": symbol}
+        )
+        return True
+
+    def reconcile_positions(self):
+        return self.positions_rows
+
+
+def _make_engine(tmp_path, fake_feed, *, executors=True):
+    """Engine instance built WITHOUT __init__ — only what _setup_ladder
+    and the ladder state path touch."""
+    eng = ForwardTestEngine.__new__(ForwardTestEngine)
+    eng._config = types.SimpleNamespace(
+        ladder_variant="L2",
+        ladder_rungs=None,
+        ladder_far_tp_r=None,
+        ladder_executors_enabled=executors,
+        ladder_state_path=str(tmp_path / "ladder_state.json"),
+    )
+    eng._market_feed = fake_feed
+    return eng
+
+
+def _rung_ready_controller(tmp_path, feed_rows=None, *, symbol="EURUSD"):
+    """Engine + controller with a registered position at rung-ready
+    geometry (entry 2000, risk 10, L2 rung1 fires at bid >= 2005)."""
+    fake_feed = _FakeFeed(feed_rows)
+    eng = _make_engine(tmp_path, fake_feed)
+    eng._setup_ladder()
+    controller = eng._ladder
+    controller.register(
+        "777", 2000.0, 10.0, "long", 1.0, symbol=symbol
+    )
+    return eng, controller, fake_feed
+
+
+# ── 1. symbol arrives at IPC params ───────────────────────────────────────
+
+
+def test_close_position_symbol_reaches_ipc_params():
+    feed = _make_feed()
+    assert feed.close_position(12345, 0.5, symbol="EURUSD") is True
+    args, kwargs = feed._client.send_order.call_args
+    params = args[0] if args else kwargs["params"]
+    assert params["symbol"] == "EURUSD"
+    assert params["action"] == "close"
+    assert params["position_id"] == 12345
+
+
+def test_close_position_without_symbol_omits_param():
+    feed = _make_feed()
+    feed.close_position(12345, 0.5)
+    params = feed._client.send_order.call_args[0][0]
+    assert "symbol" not in params  # strict legacy path unchanged
+
+
+# ── 2. snapshot / restore compat ──────────────────────────────────────────
+
+
+def test_register_snapshot_restore_roundtrip_symbol():
+    c = LadderController(L2_DEFAULT_CONFIG, None, None)
+    c.register("777", 2000.0, 10.0, "long", 1.0, symbol="XAUUSD")
+    snap = c.snapshot()
+    assert snap[0]["symbol"] == "XAUUSD"
+
+    c2 = LadderController(L2_DEFAULT_CONFIG, None, None)
+    assert c2.restore(snap) == 1
+    assert c2.state("777").symbol == "XAUUSD"
+
+
+def test_old_schema_snapshot_restores_symbol_none():
+    """Old ladder_state.json rows carry no 'symbol' key — must restore."""
+    old_snap = [{
+        "position_id": "777",
+        "entry_price": 2000.0,
+        "risk_dist": 10.0,
+        "side": "long",
+        "original_volume": 1.0,
+        "remaining_volume": 1.0,
+        "rungs_fired": [],
+        "sl_r": None,
+        "carried_pct": 0.0,
+        "rung_actions": [],
+        "pending_slice": None,
+        "pending_amend": None,
+    }]
+    c = LadderController(L2_DEFAULT_CONFIG, None, None)
+    assert c.restore(old_snap) == 1
+    assert c.state("777").symbol is None
+
+
+# ── 3. end-to-end rung fire carries symbol ────────────────────────────────
+
+
+def test_rung_fire_slice_carries_symbol(tmp_path):
+    eng, _controller, fake_feed = _rung_ready_controller(tmp_path)
+    fired = eng._ladder.on_tick({"777": (2005.0, 2005.2)})
+    assert len(fired) == 1
+    assert fake_feed.calls[0]["symbol"] == "EURUSD"
+    # pending_slice semantics preserved
+    st = eng._ladder.state("777")
+    assert st.pending_slice is not None
+    assert st.pending_slice["rung_index"] == 0
+    assert st.remaining_volume == 1.0  # untouched until confirm
+    # resolve_close confirms and preserves old semantics
+    verdict = eng._ladder.resolve_close("777", None)
+    assert verdict["kind"] == "partial"
+    st = eng._ladder.state("777")
+    assert st.pending_slice is None
+    assert st.remaining_volume == pytest.approx(0.5)
+    assert st.pending_amend is not None
+
+
+def test_rung_fire_symbol_none_resolves_via_one_lookup(tmp_path):
+    rows = [{"position_id": 777, "symbol": "EURUSD", "volume": 1.0}]
+    eng, _controller, fake_feed = _rung_ready_controller(tmp_path, rows, symbol=None)
+    fired = eng._ladder.on_tick({"777": (2005.0, 2005.2)})
+    assert len(fired) == 1
+    assert fake_feed.calls[0]["symbol"] == "EURUSD"
+
+
+def test_symbol_unknown_after_lookup_fails_closed_loud(tmp_path, caplog):
+    eng, _controller, fake_feed = _rung_ready_controller(
+        tmp_path, feed_rows=[], symbol=None
+    )
+    import logging
+
+    with caplog.at_level(logging.CRITICAL, logger="adapters.ctrader.forward_test_engine"):
+        fired = eng._ladder.on_tick({"777": (2005.0, 2005.2)})
+    assert len(fired) == 1  # attempted, not confirmed
+    assert fake_feed.calls == []  # close_position NEVER called without symbol
+    assert any(
+        "symbol UNKNOWN" in rec.message and rec.levelno == logging.CRITICAL
+        for rec in caplog.records
+    )
+    # state untouched — retry flow intact
+    st = eng._ladder.state("777")
+    assert st.pending_slice is None
+    assert st.rungs_fired == set()
+
+
+# ── 4. stale pending_slice clearance ─────────────────────────────────────
+
+
+def test_pending_slice_age_out_clears_strand(tmp_path, caplog):
+    eng, controller, fake_feed = _rung_ready_controller(tmp_path)
+    eng._ladder.on_tick({"777": (2005.0, 2005.2)})
+    st = controller.state("777")
+    st.pending_slice["sent_ts"] = time.time() - LADDER_PENDING_SLICE_TIMEOUT_S - 5
+    import logging
+
+    with caplog.at_level(logging.CRITICAL, logger="adapters.ctrader.ladder"):
+        out = controller.on_tick({"777": (2005.0, 2005.2)})
+    # Strand cleared loudly; rung NOT marked fired, so the same drive
+    # re-dispatches the slice (fail-closed re-send, fresh sent_ts).
+    assert any("aged out" in r.message for r in caplog.records)
+    assert len(fake_feed.calls) == 2
+    st = controller.state("777")
+    assert st.pending_slice is not None  # re-sent, fresh leg
+    assert st.pending_slice["sent_ts"] > time.time() - 5
+    assert 0 not in st.rungs_fired
+    assert len(out) == 1
+
+
+def test_pending_slice_without_sent_ts_stays_blocked(tmp_path):
+    """Old-schema pending leg (no sent_ts) keeps the double-close guard."""
+    eng, controller, fake_feed = _rung_ready_controller(tmp_path)
+    eng._ladder.on_tick({"777": (2005.0, 2005.2)})
+    st = controller.state("777")
+    st.pending_slice.pop("sent_ts")
+    out = controller.on_tick({"777": (2005.0, 2005.2)})
+    assert out == []
+    assert st.pending_slice is not None
+    assert len(fake_feed.calls) == 1
+
+
+def test_reconcile_confirms_slice_when_volume_shows_it_gone(tmp_path):
+    eng, controller, _fake = _rung_ready_controller(tmp_path)
+    eng._ladder.on_tick({"777": (2005.0, 2005.2)})
+    st = controller.state("777")
+    pending_vol = st.pending_slice["volume"]
+    assert st.pending_amend is None
+    # broker live volume already reflects the slice leaving
+    controller.reconcile_volumes({"777": 1.0 - pending_vol})
+    assert st.pending_slice is None
+    assert 0 in st.rungs_fired
+    assert st.pending_amend is not None
+    assert st.remaining_volume == pytest.approx(1.0 - pending_vol)
+    # amend retry path drives on the next tick
+    amend_sent = []
+    controller._sl_amender = lambda pid, sl, tp: amend_sent.append((pid, sl, tp)) or True
+    controller.on_tick({"777": (2005.0, 2005.2)})
+    assert amend_sent
+
+
+# ── 5. CRITICAL rate-limit ────────────────────────────────────────────────
+
+
+def test_slice_send_failed_critical_rate_limited(tmp_path, caplog):
+    eng, controller, _fake = _rung_ready_controller(tmp_path, feed_rows=[], symbol=None)
+    import logging
+
+    with caplog.at_level(logging.CRITICAL, logger="adapters.ctrader.ladder"):
+        for _ in range(5):
+            controller.on_tick({"777": (2005.0, 2005.2)})
+    criticals = [
+        r for r in caplog.records
+        if r.levelno == logging.CRITICAL and r.name == "adapters.ctrader.ladder"
+    ]
+    assert len(criticals) == 1  # 5 retries → exactly one CRITICAL burst

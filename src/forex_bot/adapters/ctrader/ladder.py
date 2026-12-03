@@ -29,12 +29,20 @@ from __future__ import annotations
 import logging
 import math
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .models import TradeDirection
 
 logger = logging.getLogger(__name__)
+
+# Card d23d3180 (council-required): a pending_slice whose close event never
+# arrives must not strand the position forever (re-dispatch blocked, SL
+# never amended). Bounded age-out with a loud CRITICAL log — the rung is
+# NOT marked fired, so the normal retry flow re-drives it (reconcile_volumes
+# corrects remaining_volume against the broker if the slice did land).
+LADDER_PENDING_SLICE_TIMEOUT_S = 300.0
 
 # ── Config ─────────────────────────────────────────────────────────────────
 
@@ -187,6 +195,10 @@ class LadderState:
     side: str
     original_volume: float
     remaining_volume: float
+    # Card d23d3180: broker symbol captured at registration so slice
+    # closes can carry it to the relay IPC; None on old-schema restores
+    # (closer falls back to one read-only positions() lookup).
+    symbol: str | None = None
     rungs_fired: set[int] = field(default_factory=set)
     sl_r: float | None = None  # current broker SL level, in R
     pending_slice: dict | None = None  # slice sent, close event not yet seen
@@ -350,7 +362,7 @@ class LadderController:
     def __init__(
         self,
         config: LadderConfig,
-        slice_closer: Callable[[str, float], bool] | None,
+        slice_closer: Callable[[str, float, str | None], bool] | None,
         sl_amender: Callable[[str, float, float], bool] | None,
         *,
         telemetry: Callable[[dict], None] | None = None,
@@ -359,12 +371,52 @@ class LadderController:
         self.config = config
         self._slice_closer = slice_closer
         self._sl_amender = sl_amender
+        # d23d3180: the closer may still be the legacy 2-arg signature
+        # (position_id, volume). Detect once; legacy closers are called
+        # without the symbol argument.
+        self._closer_takes_symbol = True
+        try:
+            import inspect
+            n_params = len(
+                [
+                    p
+                    for p in inspect.signature(slice_closer).parameters.values()
+                    if p.kind in (
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    )
+                ]
+            ) if slice_closer is not None else 0
+            self._closer_takes_symbol = n_params >= 3
+        except (TypeError, ValueError):
+            pass
         self._telemetry = telemetry or (lambda row: None)
         self._persist_hook = persist_hook
         self._states: dict[str, LadderState] = {}
         # RLock (Rin M2 follow-up): _persist() runs while the lock is held
         # (resolve_close/reconcile_volumes) and re-enters via snapshot().
         self._lock = threading.RLock()
+        # d23d3180: rate-limit the 'slice close FAILED' CRITICAL — one per
+        # (position, rung) per this many seconds, so a fail-closed retry
+        # loop at 1 s cadence cannot spam ops channels.
+        self._slice_fail_log_ts: dict[tuple[str, int], float] = {}
+
+    def _log_slice_send_failed(self, state: LadderState, order: "LadderOrder") -> None:
+        now = time.monotonic()
+        key = (state.position_id, order.rung_index)
+        last = self._slice_fail_log_ts.get(key, 0.0)
+        if now - last < 30.0:
+            logger.debug(
+                "LADDER slice close FAILED (suppressed repeat) for %s rung %d",
+                state.position_id, order.rung_index + 1,
+            )
+            return
+        self._slice_fail_log_ts[key] = now
+        logger.critical(
+            "LADDER slice close FAILED for %s rung %d volume %.4f — "
+            "will retry next tick; SL untouched (fail-closed)",
+            state.position_id, order.rung_index + 1, order.volume,
+        )
 
     def _persist(self):
         """Best-effort state snapshot for restart idempotency (phase 2d,
@@ -378,7 +430,8 @@ class LadderController:
 
     # ── registration ──
     def register(self, position_id: str, entry_price: float, risk_dist: float,
-                 side: str, volume: float) -> LadderState:
+                 side: str, volume: float,
+                 symbol: str | None = None) -> LadderState:
         side = side.lower()
         if side not in ("long", "short"):
             raise ValueError(f"side must be long/short, got {side!r}")
@@ -389,6 +442,7 @@ class LadderController:
             side=side,
             original_volume=float(volume),
             remaining_volume=float(volume),
+            symbol=str(symbol) if symbol else None,
         )
         with self._lock:
             self._states[str(position_id)] = state
@@ -417,6 +471,7 @@ class LadderController:
                     "side": s.side,
                     "original_volume": s.original_volume,
                     "remaining_volume": s.remaining_volume,
+                    "symbol": s.symbol,
                     "rungs_fired": sorted(s.rungs_fired),
                     "sl_r": s.sl_r,
                     "carried_pct": s.carried_pct,
@@ -461,6 +516,10 @@ class LadderController:
                         side=str(snap["side"]),
                         original_volume=float(snap["original_volume"]),
                         remaining_volume=remaining,
+                        # d23d3180: old-schema snapshots carry no 'symbol'
+                        # key → restores None (backward compatible); the
+                        # executor falls back to a positions() lookup.
+                        symbol=snap.get("symbol") or None,
                         rungs_fired=set(int(i) for i in snap.get("rungs_fired", [])),
                         sl_r=(
                             float(snap["sl_r"])
@@ -507,11 +566,56 @@ class LadderController:
                         pid,
                     )
                 elif abs(live_vol - state.remaining_volume) > 1e-9:
-                    logger.info(
-                        "ladder reconcile: %s remaining %.4f → %.4f (broker)",
-                        pid, state.remaining_volume, live_vol,
-                    )
-                    state.remaining_volume = live_vol
+                    # d23d3180 (council-required): stale-pending clearance.
+                    # If the live volume already reflects the in-flight
+                    # slice leaving the position, the close event was lost
+                    # — treat the slice as CONFIRMED (rung fired, amend
+                    # armed, volume synced to broker) instead of stranding
+                    # the pending leg forever.
+                    pending = state.pending_slice
+                    if (pending is not None
+                            and live_vol <= (
+                                state.remaining_volume
+                                - float(pending["volume"]) + 1e-9
+                            )):
+                        logger.critical(
+                            "ladder reconcile: %s live volume %.4f already "
+                            "reflects pending rung %d slice (%.4f) — close "
+                            "event lost; confirming slice from broker state",
+                            pid, live_vol, pending["rung_index"] + 1,
+                            pending["volume"],
+                        )
+                        state.pending_slice = None
+                        state.rungs_fired.add(pending["rung_index"])
+                        state.rung_actions.append({
+                            "rung": pending["rung_index"] + 1,
+                            "r_multiple": round(
+                                float(pending.get("r_at_fire") or 0.0), 4
+                            ),
+                            "volume_closed": round(float(pending["volume"]), 6),
+                            "sl_before_r": state.sl_r,
+                            "sl_after_r": pending["sl_r"],
+                            "close_reason": pending["close_reason"],
+                        })
+                        state.pending_amend = {
+                            "sl": pending["sl_target"],
+                            "tp": pending["far_tp"],
+                            "sl_r": pending["sl_r"],
+                        }
+                        state.remaining_volume = live_vol
+                        self._telemetry({
+                            "event": "slice_confirmed_reconcile",
+                            "position_id": pid,
+                            "rung": pending["rung_index"] + 1,
+                            "slice_volume": pending["volume"],
+                            "remaining_volume": live_vol,
+                        })
+                    else:
+                        logger.info(
+                            "ladder reconcile: %s remaining %.4f → %.4f (broker)",
+                            pid, state.remaining_volume, live_vol,
+                        )
+                        state.remaining_volume = live_vol
             self._persist()
 
     def rung_actions(self, position_id: str) -> list[dict]:
@@ -543,15 +647,38 @@ class LadderController:
         # Unconfirmed slice in flight: do NOT re-send (the close event will
         # confirm it; a re-send would double-close the rung).
         if state.pending_slice is not None:
-            # Fail-closed double-close guard (card 5ffe2472 C3): while a
-            # slice is in flight NO second close/slice may dispatch for
-            # the same position volume — the close event confirms it.
-            logger.debug(
-                "ladder %s: slice in flight (rung %d) — rung re-dispatch "
-                "blocked (fail-closed, no double-close)",
-                state.position_id, state.pending_slice["rung_index"] + 1,
-            )
-            return None
+            # d23d3180: bounded age-out for a slice whose close event never
+            # confirms. Clears the strand loudly; the rung stays unfired so
+            # the normal flow re-drives it (fail-closed re-send, not silent).
+            sent_ts = float(state.pending_slice.get("sent_ts") or 0.0)
+            if sent_ts and (time.time() - sent_ts) > LADDER_PENDING_SLICE_TIMEOUT_S:
+                logger.critical(
+                    "LADDER %s: pending slice rung %d (%.4f) aged out after "
+                    "%.0fs without a close event — clearing pending leg "
+                    "(rung NOT marked fired; re-dispatch possible; verify "
+                    "remaining volume against broker)",
+                    state.position_id, state.pending_slice["rung_index"] + 1,
+                    state.pending_slice["volume"], time.time() - sent_ts,
+                )
+                self._telemetry({
+                    "event": "pending_slice_aged_out",
+                    "position_id": state.position_id,
+                    "rung": state.pending_slice["rung_index"] + 1,
+                    "volume": state.pending_slice["volume"],
+                    "age_s": round(time.time() - sent_ts, 1),
+                })
+                state.pending_slice = None
+                self._persist()
+            else:
+                # Fail-closed double-close guard (card 5ffe2472 C3): while a
+                # slice is in flight NO second close/slice may dispatch for
+                # the same position volume — the close event confirms it.
+                logger.debug(
+                    "ladder %s: slice in flight (rung %d) — rung re-dispatch "
+                    "blocked (fail-closed, no double-close)",
+                    state.position_id, state.pending_slice["rung_index"] + 1,
+                )
+                return None
         # Outstanding SL amend first (design §2.3c: slice already closed —
         # the amend is the only outstanding leg; retry until it lands).
         if state.pending_amend is not None:
@@ -574,7 +701,14 @@ class LadderController:
 
         sent = False
         if self._slice_closer is not None:
-            sent = bool(self._slice_closer(order.position_id, order.volume))
+            # d23d3180: carry the registered symbol (may be None on
+            # old-schema restores — the executor resolves it fail-closed).
+            if self._closer_takes_symbol:
+                sent = bool(self._slice_closer(
+                    order.position_id, order.volume, state.symbol
+                ))
+            else:  # legacy 2-arg closer
+                sent = bool(self._slice_closer(order.position_id, order.volume))
         # SAFETY (a): send failed / no executor — state is left COMPLETELY
         # untouched (rung stays unfired, SL untouched; the amend arms only
         # on close CONFIRMATION via resolve_close) and the rung retries on
@@ -583,11 +717,7 @@ class LadderController:
         # NOT a fill — confirmation is exclusively via resolve_close.
         # CRITICAL log so ops Eyes see the fail-closed retry loop.
         if not sent:
-            logger.critical(
-                "LADDER slice close FAILED for %s rung %d volume %.4f — "
-                "will retry next tick; SL untouched (fail-closed)",
-                order.position_id, order.rung_index + 1, order.volume,
-            )
+            self._log_slice_send_failed(state, order)
             self._telemetry({
                 "event": "slice_send_failed", "position_id": state.position_id,
                 "rung": order.rung_index + 1, "volume": order.volume,
@@ -606,6 +736,8 @@ class LadderController:
             "sl_target": order.sl_target,
             "far_tp": order.far_tp,
             "sl_r": self.config.rungs[order.rung_index].sl_r,
+            # d23d3180: wall-clock stamp for the bounded stale-pending age-out.
+            "sent_ts": time.time(),
             "r_at_fire": unrealized_r(
                 state.entry_price, state.risk_dist, state.side,
                 bid if state.side == "long" else ask,

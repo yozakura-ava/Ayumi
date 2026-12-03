@@ -977,11 +977,14 @@ class BrokerSpotFeed:
     # broker accepted the request, NOT that the fill landed — callers
     # must treat the fill as confirmed only via the position close/
     # positions() truth (the ladder controller does exactly that).
-    def close_position(self, position_id, volume_lots) -> bool:
+    def close_position(self, position_id, volume_lots,
+                       symbol: str | None = None) -> bool:
         """Partial-close ``volume_lots`` of broker position ``position_id``
         via broker IPC (RULE #1: THE single owned session). Returns True
         only on an accepted submit verdict; any transport/shape error is
-        logged and False returned (ladder retries next tick, fail-closed)."""
+        logged and False returned (ladder retries next tick, fail-closed).
+        ``symbol`` (card d23d3180) rides the IPC params when provided so
+        the relay can route the partial close."""
         client = self._client
         if client is None:
             logger.error("BrokerSpotFeed.close_position: no broker client")
@@ -993,6 +996,8 @@ class BrokerSpotFeed:
                 "volume_lots": float(volume_lots),
                 "comment": "ladder-rung",
             }
+            if symbol:
+                params["symbol"] = str(symbol)
             if self._account_id is not None:
                 params["account_id"] = self._account_id
             result = client.send_order(params, timeout_s=self._order_timeout)

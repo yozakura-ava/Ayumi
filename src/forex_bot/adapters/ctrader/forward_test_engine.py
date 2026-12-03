@@ -1664,13 +1664,37 @@ class ForwardTestEngine:
                 far_tp,
             )
 
-        def _slice_closer(position_id: str, volume: float) -> bool:
+        def _slice_closer(position_id: str, volume: float,
+                          symbol: str | None = None) -> bool:
             feed = getattr(self, "_market_feed", None)
             closer = getattr(feed, "close_position", None)
             if closer is None:
                 return False
+            sym = symbol
+            if not sym:
+                # d23d3180: symbol unknown (old-schema restore) — ONE
+                # read-only positions() lookup for this pid.
+                try:
+                    for row in feed.reconcile_positions():
+                        if str(row.get("position_id")) == str(position_id):
+                            sym = row.get("symbol")
+                            break
+                except Exception:  # noqa: BLE001 — lookup failure retries next tick
+                    logger.exception(
+                        "ladder slice symbol lookup failed for %s", position_id
+                    )
+            if not sym:
+                # Fail-closed loud: NEVER call close_position without a
+                # symbol (the relay needs it to reach the position).
+                logger.critical(
+                    "ladder slice close for %s (%.4f): symbol UNKNOWN after "
+                    "lookup — fail-closed, no close_position sent (will "
+                    "retry next tick)",
+                    position_id, volume,
+                )
+                return False
             try:
-                return bool(closer(position_id, volume))
+                return bool(closer(position_id, volume, symbol=sym))
             except Exception:  # noqa: BLE001 — a failed slice retries next tick
                 logger.exception("ladder slice close failed for %s", position_id)
                 return False
@@ -1796,10 +1820,18 @@ class ForwardTestEngine:
                 "to F1 exit geometry", getattr(position, "position_id", "?"),
             )
             return
-        controller.register(
-            str(getattr(position, "position_id", "")), entry, risk_dist,
-            side, volume,
-        )
+        try:
+            controller.register(
+                str(getattr(position, "position_id", "")), entry, risk_dist,
+                side, volume,
+                symbol=getattr(position, "symbol", None),
+            )
+        except TypeError:
+            # legacy controller register() without the symbol kwarg
+            controller.register(
+                str(getattr(position, "position_id", "")), entry, risk_dist,
+                side, volume,
+            )
 
     def _live_entry_tp(self, signal):
         """Card 5ffe2472 C3: entry inline TP level (NEW entries only).
@@ -1906,7 +1938,14 @@ class ForwardTestEngine:
                     "to F1 exit geometry", pid_int,
                 )
                 return
-            controller.register(str(pid_int), entry, risk_dist, side, volume)
+            try:
+                controller.register(
+                    str(pid_int), entry, risk_dist, side, volume,
+                    symbol=getattr(signal, "symbol", None),
+                )
+            except TypeError:
+                # legacy controller register() without the symbol kwarg
+                controller.register(str(pid_int), entry, risk_dist, side, volume)
         except Exception:  # noqa: BLE001 — registration must never break dispatch
             logger.exception(
                 "ladder: live registration failed for position %s (non-fatal)",
@@ -1979,6 +2018,7 @@ class ForwardTestEngine:
                         stop_loss=sl_val,
                         direction=direction,
                         volume=volume,
+                        symbol=getattr(pos, "symbol", None),
                     )
                     self._register_ladder_position_live(
                         signal_like, pid_int, filled_volume=volume
