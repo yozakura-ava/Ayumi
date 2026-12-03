@@ -35,6 +35,11 @@ from typing import Any, Callable
 
 from .models import TradeDirection
 
+# card 0afb8779: typed price-side amend refusal (structured E_WRONG_SIDE
+# on the wire; re-typed by BrokerSpotFeed.amend_sl_tp). Import via the
+# same top-level module identity the adapter uses so isinstance matches.
+from ctrader_broker.errors import WrongSideSLRefused  # noqa: E402
+
 logger = logging.getLogger(__name__)
 
 # Card d23d3180 (council-required): a pending_slice whose close event never
@@ -43,6 +48,24 @@ logger = logging.getLogger(__name__)
 # NOT marked fired, so the normal retry flow re-drives it (reconcile_volumes
 # corrects remaining_volume against the broker if the slice did land).
 LADDER_PENDING_SLICE_TIMEOUT_S = 300.0
+
+# Card 0afb8779 (council R2 ENDORSED): a wrong-side SL amend refusal is a
+# PRICE-SIDE condition — the SL level only becomes permissible when a FRESH
+# ref price crosses to the permitted side (short: ref <= sl; long:
+# ref >= sl). Retrying every tick spams ~115 ERROR lines/20min against a
+# static refusal. Back-off contract:
+#   - pending_amend stays ARMED (never cleared on refusal);
+#   - last_amend_refused_ts persists inside the pending_amend dict
+#     (restart-idempotent: a restored fresh-enough ts honors the gate);
+#   - retry resumes when a FRESH tick's ref price permits the level, or
+#     after AMEND_REFUSED_BACKOFF_S; tick freshness uses the injected
+#     tick_ts_fn (stale/absent feed → fall back to the timer alone);
+#   - non-price refusals keep the existing fail-loud behavior.
+AMEND_REFUSED_BACKOFF_S = 60.0
+#: A tick older than this is STALE for the permitted-side check — a stale
+#: feed must not authorize a retry off a possibly-moved price; the timer
+#: path governs instead.
+AMEND_REFUSED_TICK_FRESH_S = 5.0
 
 # ── Config ─────────────────────────────────────────────────────────────────
 
@@ -368,6 +391,8 @@ class LadderController:
         telemetry: Callable[[dict], None] | None = None,
         persist_hook: Callable[[], None] | None = None,
         positions_accessor: Callable[[str], float | None] | None = None,
+        time_fn: Callable[[], float] | None = None,
+        tick_ts_fn: Callable[[], float | None] | None = None,
     ):
         self.config = config
         self._slice_closer = slice_closer
@@ -410,6 +435,10 @@ class LadderController:
         # (position, rung) — no CRITICAL spam on the fail-closed stay-pending
         # loop.
         self._needs_verification_logged: set[tuple[str, int]] = set()
+        # card 0afb8779: injectable clock + tick-freshness source (no sleeps
+        # in tests; the timer path and the fresh-ref path are both driven).
+        self._time_fn = time_fn or time.time
+        self._tick_ts_fn = tick_ts_fn
 
     def _log_slice_send_failed(self, state: LadderState, order: "LadderOrder") -> None:
         now = time.monotonic()
@@ -463,6 +492,40 @@ class LadderController:
             "live_volume": live_vol,
             "re_send": False,
         })
+
+    def _amend_ref_price_permits(
+        self, state: "LadderState", sl: float, bid: float, ask: float
+    ) -> bool:
+        """Card 0afb8779: does a FRESH ref price sit on the PERMITTED side
+        of the refused SL level? (short: ref <= sl; long: ref >= sl — the
+        protective side the broker gate demands). Freshness comes from the
+        injected ``tick_ts_fn`` (epoch seconds of the latest dispatched
+        tick); a stale or absent feed returns False so the back-off TIMER
+        alone governs — a possibly-moved stale price never authorizes a
+        retry."""
+        if self._tick_ts_fn is not None:
+            ts = self._tick_ts_fn()
+            if ts is None or (self._time_fn() - float(ts)) > AMEND_REFUSED_TICK_FRESH_S:
+                return False
+        ref = bid if state.side == "long" else ask
+        return ref <= sl if state.side == "short" else ref >= sl
+
+    def _log_amend_backoff(self, state: "LadderState", amend: dict, now: float) -> None:
+        """Card 0afb8779: INFO at most ONCE per back-off window."""
+        logged_ts = float(amend.get("backoff_log_ts") or 0.0)
+        if logged_ts and (now - logged_ts) < AMEND_REFUSED_BACKOFF_S:
+            logger.debug(
+                "ladder %s: wrong-side amend back-off holding "
+                "(sl=%.5f, %.1fs since refusal)",
+                state.position_id, amend["sl"], now - logged_ts,
+            )
+            return
+        amend["backoff_log_ts"] = now
+        logger.info(
+            "ladder %s: amend armed, wrong-side refusal — holding until "
+            "price permits (sl=%.5f, back-off %.0fs)",
+            state.position_id, amend["sl"], AMEND_REFUSED_BACKOFF_S,
+        )
 
     def _persist(self):
         """Best-effort state snapshot for restart idempotency (phase 2d,
@@ -910,9 +973,40 @@ class LadderController:
         # the amend is the only outstanding leg; retry until it lands).
         if state.pending_amend is not None:
             amend = state.pending_amend
-            if self._sl_amender is not None and self._sl_amender(
-                state.position_id, amend["sl"], amend["tp"]
+            now = self._time_fn()
+            # Card 0afb8779: wrong-side back-off gate. pending_amend stays
+            # ARMED through a refusal; the retry resumes when a FRESH ref
+            # price crosses to the permitted side of the SL level or the
+            # back-off timer elapses (restart-idempotent: the refusal ts is
+            # persisted inside the pending_amend dict).
+            refused_ts = float(amend.get("last_amend_refused_ts") or 0.0)
+            if refused_ts > 0.0 and not self._amend_ref_price_permits(
+                state, float(amend["sl"]), bid, ask
             ):
+                if (now - refused_ts) < AMEND_REFUSED_BACKOFF_S:
+                    self._log_amend_backoff(state, amend, now)
+                    return None
+            try:
+                amend_ok = False
+                if self._sl_amender is not None:
+                    amend_ok = bool(self._sl_amender(
+                        state.position_id, amend["sl"], amend["tp"]
+                    ))
+            except WrongSideSLRefused as exc:
+                # PRICE-SIDE refusal (typed, structured — never free-text
+                # sniffing): back off, keep the amend armed.
+                amend["last_amend_refused_ts"] = now
+                self._persist()
+                self._log_amend_backoff(state, amend, now)
+                self._telemetry({
+                    "event": "sl_amend_refused_wrong_side",
+                    "position_id": state.position_id,
+                    "sl": amend["sl"], "tp": amend["tp"],
+                    "detail": str(exc),
+                    "backoff_s": AMEND_REFUSED_BACKOFF_S,
+                })
+                return None
+            if amend_ok:
                 state.sl_r = amend["sl_r"]
                 state.pending_amend = None
                 self._persist()
