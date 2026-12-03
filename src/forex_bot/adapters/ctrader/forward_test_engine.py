@@ -45,6 +45,7 @@ from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
 
 # Phase 1b: BehavioralPolicy — streak + drawdown cooldown size multiplier
 # applied to live signals after KillCriteria and before _execute_signal_live.
+from ctrader_broker.errors import WrongSideSLRefused
 from policy.behavioral import BehavioralPolicy
 
 # Phase 1c: KillCriteriaChecker — global+per-strategy criterion evaluator
@@ -1832,6 +1833,10 @@ class ForwardTestEngine:
                         symbol=symbol, direction=direction,
                     )
                 )
+            except WrongSideSLRefused:
+                # Card 0afb8779 r2 (Rin MEDIUM): typed refusal must reach
+                # ladder.py's back-off branch — never swallow it here.
+                raise
             except Exception:  # noqa: BLE001 — failed amend retries next tick
                 logger.exception("ladder SL amend failed for %s", position_id)
                 return False

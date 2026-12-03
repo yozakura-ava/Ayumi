@@ -36,6 +36,9 @@ from ctrader_broker.errors import (  # noqa: E402
     WrongSideSLRefused,
 )
 from forex_bot.adapters.ctrader.broker_feed_adapter import BrokerSpotFeed  # noqa: E402
+from tests.unit.adapters.ctrader.test_broker_feed_close_seam import (  # noqa: E402
+    _open_and_fill,
+)
 from forex_bot.adapters.ctrader.ladder import (  # noqa: E402
     AMEND_REFUSED_BACKOFF_S,
     LadderConfig,
@@ -307,3 +310,80 @@ def test_adapter_ok_verdict_unchanged():
     feed = _feed_with_wire(None, "")
     assert feed.amend_sl_tp(1, 160.0, 162.0,
                             symbol="EURUSD", direction="short") is True
+
+
+# ── engine wiring (card 0afb8779 r2 Rin MEDIUM regression) ────────────────
+#
+# The typed WrongSideSLRefused must survive the ENGINE's _sl_amender
+# wrapper and reach ladder.py's back-off branch through the PRODUCTION
+# wiring (engine closure → BrokerSpotFeed.amend_sl_tp → ladder). The
+# unit tests above wire the amender directly and would pass even if the
+# engine wrapper swallowed the exception — this test must not.
+
+
+def test_engine_wrapper_lets_wrong_side_refusal_arm_ladder_backoff(
+    tmp_path, monkeypatch
+):
+    """End-to-end through ForwardTestEngine._setup_ladder's _sl_amender
+    closure: a wire E_WRONG_SIDE refusal raises out of the adapter, is
+    NOT swallowed by the engine wrapper, and arms the ladder back-off."""
+    from types import SimpleNamespace as _NS  # noqa: F401  (parity w/ above)
+
+    from ctrader_broker.errors import BrokerProtocolError as _BPE
+    from tests.unit.adapters.ctrader.test_broker_feed_close_seam import (
+        _build_live_engine,
+    )
+
+    engine, feed, _closes = _build_live_engine(tmp_path, monkeypatch)
+    engine._config.ladder_variant = "L1"
+    engine._setup_ladder()
+    ctl = engine._ladder
+    assert ctl is not None
+
+    # Managed position through the REAL feed registration path.
+    position_id = 308275571
+    entry = 100.0
+    _open_and_fill(feed, position_id=position_id, fill_price=entry)
+    ctl.register(str(position_id), entry, 1.0, "long", 1.0)
+
+    # Broker refuses SL amends with the structured E_WRONG_SIDE envelope;
+    # everything else (nothing else here) passes through.
+    real_request = feed._client.request
+
+    def wrong_side_request(method, params=None, **kw):
+        if method == "amend-position":
+            raise _BPE(
+                "wrong-side sl refused for position "
+                f"{position_id} (side=long, sl={params.get('sl')}, "
+                "ref_price=99.95)",
+                error_code="E_WRONG_SIDE",
+            )
+        if method == "close-position":
+            return {"status": "submitted"}
+        return real_request(method, params, **kw)
+
+    feed._client.request = wrong_side_request
+    # Fresh local tick so the adapter's protective-side gate resolves;
+    # volume truth reports the full remaining volume (the fake close is
+    # accepted but never filled — resolve_close classifies it partial).
+    feed.get_tick = lambda _sym: _NS(bid=99.95, ask=100.0)
+    feed.reconcile_positions = lambda timeout_s=30.0: [
+        {"position_id": position_id, "symbol": "EURUSD", "volume": 1.0},
+    ]
+
+    # Rung fires → partial close → pending_amend armed (SL → entry).
+    orders = ctl.on_tick({str(position_id): (101.0, 101.05)})
+    assert len(orders) == 1
+    assert ctl.resolve_close(str(position_id), None)["kind"] == "partial"
+    sl_target = ctl.state(str(position_id)).pending_amend["sl"]
+    assert sl_target == pytest.approx(entry)
+
+    # Wrong-side tick: the engine wrapper must NOT swallow — the ladder
+    # sees WrongSideSLRefused and arms the back-off.
+    ctl.on_tick({str(position_id): (99.95, 100.0)})
+    pending = ctl.state(str(position_id)).pending_amend
+    assert pending is not None, "amend must stay armed after refusal"
+    assert "last_amend_refused_ts" in pending, (
+        "wrong-side refusal did not reach the ladder back-off branch — "
+        "the engine wrapper swallowed the typed exception"
+    )
