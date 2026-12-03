@@ -1049,7 +1049,12 @@ class ForwardTestEngine:
                         for p in (positions or [])
                         if getattr(p, "position_id", None) is not None
                     }
-                    self._ladder.reconcile_volumes(live_vols)
+                    # Card 1bd53508 R1(a): this is a FULL-COVERAGE read
+                    # (the complete open-positions list, preflight-OK) —
+                    # an absent pid is genuinely closed once past the
+                    # bounded absence window; the controller still keeps
+                    # state for the first LADDER_ABSENT_DROP_BOUND_S.
+                    self._ladder.reconcile_volumes(live_vols, full_coverage=True)
                 except Exception:  # noqa: BLE001 — reconcile must not kill startup
                     logger.exception("ladder reconcile_volumes failed (non-fatal)")
 

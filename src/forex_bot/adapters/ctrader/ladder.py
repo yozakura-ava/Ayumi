@@ -44,6 +44,19 @@ logger = logging.getLogger(__name__)
 # corrects remaining_volume against the broker if the slice did land).
 LADDER_PENDING_SLICE_TIMEOUT_S = 300.0
 
+# Card 1bd53508 (council-amended self-heal): a ladder state whose position
+# is ABSENT from a FULL-COVERAGE broker positions snapshot is dropped only
+# after it has been absent this long (closed-at-broker positions never
+# reappear — but a coverage-doubt read must not nuke live state, so the
+# drop requires (a) full coverage AND (b) a minutes-scale absence bound).
+LADDER_ABSENT_DROP_BOUND_S = 600.0
+
+# Card 1bd53508 R1(b): two consecutive unchanged-over-age reads must SPAN
+# at least this many seconds before a stale pending leg is cleared and the
+# rung re-armed (one re-send per leg; a re_send leg that ages out again is
+# hard-capped fail-closed).
+LADDER_PENDING_RESEND_SPAN_S = 30.0
+
 # ── Config ─────────────────────────────────────────────────────────────────
 
 
@@ -205,6 +218,15 @@ class LadderState:
     pending_amend: dict | None = None  # slice confirmed, amend outstanding
     carried_pct: float = 0.0  # merged forward from skipped sub-lot slices
     rung_actions: list[dict] = field(default_factory=list)
+    # Card 1bd53508 R1(a): wall-clock ts the position was FIRST seen absent
+    # from a full-coverage broker snapshot (None = currently present).
+    # Persisted so absence tracking is idempotent across restarts.
+    first_absent_ts: float | None = None
+    # Card 1bd53508 R1(b): rung indexes whose pending leg was cleared via
+    # the age-out + unchanged-truth path. The re-sent leg for such a rung
+    # is tagged re_send=True / source='age_out_verified' and may NEVER be
+    # cleared again (one re-send per leg, hard cap).
+    re_send_rungs: set[int] = field(default_factory=set)
     # Rung attribution ledger (card 42c968e7 phase 2d, AC3): one row per
     # CONFIRMED rung action — {rung, r_multiple, volume_closed,
     # sl_before_r, sl_after_r, ts}. Rides on the terminal tft_trade_v1 row.
@@ -368,8 +390,12 @@ class LadderController:
         telemetry: Callable[[dict], None] | None = None,
         persist_hook: Callable[[], None] | None = None,
         positions_accessor: Callable[[str], float | None] | None = None,
+        # Card 1bd53508: injectable wall clock (tests simulate the two-read
+        # unchanged span and the age-out without sleeps).
+        time_fn: Callable[[], float] | None = None,
     ):
         self.config = config
+        self._time_fn = time_fn or time.time
         self._slice_closer = slice_closer
         self._sl_amender = sl_amender
         # Card 68254338 (Phase 5a, council-bound): read-only volume-truth
@@ -527,6 +553,10 @@ class LadderController:
                     # or drop its SL tighten.
                     "pending_slice": dict(s.pending_slice) if s.pending_slice else None,
                     "pending_amend": dict(s.pending_amend) if s.pending_amend else None,
+                    # Card 1bd53508: absence tracking + re-send caps ride the
+                    # snapshot so restarts are idempotent.
+                    "first_absent_ts": s.first_absent_ts,
+                    "re_send_rungs": sorted(s.re_send_rungs),
                 })
             return out
 
@@ -581,6 +611,16 @@ class LadderController:
                             dict(snap["pending_amend"])
                             if snap.get("pending_amend") else None
                         ),
+                        # Card 1bd53508: old-schema snapshots carry neither
+                        # key → conservative defaults (no absence stamp, no
+                        # re-send caps) — backward compatible.
+                        first_absent_ts=(
+                            float(snap["first_absent_ts"])
+                            if snap.get("first_absent_ts") is not None else None
+                        ),
+                        re_send_rungs=set(
+                            int(i) for i in snap.get("re_send_rungs", [])
+                        ),
                     )
                 except (KeyError, TypeError, ValueError):
                     logger.warning(
@@ -594,16 +634,62 @@ class LadderController:
             logger.info("ladder restore: %d position(s) resumed", restored)
         return restored
 
-    def reconcile_volumes(self, live_volumes: dict[str, float]):
+    def reconcile_volumes(
+        self,
+        live_volumes: dict[str, float],
+        *,
+        full_coverage: bool = False,
+    ):
         """Correct provisionally-restored states against the live broker
         position list: remaining_volume = live volume; positions gone
         broker-side are dropped (their rung actions already rode the last
-        persisted snapshot). Call once after the preflight reconcile."""
+        persisted snapshot). Call once after the preflight reconcile.
+
+        Card 1bd53508 R1(a), council-amended: pids ABSENT from the snapshot
+        are dropped only when ``full_coverage=True`` (the caller read the
+        complete open-positions list — an absent pid is genuinely closed)
+        AND the pid has been absent past LADDER_ABSENT_DROP_BOUND_S. The
+        first-absence timestamp is persisted, so tracking is idempotent
+        across restarts. On coverage doubt the state is KEPT (fail-closed,
+        INFO log) — a partial read proves nothing about absence.
+        """
+        now = self._time_fn()
         with self._lock:
             for pid in list(self._states):
                 state = self._states[pid]
                 if pid not in live_volumes:
-                    continue  # not yet seen — keep provisional volume
+                    # Card 1bd53508 R1(a): bounded absence drop — never an
+                    # immediate drop, and only under full coverage.
+                    if state.first_absent_ts is None:
+                        state.first_absent_ts = now
+                        self._persist()
+                        logger.info(
+                            "ladder reconcile: %s absent from snapshot — "
+                            "absence tracking started (%.0fs bound, "
+                            "full_coverage=%s)",
+                            pid, LADDER_ABSENT_DROP_BOUND_S, full_coverage,
+                        )
+                    elif (
+                        full_coverage
+                        and (now - state.first_absent_ts)
+                        >= LADDER_ABSENT_DROP_BOUND_S
+                    ):
+                        self._states.pop(pid, None)
+                        logger.info(
+                            "ladder reconcile: %s absent from full-coverage "
+                            "snapshot for %.0fs (>= %.0fs bound) — closed "
+                            "broker-side, state dropped",
+                            pid, now - state.first_absent_ts,
+                            LADDER_ABSENT_DROP_BOUND_S,
+                        )
+                    elif not full_coverage:
+                        # Coverage doubt: keep state, log INFO (rate is one
+                        # call per reconcile, no spam concern).
+                        logger.info(
+                            "ladder reconcile: %s absent but snapshot is NOT "
+                            "full coverage — state kept (fail-closed)", pid
+                        )
+                    continue
                 live_vol = float(live_volumes.get(pid, 0.0) or 0.0)
                 if live_vol <= 0:
                     self._states.pop(pid, None)
@@ -694,6 +780,17 @@ class LadderController:
                             pid, state.remaining_volume, live_vol,
                         )
                         state.remaining_volume = live_vol
+                else:
+                    # Card 1bd53508: the position is present again — absence
+                    # tracking resets (idempotent).
+                    if state.first_absent_ts is not None:
+                        state.first_absent_ts = None
+                        self._persist()
+                    logger.info(
+                        "ladder reconcile: %s remaining %.4f → %.4f (broker)",
+                        pid, state.remaining_volume, live_vol,
+                    )
+                    state.remaining_volume = live_vol
             self._persist()
 
     def _read_live_volume(self, state: LadderState) -> float | None:
@@ -896,8 +993,28 @@ class LadderController:
                         )
                         state.remaining_volume = live
                         self._persist()
-                    self._log_needs_verification(state, pending, live)
-                    return None
+                    # ── Card 1bd53508 R1(b), council-amended ──
+                    # UNCHANGED truth past the age-out means the accepted
+                    # close order never filled (volume truth would have
+                    # moved). After TWO consecutive unchanged-over-age reads
+                    # spanning LADDER_PENDING_RESEND_SPAN_S, clear the leg
+                    # WITHOUT marking the rung fired — the rung machinery
+                    # may fire fresh. The re-sent leg is tagged
+                    # re_send=True / source='age_out_verified'; a re_send
+                    # leg aging out again hits the HARD CAP: needs_verification,
+                    # CRITICAL, never cleared. Truth unavailable ⇒ the
+                    # original fail-closed branch below (unchanged).
+                    if drop <= 1e-9 and self._maybe_stale_clear(
+                        state, pending, live
+                    ):
+                        # Leg cleared — pending_slice is None and no amend
+                        # is armed; fall through so evaluate_rung can fire
+                        # the rung fresh THIS tick (re-send attribution is
+                        # tagged at pending-leg creation below).
+                        pass
+                    else:
+                        self._log_needs_verification(state, pending, live)
+                        return None
             else:
                 # No volume truth available (accessor absent / feed not
                 # operational): fail-closed — the age-out NEVER authorizes
@@ -937,12 +1054,18 @@ class LadderController:
             "far_tp": order.far_tp,
             "sl_r": self.config.rungs[order.rung_index].sl_r,
             # Wall-clock stamp for the needs_verification age-out.
-            "sent_ts": time.time(),
+            "sent_ts": self._time_fn(),
             "r_at_fire": unrealized_r(
                 state.entry_price, state.risk_dist, state.side,
                 bid if state.side == "long" else ask,
             ),
         }
+        # Card 1bd53508 R1(b): honest attribution — a leg re-sent after an
+        # age-out-verified clear is tagged so the hard cap (one re-send per
+        # leg) can bind on its own age-out.
+        if order.rung_index in state.re_send_rungs:
+            state.pending_slice["re_send"] = True
+            state.pending_slice["source"] = "age_out_verified"
         self._persist()
 
         sent = False
@@ -982,6 +1105,85 @@ class LadderController:
             "sl_target": order.sl_target,
         })
         return order
+
+    def _maybe_stale_clear(
+        self, state: LadderState, pending: dict, live: float
+    ) -> bool:
+        """Card 1bd53508 R1(b) age-out-verified stale-leg clearance.
+
+        Precondition (checked by the caller): volume truth is a REAL read
+        and UNCHANGED (drop < slice volume). Returns True when the pending
+        leg was cleared (rung re-armed, NOT marked fired).
+
+        Two consecutive unchanged-over-age reads must span
+        LADDER_PENDING_RESEND_SPAN_S: the first arms
+        ``first_unchanged_over_age_ts`` (persisted on the pending leg), the
+        second — at least the span later — clears. HARD CAP: a leg tagged
+        ``re_send`` (the product of a previous age-out clear) is NEVER
+        cleared again — needs_verification + CRITICAL, fail-closed.
+        Restarts are idempotent: the tracking ts and the re_send tag both
+        ride the persisted pending dict.
+        """
+        now = self._time_fn()
+        sent_ts = float(pending.get("sent_ts") or 0.0)
+        if not sent_ts or (now - sent_ts) <= LADDER_PENDING_SLICE_TIMEOUT_S:
+            return False  # not aged out — normal needs_verification path
+        if pending.get("re_send"):
+            # HARD CAP (one re-send per leg): a re-sent leg that aged out
+            # again unresolved stays pending forever — the position needs
+            # human verification, never an automatic third send.
+            key = (state.position_id, pending["rung_index"])
+            if key not in self._needs_verification_logged:
+                self._needs_verification_logged.add(key)
+                logger.critical(
+                    "LADDER %s: RE-SENT pending rung %d leg (%.4f, "
+                    "source=%s) aged out unresolved AGAIN — HARD CAP "
+                    "reached (one re-send per leg); needs_verification, "
+                    "fail-closed, NEVER cleared automatically",
+                    state.position_id, pending["rung_index"] + 1,
+                    pending["volume"], pending.get("source", "age_out_verified"),
+                )
+                self._telemetry({
+                    "event": "pending_slice_re_send_cap",
+                    "position_id": state.position_id,
+                    "rung": pending["rung_index"] + 1,
+                    "volume": pending["volume"],
+                    "live_volume": live,
+                })
+            return False
+        first = pending.get("first_unchanged_over_age_ts")
+        if first is None:
+            # First unchanged-over-age read: arm the span (persisted —
+            # idempotent across restarts).
+            pending["first_unchanged_over_age_ts"] = now
+            self._persist()
+            return False
+        if (now - float(first)) < LADDER_PENDING_RESEND_SPAN_S:
+            return False  # span not yet met — still the first window
+        # Two consecutive unchanged-over-age reads spanning the bound:
+        # the leg never filled. Clear WITHOUT adding to rungs_fired so the
+        # rung machinery may fire fresh; tag the rung so the re-sent leg
+        # carries re_send=True / source='age_out_verified' and can never
+        # be auto-cleared again.
+        state.pending_slice = None
+        state.re_send_rungs.add(pending["rung_index"])
+        self._persist()
+        logger.critical(
+            "ladder %s: stale pending leg cleared — volume truth unchanged, "
+            "rung re-armed (rung %d, leg %.4f; re-send tagged "
+            "age_out_verified, one re-send max)",
+            state.position_id, pending["rung_index"] + 1, pending["volume"],
+        )
+        self._telemetry({
+            "event": "pending_slice_stale_cleared",
+            "position_id": state.position_id,
+            "rung": pending["rung_index"] + 1,
+            "volume": pending["volume"],
+            "live_volume": live,
+            "re_send": True,
+            "source": "age_out_verified",
+        })
+        return True
 
     # ── close-event resolution (§4.2 seam) ──
     def resolve_close(self, position_id: str, close_volume: float | None) -> dict:
