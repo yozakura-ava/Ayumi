@@ -610,6 +610,84 @@ class BlendForwardTestRunner:
             )
         return result
 
+    # ── Startup rehydration (card 25059e0b-fbd0-4fb7-a71d-80ce0c480227) ──
+
+    def rehydrate_open_positions(self, broker_positions) -> dict:
+        """Rebuild blend-side tracking for pre-restart OPEN positions.
+
+        ``start()`` restores only the sizer via persistence; the blend
+        runner's own ``_open_positions`` and position→signal maps come up
+        empty after a restart, so ladder-close paths have nothing to
+        pop. This pass runs once after the broker feed attaches and the
+        engine's preflight ``reconcile()`` has seeded the sizer with
+        ``seeded_{position_id}`` keys.
+
+        Contract (card 25059e0b):
+        - READ-ONLY: accepts broker positions already fetched via the
+          sanctioned read-only reconcile IPC; never opens a session and
+          never sends a write-order IPC.
+        - IDEMPOTENT: re-running must not double-register. Entries are
+          keyed ``seeded_{position_id}`` (same identity the sizer's
+          ``reconcile_with_broker`` rebuild uses, so risk accounting
+          composes instead of colliding); positions already mapped
+          (live-fill managed) are skipped.
+        - NON-FATAL: per-position failures are logged and counted; a
+          missing/empty broker list is a clean no-op.
+
+        Returns ``{"rebuilt": int, "skipped": int, "errors": int}``.
+        """
+        rebuilt = 0
+        skipped = 0
+        errors = 0
+        try:
+            sizer_snapshot = self._sizer.open_positions
+        except AttributeError:
+            sizer_snapshot = {}
+        if not isinstance(sizer_snapshot, dict):
+            sizer_snapshot = {}
+        for pos in list(broker_positions or []):
+            try:
+                position_id = getattr(pos, "position_id", None)
+                if position_id is None or str(position_id) == "":
+                    errors += 1
+                    logger.warning(
+                        "rehydrate_open_positions: skipping position with no id: %r",
+                        pos,
+                    )
+                    continue
+                pid = str(position_id)
+                signal_id = "seeded_" + pid
+                if (
+                    signal_id in self._open_positions
+                    or pid in self._position_id_to_signal_id
+                ):
+                    skipped += 1
+                    continue
+                risk_amount = float(sizer_snapshot.get(signal_id, 0.0) or 0.0)
+                self._open_positions[signal_id] = {
+                    "order": None,
+                    "risk_amount": risk_amount,
+                    "rehydrated": True,
+                }
+                self._signal_id_to_position_id[signal_id] = pid
+                self._position_id_to_signal_id[pid] = signal_id
+                self._mapped_signal_ids.add(signal_id)
+                rebuilt += 1
+            except Exception:  # noqa: BLE001 — rehydration must never kill startup
+                errors += 1
+                logger.exception(
+                    "rehydrate_open_positions: failed for %r (non-fatal)",
+                    getattr(pos, "position_id", pos),
+                )
+        if rebuilt or skipped or errors:
+            logger.info(
+                "rehydrate_open_positions: rebuilt=%d skipped=%d errors=%d",
+                rebuilt,
+                skipped,
+                errors,
+            )
+        return {"rebuilt": rebuilt, "skipped": skipped, "errors": errors}
+
     def _check_daily_reset(self, timestamp: datetime) -> None:
         """Reset daily risk cap on day boundaries.
 

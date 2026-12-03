@@ -974,6 +974,18 @@ class ForwardTestEngine:
                 except Exception:  # noqa: BLE001 — reconcile must not kill startup
                     logger.exception("ladder reconcile_volumes failed (non-fatal)")
 
+            # Startup rehydration (card 25059e0b-fbd0-4fb7-a71d-80ce0c480227):
+            # ONE read-only pass over the OPEN broker positions fetched
+            # above (same sanctioned read-only reconcile IPC class),
+            # feeding (a) ladder geometry registration via the C1 seam
+            # and (b) the blend runner's _open_positions + position→signal
+            # map rebuild. Runs ONLY here — after the broker feed attached
+            # and reconcile() returned — never on a second session.
+            try:
+                self._rehydrate_startup_positions(positions or [])
+            except Exception:  # noqa: BLE001 — rehydration must not kill startup
+                logger.exception("startup rehydration failed (non-fatal)")
+
         # Sync live balance from cTrader after feed connects (two-balance model)
         if isinstance(self._market_feed, OpenApiSpotFeed):
             self._sync_live_balance()
@@ -1706,6 +1718,77 @@ class ForwardTestEngine:
                 "ladder: live registration failed for position %s (non-fatal)",
                 position_id,
             )
+
+    def _rehydrate_startup_positions(self, positions):
+        """Card 25059e0b-fbd0-4fb7-a71d-80ce0c480227: one READ-ONLY startup
+        rehydration pass over OPEN broker positions.
+
+        (a) blend: delegate to ``blend_runner.rehydrate_open_positions``
+        so close paths can pop what the restart wiped.
+        (b) ladder: register pre-restart geometry (entry/SL/side/volume)
+        via the C1 seam ``_register_ladder_position_live`` — but ONLY for
+        positions the ladder does not already manage (persisted snapshot
+        restored), so a double rehydrate can never double-register or
+        reset rung progress. Read-only IPC only; every per-position
+        failure is logged and skipped.
+        """
+        blend_runner = getattr(self, "_blend_runner", None)
+        if blend_runner is not None:
+            try:
+                blend_runner.rehydrate_open_positions(positions)
+            except Exception:  # noqa: BLE001 — blend side is non-fatal
+                logger.exception("blend rehydrate_open_positions failed (non-fatal)")
+        controller = self._ladder
+        if controller is None:
+            return
+        for pos in list(positions or []):
+            try:
+                pid_raw = getattr(pos, "position_id", None)
+                if pid_raw is None or str(pid_raw) == "":
+                    continue
+                try:
+                    pid_int = int(str(pid_raw))
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "rehydrate: non-numeric broker position id %r — ladder skipped",
+                        pid_raw,
+                    )
+                    continue
+                if pid_int == 0:
+                    continue
+                # Idempotency: already-managed positions (restored snapshot
+                # or registered earlier in this pass) are never re-registered.
+                if controller.is_managed(str(pid_int)):
+                    continue
+                entry = float(getattr(pos, "entry_price", 0.0) or 0.0)
+                sl = getattr(pos, "stop_loss", None)
+                volume = float(getattr(pos, "volume", 0.0) or 0.0)
+                direction = getattr(pos, "direction", None)
+                if direction is not None:
+                    sl_val = float(sl) if sl is not None else 0.0
+                    if entry <= 0 or volume <= 0 or sl_val <= 0:
+                        logger.warning(
+                            "rehydrate: incomplete geometry for %s — falls back "
+                            "to F1 exit geometry",
+                            pid_int,
+                        )
+                        continue
+                    # Broker Position shape → signal-like namespace so the
+                    # C1 seam does the geometry guards + registration.
+                    signal_like = SimpleNamespace(
+                        entry_price=entry,
+                        stop_loss=sl_val,
+                        direction=direction,
+                        volume=volume,
+                    )
+                    self._register_ladder_position_live(
+                        signal_like, pid_int, filled_volume=volume
+                    )
+            except Exception:  # noqa: BLE001 — registration must never break startup
+                logger.exception(
+                    "rehydrate: ladder registration failed for %r (non-fatal)",
+                    getattr(pos, "position_id", None),
+                )
 
     def _ladder_on_tick(self, symbol_name: str, tick):
         """Per-tick ladder drive (sibling of PositionMonitor.check_tp_levels).
