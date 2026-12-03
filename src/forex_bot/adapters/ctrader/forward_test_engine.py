@@ -84,6 +84,7 @@ from .ladder import (
     LadderConfig,
     LadderController,
     LadderRung,
+    price_at_r,
     ReachGateShadow,
 )
 from .position_monitor import PositionMonitor
@@ -1656,6 +1657,55 @@ class ForwardTestEngine:
             side, volume,
         )
 
+    def _live_entry_tp(self, signal):
+        """Card 5ffe2472 C3: entry inline TP level (NEW entries only).
+
+        Default (``ladder_variant`` unset): ``signal.take_profit_1`` —
+        byte-identical to the pre-C3 behavior (inert by default). When
+        ``ladder_variant`` is set, ``take_profit_1`` is tp1_rr×risk = +1R,
+        the SAME level as ladder rung 1, so the broker TP fills
+        server-side and always wins the race against the tick-polled rung
+        check. The TP instead goes at the ladder far_tp level
+        (``price_at_r(entry, risk_dist, side, far_tp_r)``).
+
+        Fail-safe: the far_tp is computed only when entry + SL give a
+        positive risk distance and the side is known; otherwise (and on
+        any error) it falls back to ``take_profit_1``. Never touches
+        existing open positions/orders — this runs only on the new-entry
+        dispatch path.
+        """
+        tp1 = signal.take_profit_1 if signal.take_profit_1 else None
+        if getattr(self._config, "ladder_variant", None) is None:
+            return tp1
+        controller = getattr(self, "_ladder", None)
+        if controller is None:
+            return tp1
+        try:
+            entry = float(getattr(signal, "entry_price", 0.0) or 0.0)
+            sl = getattr(signal, "stop_loss", None)
+            if entry <= 0 or sl is None or float(sl) <= 0:
+                return tp1
+            risk_dist = abs(entry - float(sl))
+            if risk_dist <= 0:
+                return tp1
+            direction = getattr(signal, "direction", None)
+            side = (getattr(direction, "value", None) or str(direction or "")).lower()
+            if side not in ("long", "short"):
+                return tp1
+            far_tp = price_at_r(entry, risk_dist, side, controller.config.far_tp_r)
+            logger.info(
+                "ladder entry TP relocated: tp1=%.5f -> far_tp=%.5f (far_tp_r=%s)",
+                float(tp1) if tp1 is not None else 0.0,
+                far_tp,
+                controller.config.far_tp_r,
+            )
+            return far_tp
+        except Exception:  # noqa: BLE001 — TP selection must never block dispatch
+            logger.exception(
+                "ladder entry-TP relocation failed — falling back to take_profit_1"
+            )
+            return tp1
+
     def _register_ladder_position_live(self, signal, position_id, filled_volume=None):
         """Card 562710ed: register a LIVE-mode fill with the ladder.
 
@@ -2661,8 +2711,12 @@ class ForwardTestEngine:
         # previous naked-then-amend pattern was unnecessary). Fall back to
         # the amend path only when the signal has no SL/TP (strategies
         # without protection). Fix landed in commit 1ed0cdee (2026-07-06).
+        # Card 5ffe2472 C3: when ladder_variant is set the entry TP moves
+        # to the ladder far_tp level (take_profit_1 = +1R = ladder rung 1,
+        # so a broker TP there would always win the race and kill the
+        # ladder). Config-gated: unset → byte-identical take_profit_1.
         inline_sl = signal.stop_loss if signal.stop_loss else None
-        inline_tp = signal.take_profit_1 if signal.take_profit_1 else None
+        inline_tp = self._live_entry_tp(signal)
 
         # Card af0b0301: stable broker intent id keyed on the signal's
         # trade-identity content — re-dispatches of the SAME intent (the
