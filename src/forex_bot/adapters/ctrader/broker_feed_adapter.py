@@ -1342,6 +1342,37 @@ class BrokerSpotFeed:
             )
         return out
 
+    def account_balance(self, timeout_s: float = 15.0) -> float | None:
+        """READ-ONLY live account balance via the sanctioned broker IPC
+        ``account`` request (card 051109bb).
+
+        Same sanctioned read-only class as :meth:`reconcile_positions`:
+        one ``account`` request on the persistent feed client, answered by
+        the broker session_owner's ``account_snapshot`` (adapter
+        ``account_state.get_balance`` on the owned session). ZERO write
+        calls. BrokerSpotFeed has no ``.connection`` / ``.ctid_account_id``,
+        so this accessor is the ONLY sanctioned balance path in broker mode.
+
+        Returns the live balance as float, or None when the client is not
+        connected or the IPC answered without a balance — the engine logs
+        the gap loudly and keeps the starting balance (fail-soft).
+        """
+        client = self._client
+        if client is None:
+            return None
+        snap = client.request(
+            "account",
+            {"account_id": self._account_id} if self._account_id is not None else {},
+            timeout_s=timeout_s,
+        )
+        balance = snap.get("balance") if isinstance(snap, dict) else None
+        if balance is None:
+            return None
+        try:
+            return float(balance)
+        except (TypeError, ValueError):
+            return None
+
     def _reconcile_loop(self) -> None:
         """Periodic tracked-position sweep against the broker snapshot.
 

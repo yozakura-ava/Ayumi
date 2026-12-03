@@ -1059,13 +1059,21 @@ class ForwardTestEngine:
             # Skipped when the preflight read failed (card bd99ac11).
             if _preflight_error is None:
                 try:
-                    self._rehydrate_startup_positions(positions or [])
-                    # Card bd99ac11: loud rehydrate outcome at the call site.
-                    # _rehydrate_startup_positions returns None; log the
-                    # considered count (per-position registration failures are
-                    # already logged inside the method).
+                    registered = self._rehydrate_startup_positions(
+                        positions or []
+                    )
+                    # Card 051109bb: loud rehydrate outcome at the call site.
+                    # Returns the count of NEWLY ladder-registered positions
+                    # (per-position failures are already logged inside).
                     logger.info(
                         "preflight rehydrate: %d considered", len(positions or [])
+                    )
+                    # Card 051109bb: the registered count rides a second
+                    # INFO line — the legacy exact message stays stable for
+                    # the sibling preflight-gate assertions (out of this
+                    # card's allowed_files).
+                    logger.info(
+                        "preflight rehydrate: %d registered", registered
                     )
                 except Exception:  # noqa: BLE001 — rehydration must not kill startup
                     logger.exception("startup rehydration failed (non-fatal)")
@@ -1089,6 +1097,14 @@ class ForwardTestEngine:
         # Sync live balance from cTrader after feed connects (two-balance model)
         if isinstance(self._market_feed, OpenApiSpotFeed):
             self._sync_live_balance()
+        elif callable(getattr(self._market_feed, "account_balance", None)):
+            # Card 051109bb: broker-mode equivalent, capability-gated on the
+            # feed's sanctioned read-only `account` IPC accessor (same
+            # duck-typed pattern as reconcile_positions). BrokerSpotFeed has
+            # no .connection/.ctid_account_id, so the direct get_balance path
+            # stays OpenApi-only; this accessor is the broker-mode balance
+            # read. Same two-balance model as _sync_live_balance.
+            self._sync_broker_balance()
 
         self._running = True
         self._start_time = datetime.now(timezone.utc)
@@ -1244,44 +1260,73 @@ class ForwardTestEngine:
                 timeout=5.0,
             )
             if live_balance is not None:
-                live_balance = float(live_balance)
-                self._live_balance = live_balance
-
-                # Update RiskGuard current balance (starting_balance stays at prop-firm baseline)
-                if self._paper_trader and hasattr(self._paper_trader, "_risk_guard"):
-                    rg = self._paper_trader._risk_guard
-                    rg.update_balance(live_balance)
-                    # Reset daily_start_balance on new trading day (not just first-ever sync).
-                    # The old condition (_daily_trade_count == 0 AND _total_trades == 0) only
-                    # fired once ever; after any trade, mid-day restarts loaded a stale
-                    # daily_start_balance from the state file, causing daily P&L drift.
-                    today = rg._current_trading_day()
-                    if rg._current_day != today:
-                        if rg._current_day is not None:
-                            rg._record_daily_stats()
-                        rg._current_day = today
-                        rg._daily_start_balance = live_balance
-                        rg._daily_trade_count = 0
-                        rg._save_state()
-                        logger.info(
-                            "[Balance Sync] New trading day: daily_start_balance reset to $%.2f",
-                            live_balance,
-                        )
-                    dd_pct = rg.current_drawdown_pct * 100
-                    logger.info(
-                        "[Balance Sync] RiskGuard synced: live=$%.2f starting=$%.2f dd_from_start=%.2f%%",
-                        live_balance,
-                        rg._starting_balance,
-                        dd_pct,
-                    )
-
-                # Update PaperTrader internal balance
-                if self._paper_trader:
-                    self._paper_trader._current_balance = live_balance
+                self._apply_live_balance(float(live_balance))
             else:
                 logger.warning("[Balance Sync] cTrader returned None balance — using starting balance")
         except Exception as exc:
             logger.warning("[Balance Sync] Failed to fetch live balance: %s", exc)
+
+    def _sync_broker_balance(self) -> None:
+        """Card 051109bb: broker-mode balance sync via the feed's sanctioned
+        read-only `account` IPC accessor (BrokerSpotFeed.account_balance).
+
+        Applies the SAME two-balance model as _sync_live_balance:
+        current_balance ← live broker balance; starting_balance (prop-firm
+        DD baseline) untouched. Fail-soft: any failure logs a loud named
+        warning and startup continues on the starting balance — never a
+        naive enable that dereferences .connection/.ctid_account_id on
+        BrokerSpotFeed. Runs ONCE at startup (same cadence as the OpenApi
+        path); periodic re-sync remains the health loop's OpenApi concern.
+        """
+        try:
+            live_balance = self._market_feed.account_balance(timeout_s=15.0)
+            if live_balance is None:
+                logger.warning(
+                    "[Balance Sync] broker `account` IPC returned no balance "
+                    "(not connected or unanswered) — using starting balance"
+                )
+                return
+            self._apply_live_balance(float(live_balance))
+        except Exception as exc:
+            logger.warning(
+                "[Balance Sync] broker-mode balance fetch failed: %s", exc
+            )
+
+    def _apply_live_balance(self, live_balance: float) -> None:
+        """Two-balance model application, shared by both balance paths:
+        current_balance ← live; starting_balance untouched."""
+        self._live_balance = live_balance
+        # Update RiskGuard current balance (starting_balance stays at prop-firm baseline)
+        if self._paper_trader and hasattr(self._paper_trader, "_risk_guard"):
+            rg = self._paper_trader._risk_guard
+            rg.update_balance(live_balance)
+            # Reset daily_start_balance on new trading day (not just first-ever sync).
+            # The old condition (_daily_trade_count == 0 AND _total_trades == 0) only
+            # fired once ever; after any trade, mid-day restarts loaded a stale
+            # daily_start_balance from the state file, causing daily P&L drift.
+            today = rg._current_trading_day()
+            if rg._current_day != today:
+                if rg._current_day is not None:
+                    rg._record_daily_stats()
+                rg._current_day = today
+                rg._daily_start_balance = live_balance
+                rg._daily_trade_count = 0
+                rg._save_state()
+                logger.info(
+                    "[Balance Sync] New trading day: daily_start_balance reset to $%.2f",
+                    live_balance,
+                )
+            dd_pct = rg.current_drawdown_pct * 100
+            logger.info(
+                "[Balance Sync] RiskGuard synced: live=$%.2f starting=$%.2f dd_from_start=%.2f%%",
+                live_balance,
+                rg._starting_balance,
+                dd_pct,
+            )
+
+        # Update PaperTrader internal balance
+        if self._paper_trader:
+            self._paper_trader._current_balance = live_balance
 
     def register_callback(self, event: str, callback: Callable):
         self._callbacks.append((event, callback))
@@ -1880,6 +1925,10 @@ class ForwardTestEngine:
         restored), so a double rehydrate can never double-register or
         reset rung progress. Read-only IPC only; every per-position
         failure is logged and skipped.
+
+        Card 051109bb: returns the number of positions NEWLY managed by
+        the ladder controller after this pass (0 when the ladder is
+        absent). Purely informational — never gates startup.
         """
         blend_runner = getattr(self, "_blend_runner", None)
         if blend_runner is not None:
@@ -1889,7 +1938,8 @@ class ForwardTestEngine:
                 logger.exception("blend rehydrate_open_positions failed (non-fatal)")
         controller = self._ladder
         if controller is None:
-            return
+            return 0
+        registered_count = 0
         for pos in list(positions or []):
             try:
                 pid_raw = getattr(pos, "position_id", None)
@@ -1933,11 +1983,17 @@ class ForwardTestEngine:
                     self._register_ladder_position_live(
                         signal_like, pid_int, filled_volume=volume
                     )
+                    # Card 051109bb: count only if the controller now
+                    # manages the id (registration itself may have
+                    # failed non-fatally inside the seam).
+                    if controller.is_managed(str(pid_int)):
+                        registered_count += 1
             except Exception:  # noqa: BLE001 — registration must never break startup
                 logger.exception(
                     "rehydrate: ladder registration failed for %r (non-fatal)",
                     getattr(pos, "position_id", None),
                 )
+        return registered_count
 
     def _ladder_on_tick(self, symbol_name: str, tick):
         """Per-tick ladder drive (sibling of PositionMonitor.check_tp_levels).
