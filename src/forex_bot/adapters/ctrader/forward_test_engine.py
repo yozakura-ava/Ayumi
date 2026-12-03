@@ -1710,12 +1710,50 @@ class ForwardTestEngine:
                 logger.exception("ladder SL amend failed for %s", position_id)
                 return False
 
+        # Card 68254338 r2 (Rin M1): wire the read-only volume-truth
+        # accessor so per-tick fill confirmation is operational in
+        # production. Same sanctioned reconcile IPC class the startup
+        # preflight uses (reconcile_positions / reconcile); volume is
+        # returned in the SAME units as remaining_volume (lots — the
+        # identical rows reconcile_volumes consumes). Raise/None-safe:
+        # any failure returns None and the controller fails closed
+        # (stay pending, no re-send).
+        def _live_position_volume(position_id: str) -> float | None:
+            feed = getattr(self, "_market_feed", None)
+            if feed is None:
+                return None
+            fn = getattr(feed, "reconcile_positions", None)
+            if not callable(fn):
+                fn = getattr(feed, "reconcile", None)
+            if not callable(fn):
+                return None
+            try:
+                rows = list(fn() or [])
+            except Exception:  # noqa: BLE001 — feed down ⇒ fail-closed
+                logger.warning(
+                    "ladder live-volume read failed for %s (fail-closed)",
+                    position_id,
+                )
+                return None
+            for row in rows:
+                row = row if not isinstance(row, dict) else SimpleNamespace(**row)
+                if str(getattr(row, "position_id", "")) != str(position_id):
+                    continue
+                try:
+                    return float(getattr(row, "volume", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    return None
+            return None
+
         self._ladder = LadderController(
             ladder_config,
             _slice_closer if self._config.ladder_executors_enabled else None,
             _sl_amender if self._config.ladder_executors_enabled else None,
             telemetry=self._ladder_telemetry,
             persist_hook=self._persist_ladder_state,
+            positions_accessor=(
+                _live_position_volume if self._config.ladder_executors_enabled else None
+            ),
         )
         self._reach_gate = ReachGateShadow()  # shadow: never gates (§6.5)
         # AC3: close-verdict rows carry per-rung attribution via the blend

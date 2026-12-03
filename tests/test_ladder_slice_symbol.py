@@ -199,7 +199,10 @@ def test_symbol_unknown_after_lookup_fails_closed_loud(tmp_path, caplog):
 # ── 4. stale pending_slice clearance ─────────────────────────────────────
 
 
-def test_pending_slice_age_out_clears_strand(tmp_path, caplog):
+def test_pending_slice_age_out_needs_verification_no_resend(tmp_path, caplog):
+    """Card 68254338 (Phase 5a): the 300s age-out NEVER authorizes a
+    re-send — it flips the leg to needs_verification and stays pending
+    (fail-closed, no second slice)."""
     eng, controller, fake_feed = _rung_ready_controller(tmp_path)
     eng._ladder.on_tick({"777": (2005.0, 2005.2)})
     st = controller.state("777")
@@ -208,15 +211,13 @@ def test_pending_slice_age_out_clears_strand(tmp_path, caplog):
 
     with caplog.at_level(logging.CRITICAL, logger="adapters.ctrader.ladder"):
         out = controller.on_tick({"777": (2005.0, 2005.2)})
-    # Strand cleared loudly; rung NOT marked fired, so the same drive
-    # re-dispatches the slice (fail-closed re-send, fresh sent_ts).
-    assert any("aged out" in r.message for r in caplog.records)
-    assert len(fake_feed.calls) == 2
+    # needs_verification logged loudly; NO re-send, pending leg kept.
+    assert any("needs_verification" in r.message for r in caplog.records)
+    assert len(fake_feed.calls) == 1  # exactly one slice ever sent
     st = controller.state("777")
-    assert st.pending_slice is not None  # re-sent, fresh leg
-    assert st.pending_slice["sent_ts"] > time.time() - 5
+    assert st.pending_slice is not None  # stays pending — no re-send
     assert 0 not in st.rungs_fired
-    assert len(out) == 1
+    assert out == []
 
 
 def test_pending_slice_without_sent_ts_stays_blocked(tmp_path):
