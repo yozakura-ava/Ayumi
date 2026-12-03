@@ -1644,6 +1644,69 @@ class ForwardTestEngine:
             side, volume,
         )
 
+    def _register_ladder_position_live(self, signal, position_id, filled_volume=None):
+        """Card 562710ed: register a LIVE-mode fill with the ladder.
+
+        In live broker mode the paper trader is bypassed, so
+        ``_on_trade_executed`` (the paper-mode registration seam) never
+        fires and LadderController tracks zero live positions. This helper
+        is called from each live FILLED branch, right alongside
+        ``_register_blend_position_mapping``.
+
+        Geometry comes from the signal (entry_price / stop_loss / direction);
+        volume prefers the broker-side filled volume and falls back to the
+        signal volume. Guards mirror ``_register_ladder_position``: bad
+        geometry logs the F1-fallback warning and returns — the position
+        simply keeps F1 exit geometry. The whole body is wrapped defensively
+        so a registration bug can never break order dispatch.
+        """
+        controller = self._ladder
+        if controller is None:
+            return
+        try:
+            try:
+                pid_int = int(position_id)
+            except (TypeError, ValueError):
+                pid_int = 0
+            # Mirror the blend mapping contract: only a real non-zero int
+            # cTrader positionId (order.position_id) wires the ladder.
+            if not isinstance(position_id, int) or isinstance(position_id, bool) or pid_int == 0:
+                return
+            entry = float(getattr(signal, "entry_price", 0.0) or 0.0)
+            sl = getattr(signal, "stop_loss", None)
+            raw_volume = (
+                filled_volume
+                if filled_volume is not None
+                else getattr(signal, "volume", 0.0)
+            )
+            try:
+                volume = float(raw_volume or 0.0)
+            except (TypeError, ValueError):
+                volume = 0.0
+            direction = getattr(signal, "direction", None)
+            side = getattr(direction, "value", None) or str(direction or "")
+            side = side.lower()
+            if entry <= 0 or volume <= 0 or sl is None or side not in ("long", "short"):
+                logger.warning(
+                    "ladder: cannot register position %s (entry=%s sl=%s side=%s "
+                    "volume=%s) — falls back to F1 exit geometry",
+                    pid_int, entry, sl, side, volume,
+                )
+                return
+            risk_dist = abs(entry - float(sl))
+            if risk_dist <= 0:
+                logger.warning(
+                    "ladder: zero risk distance for position %s — falls back "
+                    "to F1 exit geometry", pid_int,
+                )
+                return
+            controller.register(str(pid_int), entry, risk_dist, side, volume)
+        except Exception:  # noqa: BLE001 — registration must never break dispatch
+            logger.exception(
+                "ladder: live registration failed for position %s (non-fatal)",
+                position_id,
+            )
+
     def _ladder_on_tick(self, symbol_name: str, tick):
         """Per-tick ladder drive (sibling of PositionMonitor.check_tp_levels).
         Positions on symbols without a fresh quote are skipped (stale-fire
@@ -2576,6 +2639,11 @@ class ForwardTestEngine:
             # signal_id in live mode (paper_trader on_trade_executed never
             # fires here, so _on_trade_executed can't do it).
             self._register_blend_position_mapping(signal, position_id)
+            # Card 562710ed: ladder registration for live fills (paper trader
+            # is bypassed in live mode, so _on_trade_executed never fires).
+            self._register_ladder_position_live(
+                signal, position_id, getattr(order, "volume", None)
+            )
             logger.info(
                 "SL/TP attached inline on MARKET order %s (position %s): sl=%.5f tp=%.5f",
                 getattr(order, "order_id", ""),
@@ -2612,6 +2680,10 @@ class ForwardTestEngine:
             position_id = getattr(order, "position_id", None) or getattr(order, "order_id", None)
             # Phase 1A audit §5.4 fix: same wiring as the inline-SL/TP branch.
             self._register_blend_position_mapping(signal, position_id)
+            # Card 562710ed: same ladder registration as the inline branch.
+            self._register_ladder_position_live(
+                signal, position_id, getattr(order, "volume", None)
+            )
             try:
                 # Bounded retry (defense in depth — the inline path is the
                 # primary fix, this only runs for the late-fill / no-inline
@@ -3483,6 +3555,12 @@ class ForwardTestEngine:
                     # path can release sizer risk. Without this, the
                     # first live close would leak a sizer risk slot.
                     self._register_blend_position_mapping(signal, ctrader_position_id)
+                    # Card 562710ed: ladder registration for late-arriving
+                    # live fills (same seam as the synchronous FILLED path).
+                    self._register_ladder_position_live(
+                        signal, ctrader_position_id,
+                        getattr(order, "volume", None),
+                    )
                     # Attach SL/TP via position amend. The synchronous FILLED
                     # path does this in execute_live_order, but late fills
                     # arrive via this callback path and were previously left
