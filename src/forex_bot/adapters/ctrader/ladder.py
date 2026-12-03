@@ -857,8 +857,27 @@ class LadderController:
                     # fall through: pending_amend is now armed and is
                     # exercised by the amend branch below this tick.
                 else:
-                    # Volume unchanged: slice did NOT leave the position.
+                    # Volume unchanged (or a SMALL drop below the slice
+                    # threshold): slice did NOT (fully) leave the position.
                     # needs_verification keeps the leg pending — NO re-send.
+                    # Card 68254338 r2 (Rin L1): a small drop (0 < drop <
+                    # slice volume — external partial close) still syncs
+                    # remaining_volume (parity with the reconcile_volumes
+                    # final-else branch). Cumulative threshold math is
+                    # unaffected: later reads compare live against the
+                    # SYNCED remaining, so successive small drops summing
+                    # >= slice volume still confirm exactly once (the
+                    # pending_slice=None latch is the idempotency gate).
+                    drop = state.remaining_volume - live
+                    if drop > 1e-9:
+                        logger.info(
+                            "ladder %s: per-tick volume truth %.4f is a small "
+                            "drop (%.4f < slice %.4f) — syncing remaining "
+                            "volume; pending leg stays needs_verification",
+                            state.position_id, live, drop, slice_vol,
+                        )
+                        state.remaining_volume = live
+                        self._persist()
                     self._log_needs_verification(state, pending, live)
                     return None
             else:

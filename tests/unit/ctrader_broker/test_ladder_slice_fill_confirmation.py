@@ -348,6 +348,186 @@ def test_restored_stale_pending_without_volume_truth_never_resends():
     assert len(rig2.slices) == 0
 
 
+# ── r2 (d) production wiring: engine-shaped accessor resolves from live truth ─
+
+
+class FakeFeedWithReconcilePositions:
+    """Feed-SHAPED stand for the M1 wiring surface: the only thing the
+    engine's ``_live_position_volume`` closure needs is a callable
+    ``reconcile_positions()`` returning dict rows with ``position_id`` and
+    ``volume`` (the same rows reconcile_volumes consumes — lots)."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    def reconcile_positions(self, timeout_s: float = 30.0) -> list[dict]:
+        return list(self.rows)
+
+
+def test_engine_wiring_shape_resolves_pending_slice_from_live_volume_truth():
+    """(d) M1 wiring: a LadderController constructed with the SAME arg shape
+    forward_test_engine.py uses (positional closer/amender, telemetry=,
+    persist_hook=, positions_accessor=<closure over feed.reconcile_positions
+    dict rows>) resolves a pending slice from live volume truth."""
+    feed = FakeFeedWithReconcilePositions()
+    slices: list[tuple[str, float, str | None]] = []
+    amends: list[tuple[str, float, float]] = []
+    telemetry_events: list[dict] = []
+    persist_calls: list[int] = []
+
+    def closer(pid, vol, symbol=None):
+        slices.append((str(pid), float(vol), symbol))
+        return True  # accepted; close EVENT is lost (no callback fan-out)
+
+    def amender(pid, sl, tp):
+        amends.append((str(pid), float(sl), float(tp)))
+        return True
+
+    # The engine's closure shape: read the feed's reconcile_positions rows,
+    # match position_id, return float volume (lots) — raise/None-safe.
+    def _live_position_volume(position_id: str) -> float | None:
+        for row in feed.reconcile_positions():
+            if str(row.get("position_id")) == str(position_id):
+                try:
+                    return float(row.get("volume", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    controller = LadderController(
+        L2_DEFAULT_CONFIG,
+        closer,
+        amender,
+        telemetry=telemetry_events.append,
+        persist_hook=lambda: persist_calls.append(len(persist_calls)),
+        positions_accessor=_live_position_volume,
+    )
+    controller.register("2001", 100.0, 1.0, "long", 1.0, symbol="XAUUSD")
+    feed.rows = [{"position_id": "2001", "volume": 1.0}]
+
+    orders = controller.on_tick({"2001": (100.5, 100.6)})
+    assert len(orders) == 1 and len(slices) == 1
+    st = controller.state("2001")
+    assert st.pending_slice is not None
+
+    # The slice left the position broker-side but the close event NEVER
+    # arrives — the wired accessor is the sole fill-confirmation authority.
+    feed.rows = [{"position_id": "2001", "volume": 0.5}]
+    controller.on_tick({"2001": (100.5, 100.6)})
+    assert 0 in st.rungs_fired and st.pending_slice is None
+    assert len(st.rung_actions) == 1
+    assert st.rung_actions[0]["source"] == "per_tick_reconcile"
+    assert st.remaining_volume == pytest.approx(0.5)
+
+    # Amend arms exactly once; the rung is NEVER re-sent.
+    controller.on_tick({"2001": (100.5, 100.6)})
+    assert len(amends) == 1
+    assert len(slices) == 1, "wired production path must never re-send"
+
+
+def test_engine_wiring_fail_closed_when_feed_has_no_reconcile():
+    """Wired accessor over a feed with NO reconcile method → None → the
+    pending leg stays pending, NO re-send (fail-closed parity)."""
+
+    class BareFeed:  # neither reconcile_positions nor reconcile
+        pass
+
+    bare = BareFeed()
+
+    def _live_position_volume(position_id: str) -> float | None:
+        fn = getattr(bare, "reconcile_positions", None)
+        if not callable(fn):
+            fn = getattr(bare, "reconcile", None)
+        if not callable(fn):
+            return None
+        return None  # unreachable for BareFeed
+
+    rig = Rig(broker_fills=False)
+    rig.register(vol=1.0)
+    rig.controller.on_tick({"1001": (100.5, 100.6)})
+    st = rig.controller.state("1001")
+    st.pending_slice["sent_ts"] = time.time() - LADDER_PENDING_SLICE_TIMEOUT_S - 5
+    rig.controller._positions_accessor = _live_position_volume
+    out = rig.controller.on_tick({"1001": (100.5, 100.6)})
+    assert out == []
+    assert st.pending_slice is not None
+    assert len(rig.slices) == 1
+
+
+# ── r2 (e) cumulative small drops: sync parity + exact-once ───────────────
+
+
+def test_small_drop_syncs_remaining_volume_pending_leg_stays_no_resend():
+    """L1: a small drop (0 < drop < slice volume) syncs remaining_volume
+    (reconcile_volumes final-else parity) while the pending leg keeps
+    needs_verification / NO-resend semantics."""
+    rig = Rig(broker_fills=False)
+    rig.register(vol=1.0)
+    rig.controller.on_tick({"1001": (100.5, 100.6)})
+    st = rig.controller.state("1001")
+    assert st.pending_slice is not None
+    st.pending_slice["sent_ts"] = time.time() - LADDER_PENDING_SLICE_TIMEOUT_S - 5
+
+    rig.live_volumes["1001"] = 0.9  # drop 0.1 < slice 0.5: external partial
+    out = rig.controller.on_tick({"1001": (100.5, 100.6)})
+    assert out == []
+    assert st.remaining_volume == pytest.approx(0.9), "small drop must sync"
+    assert st.pending_slice is not None, "pending leg stays (no resend)"
+    assert 0 not in st.rungs_fired
+    assert len(rig.slices) == 1, "small drop must NEVER re-send"
+
+    # The slice's own share of volume is what remains: a later full resolve
+    # still attributes the SLICE volume, not the stale pre-sync remaining.
+    rig.live_volumes["1001"] = 0.4
+    rig.controller.on_tick({"1001": (100.5, 100.6)})
+    assert 0 in st.rungs_fired
+    assert st.rung_actions[0]["volume_closed"] == pytest.approx(0.5)
+    assert st.remaining_volume == pytest.approx(0.4)
+
+
+def test_two_successive_small_drops_summing_to_slice_confirm_exactly_once():
+    """(e) cumulative threshold math with L1 syncing: successive small drops
+    (external partial closes BELOW the slice volume) never confirm on their
+    own — the leg stays pending; the drop that finally reflects the SLICE
+    volume leaving (measured against the SYNCED remaining) confirms EXACTLY
+    ONCE — no double-fire, no re-send."""
+    rig = Rig(broker_fills=False)
+    rig.register(vol=1.0)
+    rig.controller.on_tick({"1001": (100.5, 100.6)})
+    st = rig.controller.state("1001")
+    slice_vol = float(st.pending_slice["volume"])
+    assert slice_vol == pytest.approx(0.5)
+
+    # Drop 1: 0.25 (< slice) — synced, pending stays, NOT confirmed.
+    rig.live_volumes["1001"] = 1.0 - 0.25
+    rig.controller.on_tick({"1001": (100.5, 100.6)})
+    assert st.remaining_volume == pytest.approx(0.75)
+    assert st.pending_slice is not None and 0 not in st.rungs_fired
+    assert len(rig.slices) == 1, "cumulative small drops never re-send"
+
+    # Drop 2: another 0.25 external — still below the slice threshold
+    # (live 0.5 > 0.75 - 0.5): synced again, STILL pending.
+    rig.live_volumes["1001"] = 0.5
+    rig.controller.on_tick({"1001": (100.5, 100.6)})
+    assert st.remaining_volume == pytest.approx(0.5)
+    assert st.pending_slice is not None and 0 not in st.rungs_fired
+
+    # Drop 3: the slice itself leaves — live (0.0) <= synced remaining
+    # (0.5) - slice (0.5): confirms EXACTLY ONCE off the synced volume.
+    rig.live_volumes["1001"] = 0.0
+    rig.controller.on_tick({"1001": (100.5, 100.6)})
+    assert 0 in st.rungs_fired and st.pending_slice is None
+    assert len(st.rung_actions) == 1, "cumulative confirm EXACTLY once"
+    assert st.remaining_volume == pytest.approx(0.0)
+
+    # Idempotent: further ticks re-arm nothing twice and never re-send.
+    # (live=0.0 was a TERMINAL confirm — the state popped, so no amend
+    # leg exists; the exactly-once guarantee is the single rung_action.)
+    rig.controller.on_tick({"1001": (100.5, 100.6)})
+    assert len(st.rung_actions) == 1 and len(rig.amends) == 0
+    assert len(rig.slices) == 1
+
+
 # ── helpers ────────────────────────────────────────────────────────────────
 
 # ── wire-shape sanity ──────────────────────────────────────────────────────
