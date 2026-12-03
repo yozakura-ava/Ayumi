@@ -1,0 +1,253 @@
+{
+  "card": "0e9463ca-79c4-49d4-b4f4-aa7503791b65",
+  "cells": {
+    "dc-rsi@IS": {
+      "match": {
+        "all": true,
+        "bars_used_exact": true,
+        "expectancy_exact": true,
+        "profit_factor_exact": true,
+        "trade_count_exact": true
+      },
+      "recorded": {
+        "bars_truncated": false,
+        "bars_used": 36350,
+        "expectancy_r": -0.2511127048714498,
+        "n_trades": 3476,
+        "profit_factor": 0.6035867830617432,
+        "window_end": "2026-03-31",
+        "window_start": "2024-09-06"
+      },
+      "rerun": {
+        "bars_truncated": false,
+        "bars_used": 36350,
+        "expectancy_r": -0.2511127048714498,
+        "n_trades": 3476,
+        "profit_factor": 0.6035867830617432,
+        "window_end": "2026-03-31",
+        "window_start": "2024-09-06"
+      }
+    },
+    "dc-rsi@OOS": {
+      "match": {
+        "all": true,
+        "bars_used_exact": true,
+        "expectancy_exact": true,
+        "profit_factor_exact": true,
+        "trade_count_exact": true
+      },
+      "recorded": {
+        "bars_truncated": false,
+        "bars_used": 13568,
+        "expectancy_r": -0.44572498029944824,
+        "n_trades": 1269,
+        "profit_factor": 0.40002651816494317,
+        "window_end": "2026-10-27",
+        "window_start": "2026-04-01"
+      },
+      "rerun": {
+        "bars_truncated": false,
+        "bars_used": 13568,
+        "expectancy_r": -0.44572498029944824,
+        "n_trades": 1269,
+        "profit_factor": 0.40002651816494317,
+        "window_end": "2026-10-27",
+        "window_start": "2026-04-01"
+      }
+    },
+    "kz-adx@IS": {
+      "match": {
+        "all": true,
+        "bars_used_exact": true,
+        "expectancy_exact": true,
+        "profit_factor_exact": true,
+        "trade_count_exact": true
+      },
+      "recorded": {
+        "bars_truncated": false,
+        "bars_used": 36350,
+        "expectancy_r": -0.3276836966244017,
+        "n_trades": 1969,
+        "profit_factor": 0.5156336535634305,
+        "window_end": "2026-03-31",
+        "window_start": "2024-09-06"
+      },
+      "rerun": {
+        "bars_truncated": false,
+        "bars_used": 36350,
+        "expectancy_r": -0.3276836966244017,
+        "n_trades": 1969,
+        "profit_factor": 0.5156336535634305,
+        "window_end": "2026-03-31",
+        "window_start": "2024-09-06"
+      }
+    },
+    "kz-adx@OOS": {
+      "match": {
+        "all": true,
+        "bars_used_exact": true,
+        "expectancy_exact": true,
+        "profit_factor_exact": true,
+        "trade_count_exact": true
+      },
+      "recorded": {
+        "bars_truncated": false,
+        "bars_used": 13568,
+        "expectancy_r": -0.4430661577608142,
+        "n_trades": 786,
+        "profit_factor": 0.40240240240240244,
+        "window_end": "2026-10-27",
+        "window_start": "2026-04-01"
+      },
+      "rerun": {
+        "bars_truncated": false,
+        "bars_used": 13568,
+        "expectancy_r": -0.4430661577608142,
+        "n_trades": 786,
+        "profit_factor": 0.40240240240240244,
+        "window_end": "2026-10-27",
+        "window_start": "2026-04-01"
+      }
+    },
+    "lbo@IS": {
+      "match": {
+        "all": true,
+        "bars_used_exact": true,
+        "expectancy_exact": true,
+        "profit_factor_exact": true,
+        "trade_count_exact": true
+      },
+      "recorded": {
+        "bars_truncated": false,
+        "bars_used": 36350,
+        "expectancy_r": -0.07096739878076387,
+        "n_trades": 22,
+        "profit_factor": 0.8667644698069797,
+        "window_end": "2026-03-31",
+        "window_start": "2024-09-06"
+      },
+      "rerun": {
+        "bars_truncated": false,
+        "bars_used": 36350,
+        "expectancy_r": -0.07096739878076387,
+        "n_trades": 22,
+        "profit_factor": 0.8667644698069797,
+        "window_end": "2026-03-31",
+        "window_start": "2024-09-06"
+      }
+    },
+    "lbo@OOS": {
+      "match": {
+        "all": true,
+        "bars_used_exact": true,
+        "expectancy_exact": true,
+        "profit_factor_exact": true,
+        "trade_count_exact": true
+      },
+      "recorded": {
+        "bars_truncated": false,
+        "bars_used": 13568,
+        "expectancy_r": -0.022475977405921443,
+        "n_trades": 2,
+        "profit_factor": 0.9564254506380779,
+        "window_end": "2026-10-27",
+        "window_start": "2026-04-01"
+      },
+      "rerun": {
+        "bars_truncated": false,
+        "bars_used": 13568,
+        "expectancy_r": -0.022475977405921443,
+        "n_trades": 2,
+        "profit_factor": 0.9564254506380779,
+        "window_end": "2026-10-27",
+        "window_start": "2026-04-01"
+      }
+    },
+    "sq-vol@IS": {
+      "match": {
+        "all": true,
+        "bars_used_exact": true,
+        "expectancy_exact": true,
+        "profit_factor_exact": true,
+        "trade_count_exact": true
+      },
+      "recorded": {
+        "bars_truncated": false,
+        "bars_used": 36350,
+        "expectancy_r": -0.27118290332776773,
+        "n_trades": 568,
+        "profit_factor": 0.579468428405219,
+        "window_end": "2026-03-31",
+        "window_start": "2024-09-06"
+      },
+      "rerun": {
+        "bars_truncated": false,
+        "bars_used": 36350,
+        "expectancy_r": -0.27118290332776773,
+        "n_trades": 568,
+        "profit_factor": 0.579468428405219,
+        "window_end": "2026-03-31",
+        "window_start": "2024-09-06"
+      }
+    },
+    "sq-vol@OOS": {
+      "match": {
+        "all": true,
+        "bars_used_exact": true,
+        "expectancy_exact": true,
+        "profit_factor_exact": true,
+        "trade_count_exact": true
+      },
+      "recorded": {
+        "bars_truncated": false,
+        "bars_used": 13568,
+        "expectancy_r": -0.39854260089686094,
+        "n_trades": 223,
+        "profit_factor": 0.443661971830986,
+        "window_end": "2026-10-27",
+        "window_start": "2026-04-01"
+      },
+      "rerun": {
+        "bars_truncated": false,
+        "bars_used": 13568,
+        "expectancy_r": -0.39854260089686094,
+        "n_trades": 223,
+        "profit_factor": 0.443661971830986,
+        "window_end": "2026-10-27",
+        "window_start": "2026-04-01"
+      }
+    }
+  },
+  "cycle_id": "rsi-stage-b-cycle-005",
+  "generated_at": "2026-11-11T21:10Z",
+  "mode": "regression",
+  "recorded_generated_at": "2026-11-10T18:02:10.001878+00:00",
+  "recorded_source": "data/rsi/cycle-003-review.json",
+  "rr_floor_anchor": {
+    "anchor_file": "data/rsi/cycle-002-review.json#rr_floor",
+    "owner": "Craig (K7) \u2014 the loop may PROPOSE changes, only Craig sets them",
+    "source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+    "source_file_sha256": "3cd107a59b127b0dcbc4511000869e1c53f3211876e7b59ae24ccf80c9e5dc5f",
+    "source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+    "source_line_number": 43,
+    "source_section": "S5.3",
+    "value": 1.5,
+    "version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+    "version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)"
+  },
+  "schema": "ayumi-rsi-cycle5-baseline-regression-v1",
+  "tolerance": "0 (exact equality on trade count, expectancy_r, profit_factor, bars_used)",
+  "verdict": "PASS",
+  "windows": {
+    "IS": {
+      "bar_cap": 60000,
+      "end": "2026-03-31",
+      "start": "2024-09-06"
+    },
+    "OOS": {
+      "bar_cap": 60000,
+      "end": "2026-10-27",
+      "start": "2026-04-01"
+    }
+  }
+}

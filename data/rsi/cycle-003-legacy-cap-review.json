@@ -1,0 +1,3843 @@
+{
+  "schema": "rsi_cycle_review_v2",
+  "cycle_id": "rsi-stage-b-cycle-003",
+  "card": "4864096b-2c8a-4d1f-81f9-46b203be33f6",
+  "stage": "B",
+  "autonomy_level": "(a) proposals-only",
+  "generated_at": "2026-11-10T17:09:22.698795+00:00",
+  "symbol": "XAUUSD",
+  "timeframes": [
+    "M15"
+  ],
+  "bar_cap_per_cell": 8000,
+  "cost_model": {
+    "name": "Liora FTMO table via tournament.harness.cost_model_for('XAUUSD')",
+    "applied_to_all_trades": true
+  },
+  "rr_floor": {
+    "value": 1.5,
+    "owner": "Craig (K7) \u2014 the loop may PROPOSE changes, only Craig sets them",
+    "source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+    "source_section": "S5.3",
+    "source_line_number": 43,
+    "source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+    "source_file_sha256": "d15f2c84b49fda9092d56dcf7e445dda0a424fde8eebdc74d19cdd7fdc450bd0",
+    "version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+    "version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)",
+    "anchor_file": "data/rsi/cycle-002-review.json#rr_floor"
+  },
+  "expected_move_definition": "TRUE maximum favourable excursion in R units: per trade, the most favourable price reached over the trade's life (bar highs for longs, bar lows for shorts, from the bar AFTER the entry bar's close up to and including the exit bar) minus the entry price, divided by the risk distance |entry - stop_loss| (1R). It is NOT the realised/clipped P&L.",
+  "bar_budget": {
+    "cap_per_cell": 8000,
+    "policy": "only the most recent `cap` bars of each window are walked (the holdout end is kept); the remainder of the window is NOT walked and is not represented in any metric below",
+    "windows": {
+      "IS": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "bars_dropped": 28350,
+        "fraction_of_window_walked": 0.2201
+      },
+      "OOS": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "bars_dropped": 5568,
+        "fraction_of_window_walked": 0.5896
+      }
+    },
+    "disclosure": "TRUNCATION: the IS window holds 36,350 M15 bars and the OOS window 13,568; only the most recent 8,000 of each were walked, so every IS/OOS metric here covers 8,000 bars, not the full window."
+  },
+  "factor_independence": {
+    "kz-adx": {
+      "factors": [
+        "adx",
+        "killzone"
+      ],
+      "pearson_r": -0.0327,
+      "independent": true
+    },
+    "dc-rsi": {
+      "factors": [
+        "rsi",
+        "donchian_break"
+      ],
+      "pearson_r": 0.6036,
+      "independent": true
+    },
+    "sq-vol": {
+      "factors": [
+        "mfi",
+        "bandwidth_pct"
+      ],
+      "pearson_r": -0.034,
+      "independent": true
+    },
+    "lbo": {
+      "factors": [
+        "lbo_session",
+        "adx"
+      ],
+      "pearson_r": 0.0237,
+      "independent": true
+    }
+  },
+  "gate_attribution": {
+    "family": "kz-adx",
+    "gates": "killzone (LONDON/NY_AM/NY_PM) AND adx>=threshold AND close breaks the prior N-bar range",
+    "windows": {
+      "IS": {
+        "bars": 8000,
+        "killzone_bars": 4237,
+        "session_gate_bars_under_harness_path": null,
+        "session_gate_note": "CYCLE-3 UPDATE: the cycle-2 harness-fidelity gap is CLOSED. Card 73cd78cd patched tournament.harness to set current_session=determine_session(bar.time), and this runner's walk_signals now does the same on the verdict path. The bar counts below are direct gate co-occurrence measurements over the window and now correspond 1:1 with what the wired strategies can fire on.",
+        "adx_ge_22_bars": 4682,
+        "killzone_and_adx_ge_22_bars": 2359,
+        "adx_ge_25_bars": 3750,
+        "killzone_and_adx_ge_25_bars": 1884,
+        "break_8_bars": 1358,
+        "full_gate_adx22_break8_bars": 374,
+        "full_gate_adx25_break8_bars": 306,
+        "break_12_bars": 1082,
+        "full_gate_adx22_break12_bars": 300,
+        "full_gate_adx25_break12_bars": 243
+      },
+      "OOS": {
+        "bars": 8000,
+        "killzone_bars": 4176,
+        "session_gate_bars_under_harness_path": null,
+        "session_gate_note": "CYCLE-3 UPDATE: the cycle-2 harness-fidelity gap is CLOSED. Card 73cd78cd patched tournament.harness to set current_session=determine_session(bar.time), and this runner's walk_signals now does the same on the verdict path. The bar counts below are direct gate co-occurrence measurements over the window and now correspond 1:1 with what the wired strategies can fire on.",
+        "adx_ge_22_bars": 4649,
+        "killzone_and_adx_ge_22_bars": 2613,
+        "adx_ge_25_bars": 3622,
+        "killzone_and_adx_ge_25_bars": 2063,
+        "break_8_bars": 1583,
+        "full_gate_adx22_break8_bars": 493,
+        "full_gate_adx25_break8_bars": 370,
+        "break_12_bars": 1273,
+        "full_gate_adx22_break12_bars": 400,
+        "full_gate_adx25_break12_bars": 298
+      }
+    },
+    "full_gate_vs_signal_count_cross_check": {
+      "baseline@IS": {
+        "full_gate_bars": 374,
+        "cell_signal_count": 374,
+        "match": true
+      },
+      "adx25@IS": {
+        "full_gate_bars": 306,
+        "cell_signal_count": 306,
+        "match": true
+      },
+      "break12@IS": {
+        "full_gate_bars": 300,
+        "cell_signal_count": 300,
+        "match": true
+      },
+      "baseline@OOS": {
+        "full_gate_bars": 493,
+        "cell_signal_count": 493,
+        "match": true
+      },
+      "adx25@OOS": {
+        "full_gate_bars": 370,
+        "cell_signal_count": 370,
+        "match": true
+      },
+      "break12@OOS": {
+        "full_gate_bars": 400,
+        "cell_signal_count": 400,
+        "match": true
+      }
+    },
+    "adx_series_equivalence_vs_library": {
+      "IS": {
+        "checked": 12,
+        "indices": [
+          615,
+          1231,
+          1846,
+          2461,
+          3077,
+          3692,
+          4307,
+          4922,
+          5538,
+          6153,
+          6768,
+          7384
+        ],
+        "max_abs_diff": 0.0,
+        "tolerance": 1e-09,
+        "equivalent": true
+      },
+      "OOS": {
+        "checked": 12,
+        "indices": [
+          615,
+          1231,
+          1846,
+          2461,
+          3077,
+          3692,
+          4307,
+          4922,
+          5538,
+          6153,
+          6768,
+          7384
+        ],
+        "max_abs_diff": 0.0,
+        "tolerance": 1e-09,
+        "equivalent": true
+      }
+    },
+    "session_aware_probe": {
+      "purpose": "CROSS-CHECK ONLY since cycle-3: the verdict path in walk_signals now populates MarketState.current_session on every walk (card 73cd78cd harness fix mirrored). These counts re-derive the same session-aware wiring; no verdict is derived from this probe block itself.",
+      "results": {
+        "baseline@IS": {
+          "signal_count": 374,
+          "signal_hash": "40896fdd93e8517c",
+          "walk_seconds": 2.32
+        },
+        "adx25@IS": {
+          "signal_count": 306,
+          "signal_hash": "304f140c4049bffd",
+          "walk_seconds": 2.01,
+          "identical_to_baseline_signals": false
+        },
+        "break12@IS": {
+          "signal_count": 300,
+          "signal_hash": "b73d50a1f5ee9f52",
+          "walk_seconds": 2.07,
+          "identical_to_baseline_signals": false
+        },
+        "baseline@OOS": {
+          "signal_count": 493,
+          "signal_hash": "4413f3eedec5ac67",
+          "walk_seconds": 2.02
+        },
+        "adx25@OOS": {
+          "signal_count": 370,
+          "signal_hash": "5c130895268805ad",
+          "walk_seconds": 2.34,
+          "identical_to_baseline_signals": false
+        },
+        "break12@OOS": {
+          "signal_count": 400,
+          "signal_hash": "59ba1432eb5b9adf",
+          "walk_seconds": 2.08,
+          "identical_to_baseline_signals": false
+        }
+      }
+    }
+  },
+  "cells": {
+    "kz-adx@IS": {
+      "strategy_id": "kz-adx",
+      "label": "baseline",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 374,
+      "trades": {
+        "count": 374,
+        "win_rate": 0.2727272727272727,
+        "profit_factor": 0.29166666666666674,
+        "expectancy_r": -0.5795454545454545,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 374,
+        "mean": 3.2624,
+        "std": 6.4772,
+        "p10": 0.27,
+        "p25": 0.66,
+        "p50": 1.61,
+        "p75": 3.52,
+        "p90": 7.1367
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 374,
+        "mean": 0.0352,
+        "std": 0.1667,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 374,
+        "trades_with_mfe_gt_0": 373,
+        "trades_whose_measured_excursion_is_exit_bar_only": 356,
+        "share_exit_bar_only": 0.9519,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.7737,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 102,
+          "sl": 118,
+          "sl_first": 154
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 374,
+        "mean": -0.5795,
+        "std": 0.8907,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "f9a082e590e16bc1",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.01,
+        "session_aware": false
+      },
+      "seconds": 4.1
+    },
+    "kz-adx@OOS": {
+      "strategy_id": "kz-adx",
+      "label": "baseline",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 493,
+      "trades": {
+        "count": 493,
+        "win_rate": 0.3671399594320487,
+        "profit_factor": 0.4512108262108263,
+        "expectancy_r": -0.3907200811359026,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 493,
+        "mean": 1.7662,
+        "std": 1.9443,
+        "p10": 0.22,
+        "p25": 0.4833,
+        "p50": 1.17,
+        "p75": 2.3033,
+        "p90": 4.01
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 493,
+        "mean": 0.0604,
+        "std": 0.2013,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 493,
+        "trades_with_mfe_gt_0": 484,
+        "trades_whose_measured_excursion_is_exit_bar_only": 438,
+        "share_exit_bar_only": 0.8884,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6478,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 181,
+          "sl": 211,
+          "sl_first": 101
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 493,
+        "mean": -0.3907,
+        "std": 0.9641,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "257f7d639173d37c",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.09,
+        "session_aware": false
+      },
+      "seconds": 2.6
+    },
+    "kz-adx/adx25@IS": {
+      "strategy_id": "kz-adx/adx25",
+      "label": "adx25",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 306,
+      "trades": {
+        "count": 306,
+        "win_rate": 0.2647058823529412,
+        "profit_factor": 0.2800000000000001,
+        "expectancy_r": -0.5955882352941176,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 306,
+        "mean": 3.286,
+        "std": 6.6433,
+        "p10": 0.27,
+        "p25": 0.6533,
+        "p50": 1.6633,
+        "p75": 3.52,
+        "p90": 6.5033
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 306,
+        "mean": 0.0371,
+        "std": 0.1699,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 306,
+        "trades_with_mfe_gt_0": 305,
+        "trades_whose_measured_excursion_is_exit_bar_only": 290,
+        "share_exit_bar_only": 0.9477,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.7573,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl_first": 128,
+          "sl": 97,
+          "tp": 81
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 306,
+        "mean": -0.5956,
+        "std": 0.8824,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "2f88a97aab850bf2",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.03,
+        "session_aware": false
+      },
+      "seconds": 2.6
+    },
+    "kz-adx/adx25@OOS": {
+      "strategy_id": "kz-adx/adx25",
+      "label": "adx25",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 370,
+      "trades": {
+        "count": 370,
+        "win_rate": 0.35945945945945945,
+        "profit_factor": 0.436474449132677,
+        "expectancy_r": -0.40608108108108104,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 370,
+        "mean": 1.7943,
+        "std": 2.0466,
+        "p10": 0.1933,
+        "p25": 0.45,
+        "p50": 1.1567,
+        "p75": 2.4,
+        "p90": 4.1067
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 370,
+        "mean": 0.0579,
+        "std": 0.1905,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 370,
+        "trades_with_mfe_gt_0": 363,
+        "trades_whose_measured_excursion_is_exit_bar_only": 328,
+        "share_exit_bar_only": 0.8865,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6126,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl": 160,
+          "sl_first": 77,
+          "tp": 133
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 370,
+        "mean": -0.4061,
+        "std": 0.9597,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "23bcf575a90e8c3f",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.02,
+        "session_aware": false
+      },
+      "seconds": 2.5
+    },
+    "kz-adx/break12@IS": {
+      "strategy_id": "kz-adx/break12",
+      "label": "break12",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 300,
+      "trades": {
+        "count": 300,
+        "win_rate": 0.25,
+        "profit_factor": 0.2592592592592593,
+        "expectancy_r": -0.625,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 300,
+        "mean": 3.6086,
+        "std": 7.0808,
+        "p10": 0.36,
+        "p25": 0.7867,
+        "p50": 1.7667,
+        "p75": 3.7667,
+        "p90": 8.18
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 300,
+        "mean": 0.0307,
+        "std": 0.1566,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 300,
+        "trades_with_mfe_gt_0": 299,
+        "trades_whose_measured_excursion_is_exit_bar_only": 287,
+        "share_exit_bar_only": 0.9567,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.7675,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 75,
+          "sl": 85,
+          "sl_first": 140
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 300,
+        "mean": -0.625,
+        "std": 0.866,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "23334fe975979435",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.15,
+        "session_aware": false
+      },
+      "seconds": 2.7
+    },
+    "kz-adx/break12@OOS": {
+      "strategy_id": "kz-adx/break12",
+      "label": "break12",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 400,
+      "trades": {
+        "count": 400,
+        "win_rate": 0.365,
+        "profit_factor": 0.447069116360455,
+        "expectancy_r": -0.39499999999999996,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 400,
+        "mean": 1.8529,
+        "std": 2.045,
+        "p10": 0.23,
+        "p25": 0.5233,
+        "p50": 1.2067,
+        "p75": 2.45,
+        "p90": 4.1133
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 400,
+        "mean": 0.0561,
+        "std": 0.1953,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 400,
+        "trades_with_mfe_gt_0": 394,
+        "trades_whose_measured_excursion_is_exit_bar_only": 359,
+        "share_exit_bar_only": 0.8975,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6416,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 146,
+          "sl": 168,
+          "sl_first": 86
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 400,
+        "mean": -0.395,
+        "std": 0.9629,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "f12c8606a0de285a",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.14,
+        "session_aware": false
+      },
+      "seconds": 2.7
+    },
+    "dc-rsi@IS": {
+      "strategy_id": "dc-rsi",
+      "label": "baseline",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 659,
+      "trades": {
+        "count": 659,
+        "win_rate": 0.3125948406676783,
+        "profit_factor": 0.35369143978415507,
+        "expectancy_r": -0.49981031866464337,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 659,
+        "mean": 3.1638,
+        "std": 5.4805,
+        "p10": 0.29,
+        "p25": 0.77,
+        "p50": 1.64,
+        "p75": 3.4867,
+        "p90": 6.9
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 659,
+        "mean": 0.0548,
+        "std": 0.1955,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 659,
+        "trades_with_mfe_gt_0": 652,
+        "trades_whose_measured_excursion_is_exit_bar_only": 600,
+        "share_exit_bar_only": 0.9105,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6951,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 206,
+          "sl": 211,
+          "sl_first": 242
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 659,
+        "mean": -0.4998,
+        "std": 0.9271,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "37eacfa495f954d9",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.73,
+        "session_aware": false
+      },
+      "seconds": 3.4
+    },
+    "dc-rsi@OOS": {
+      "strategy_id": "dc-rsi",
+      "label": "baseline",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 753,
+      "trades": {
+        "count": 753,
+        "win_rate": 0.36254980079681276,
+        "profit_factor": 0.4423611111111114,
+        "expectancy_r": -0.3999003984063743,
+        "mean_win_r": 0.8750000000000006,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 753,
+        "mean": 1.7849,
+        "std": 2.0609,
+        "p10": 0.1767,
+        "p25": 0.4833,
+        "p50": 1.2167,
+        "p75": 2.2633,
+        "p90": 4.01
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 753,
+        "mean": 0.0677,
+        "std": 0.2119,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.2033
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 753,
+        "trades_with_mfe_gt_0": 740,
+        "trades_whose_measured_excursion_is_exit_bar_only": 661,
+        "share_exit_bar_only": 0.8778,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6454,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl": 325,
+          "tp": 273,
+          "sl_first": 155
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 753,
+        "mean": -0.3999,
+        "std": 0.9615,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "e33d25fa48ad462a",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.87,
+        "session_aware": false
+      },
+      "seconds": 3.5
+    },
+    "dc-rsi/floor58@IS": {
+      "strategy_id": "dc-rsi/floor58",
+      "label": "floor58",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 646,
+      "trades": {
+        "count": 646,
+        "win_rate": 0.3142414860681115,
+        "profit_factor": 0.35640832706295467,
+        "expectancy_r": -0.49651702786377705,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 646,
+        "mean": 3.1839,
+        "std": 5.5054,
+        "p10": 0.3167,
+        "p25": 0.7733,
+        "p50": 1.7067,
+        "p75": 3.4933,
+        "p90": 6.9
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 646,
+        "mean": 0.0522,
+        "std": 0.1913,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 646,
+        "trades_with_mfe_gt_0": 639,
+        "trades_whose_measured_excursion_is_exit_bar_only": 591,
+        "share_exit_bar_only": 0.9149,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.7028,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 203,
+          "sl": 203,
+          "sl_first": 240
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 646,
+        "mean": -0.4965,
+        "std": 0.9284,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "582242a387940b2d",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.58,
+        "session_aware": false
+      },
+      "seconds": 3.2
+    },
+    "dc-rsi/floor58@OOS": {
+      "strategy_id": "dc-rsi/floor58",
+      "label": "floor58",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 733,
+      "trades": {
+        "count": 733,
+        "win_rate": 0.3601637107776262,
+        "profit_factor": 0.4378109452736322,
+        "expectancy_r": -0.4046725784447474,
+        "mean_win_r": 0.8750000000000007,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 733,
+        "mean": 1.7933,
+        "std": 2.0702,
+        "p10": 0.1767,
+        "p25": 0.49,
+        "p50": 1.2167,
+        "p75": 2.2633,
+        "p90": 4.1
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 733,
+        "mean": 0.0652,
+        "std": 0.2081,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.1167
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 733,
+        "trades_with_mfe_gt_0": 720,
+        "trades_whose_measured_excursion_is_exit_bar_only": 646,
+        "share_exit_bar_only": 0.8813,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6458,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl": 316,
+          "tp": 264,
+          "sl_first": 153
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 733,
+        "mean": -0.4047,
+        "std": 0.9601,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "e023eaeed51df9a2",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.61,
+        "session_aware": false
+      },
+      "seconds": 3.2
+    },
+    "dc-rsi/donch32@IS": {
+      "strategy_id": "dc-rsi/donch32",
+      "label": "donch32",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 535,
+      "trades": {
+        "count": 535,
+        "win_rate": 0.3233644859813084,
+        "profit_factor": 0.3717004297114795,
+        "expectancy_r": -0.47827102803738314,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 535,
+        "mean": 3.3457,
+        "std": 5.9275,
+        "p10": 0.3533,
+        "p25": 0.7867,
+        "p50": 1.69,
+        "p75": 3.5367,
+        "p90": 7.3767
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 535,
+        "mean": 0.0483,
+        "std": 0.1853,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 535,
+        "trades_with_mfe_gt_0": 529,
+        "trades_whose_measured_excursion_is_exit_bar_only": 492,
+        "share_exit_bar_only": 0.9196,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6988,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl": 167,
+          "sl_first": 195,
+          "tp": 173
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 535,
+        "mean": -0.4783,
+        "std": 0.9355,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "bccd635f4d0f6d06",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.59,
+        "session_aware": false
+      },
+      "seconds": 3.4
+    },
+    "dc-rsi/donch32@OOS": {
+      "strategy_id": "dc-rsi/donch32",
+      "label": "donch32",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 622,
+      "trades": {
+        "count": 622,
+        "win_rate": 0.34887459807073956,
+        "profit_factor": 0.4167352537722912,
+        "expectancy_r": -0.42725080385852066,
+        "mean_win_r": 0.8750000000000007,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 622,
+        "mean": 1.8246,
+        "std": 2.1408,
+        "p10": 0.1767,
+        "p25": 0.49,
+        "p50": 1.21,
+        "p75": 2.3067,
+        "p90": 4.1267
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 622,
+        "mean": 0.0668,
+        "std": 0.2106,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.17
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 622,
+        "trades_with_mfe_gt_0": 609,
+        "trades_whose_measured_excursion_is_exit_bar_only": 545,
+        "share_exit_bar_only": 0.8762,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6487,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl": 270,
+          "tp": 217,
+          "sl_first": 135
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 622,
+        "mean": -0.4273,
+        "std": 0.9532,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "b53b7078e7fc66d5",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 2.55,
+        "session_aware": false
+      },
+      "seconds": 3.2
+    },
+    "sq-vol@IS": {
+      "strategy_id": "sq-vol",
+      "label": "baseline",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 101,
+      "trades": {
+        "count": 101,
+        "win_rate": 0.2079207920792079,
+        "profit_factor": 0.20416666666666672,
+        "expectancy_r": -0.7091584158415841,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 101,
+        "mean": 2.5618,
+        "std": 3.2513,
+        "p10": 0.1867,
+        "p25": 0.6133,
+        "p50": 1.4,
+        "p75": 2.89,
+        "p90": 7.2833
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 101,
+        "mean": 0.06,
+        "std": 0.2099,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 101,
+        "trades_with_mfe_gt_0": 99,
+        "trades_whose_measured_excursion_is_exit_bar_only": 91,
+        "share_exit_bar_only": 0.901,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.7579,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl_first": 42,
+          "sl": 38,
+          "tp": 21
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 101,
+        "mean": -0.7092,
+        "std": 0.8116,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": -1.125,
+        "p90": 0.875
+      },
+      "inert_identity": "fbb9b3a006e2f47c",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 15.16,
+        "session_aware": false
+      },
+      "seconds": 15.7
+    },
+    "sq-vol@OOS": {
+      "strategy_id": "sq-vol",
+      "label": "baseline",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 138,
+      "trades": {
+        "count": 138,
+        "win_rate": 0.4057971014492754,
+        "profit_factor": 0.5311653116531166,
+        "expectancy_r": -0.3134057971014492,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 138,
+        "mean": 1.5861,
+        "std": 1.6168,
+        "p10": 0.1267,
+        "p25": 0.46,
+        "p50": 1.2933,
+        "p75": 1.9667,
+        "p90": 3.6167
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 138,
+        "mean": 0.0699,
+        "std": 0.2263,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 138,
+        "trades_with_mfe_gt_0": 133,
+        "trades_whose_measured_excursion_is_exit_bar_only": 120,
+        "share_exit_bar_only": 0.8696,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.7423,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 56,
+          "sl": 57,
+          "sl_first": 25
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 138,
+        "mean": -0.3134,
+        "std": 0.9821,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "58ba82b1172047e4",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 16.86,
+        "session_aware": false
+      },
+      "seconds": 17.4
+    },
+    "sq-vol/mfi62@IS": {
+      "strategy_id": "sq-vol/mfi62",
+      "label": "mfi62",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 73,
+      "trades": {
+        "count": 73,
+        "win_rate": 0.2328767123287671,
+        "profit_factor": 0.23611111111111113,
+        "expectancy_r": -0.6592465753424658,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 73,
+        "mean": 2.4311,
+        "std": 3.0386,
+        "p10": 0.2133,
+        "p25": 0.7333,
+        "p50": 1.5433,
+        "p75": 2.52,
+        "p90": 6.2867
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 73,
+        "mean": 0.0519,
+        "std": 0.1981,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 73,
+        "trades_with_mfe_gt_0": 72,
+        "trades_whose_measured_excursion_is_exit_bar_only": 67,
+        "share_exit_bar_only": 0.9178,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.7574,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 17,
+          "sl": 28,
+          "sl_first": 28
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 73,
+        "mean": -0.6592,
+        "std": 0.8453,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": -1.125,
+        "p90": 0.875
+      },
+      "inert_identity": "ca2b17f1029d5b92",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 16.11,
+        "session_aware": false
+      },
+      "seconds": 16.7
+    },
+    "sq-vol/mfi62@OOS": {
+      "strategy_id": "sq-vol/mfi62",
+      "label": "mfi62",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 93,
+      "trades": {
+        "count": 93,
+        "win_rate": 0.45161290322580644,
+        "profit_factor": 0.6405228758169936,
+        "expectancy_r": -0.22177419354838704,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 93,
+        "mean": 1.6363,
+        "std": 1.5997,
+        "p10": 0.1133,
+        "p25": 0.5467,
+        "p50": 1.3867,
+        "p75": 2.05,
+        "p90": 3.0933
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 93,
+        "mean": 0.0628,
+        "std": 0.222,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 93,
+        "trades_with_mfe_gt_0": 89,
+        "trades_whose_measured_excursion_is_exit_bar_only": 82,
+        "share_exit_bar_only": 0.8817,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.8338,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 42,
+          "sl": 35,
+          "sl_first": 16
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 93,
+        "mean": -0.2218,
+        "std": 0.9953,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "c01ae375d68767ac",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 14.74,
+        "session_aware": false
+      },
+      "seconds": 15.4
+    },
+    "sq-vol/bw8@IS": {
+      "strategy_id": "sq-vol/bw8",
+      "label": "bw8",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 53,
+      "trades": {
+        "count": 53,
+        "win_rate": 0.22641509433962265,
+        "profit_factor": 0.22764227642276427,
+        "expectancy_r": -0.6721698113207547,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 53,
+        "mean": 2.837,
+        "std": 3.5757,
+        "p10": 0.22,
+        "p25": 0.8233,
+        "p50": 1.4033,
+        "p75": 3.0633,
+        "p90": 8.32
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 53,
+        "mean": 0.0813,
+        "std": 0.2349,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.3967
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 53,
+        "trades_with_mfe_gt_0": 52,
+        "trades_whose_measured_excursion_is_exit_bar_only": 46,
+        "share_exit_bar_only": 0.8679,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.7183,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl_first": 23,
+          "tp": 12,
+          "sl": 18
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 53,
+        "mean": -0.6722,
+        "std": 0.837,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": -1.125,
+        "p90": 0.875
+      },
+      "inert_identity": "2e4b6dd34a3b6849",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 14.64,
+        "session_aware": false
+      },
+      "seconds": 15.1
+    },
+    "sq-vol/bw8@OOS": {
+      "strategy_id": "sq-vol/bw8",
+      "label": "bw8",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 84,
+      "trades": {
+        "count": 84,
+        "win_rate": 0.44047619047619047,
+        "profit_factor": 0.6122931442080379,
+        "expectancy_r": -0.24404761904761899,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 84,
+        "mean": 1.5945,
+        "std": 1.657,
+        "p10": 0.17,
+        "p25": 0.45,
+        "p50": 1.26,
+        "p75": 1.9733,
+        "p90": 3.3833
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 84,
+        "mean": 0.0508,
+        "std": 0.1935,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 0.0
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 84,
+        "trades_with_mfe_gt_0": 82,
+        "trades_whose_measured_excursion_is_exit_bar_only": 76,
+        "share_exit_bar_only": 0.9048,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.7117,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 37,
+          "sl": 33,
+          "sl_first": 14
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 84,
+        "mean": -0.244,
+        "std": 0.9929,
+        "p10": -1.125,
+        "p25": -1.125,
+        "p50": -1.125,
+        "p75": 0.875,
+        "p90": 0.875
+      },
+      "inert_identity": "f662d205945f5358",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.strategies_confluence",
+            "rsi"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "adx"
+          ],
+          [
+            "forex_bot.factory.templates.indicators",
+            "rsi"
+          ]
+        ],
+        "cache_skipped": [],
+        "walk_seconds": 15.94,
+        "session_aware": false
+      },
+      "seconds": 16.4
+    },
+    "lbo@IS": {
+      "strategy_id": "lbo",
+      "label": "baseline",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 12,
+      "trades": {
+        "count": 12,
+        "win_rate": 0.6666666666666666,
+        "profit_factor": 1.8814251269597673,
+        "expectancy_r": 0.30173461479890834,
+        "mean_win_r": 0.9660907125162513,
+        "mean_loss_r": -1.0269775806357777,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 12,
+        "mean": 1.0376,
+        "std": 0.5074,
+        "p10": 0.2736,
+        "p25": 0.9485,
+        "p50": 1.1756,
+        "p75": 1.3048,
+        "p90": 1.6284
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 12,
+        "mean": 0.6806,
+        "std": 0.3041,
+        "p10": 0.2736,
+        "p25": 0.4932,
+        "p50": 0.8463,
+        "p75": 0.9536,
+        "p90": 0.9795
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 12,
+        "trades_with_mfe_gt_0": 12,
+        "trades_whose_measured_excursion_is_exit_bar_only": 0,
+        "share_exit_bar_only": 0.0,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6806,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 8,
+          "sl": 4
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 12,
+        "mean": 0.3017,
+        "std": 0.9396,
+        "p10": -1.0291,
+        "p25": -1.0149,
+        "p50": 0.9629,
+        "p75": 0.9718,
+        "p90": 0.9721
+      },
+      "inert_identity": "fa6fadfa6e60b31d",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [],
+        "cache_skipped": [
+          "forex_bot.strategies.london_breakout_retest:not-in-f3-allow-list"
+        ],
+        "walk_seconds": 0.02,
+        "session_aware": false
+      },
+      "seconds": 0.6
+    },
+    "lbo@OOS": {
+      "strategy_id": "lbo",
+      "label": "baseline",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 3,
+      "trades": {
+        "count": 3,
+        "win_rate": 0.3333333333333333,
+        "profit_factor": 0.47686763570686885,
+        "expectancy_r": -0.35694994479402353,
+        "mean_win_r": 0.9761461220409816,
+        "mean_loss_r": -1.023497978211526,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 3,
+        "mean": 0.5021,
+        "std": 0.4604,
+        "p10": 0.0288,
+        "p25": 0.0288,
+        "p50": 0.3515,
+        "p75": 1.1259,
+        "p90": 1.1259
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 3,
+        "mean": 0.3947,
+        "std": 0.3413,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.3515,
+        "p75": 0.8327,
+        "p90": 0.8327
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 3,
+        "trades_with_mfe_gt_0": 3,
+        "trades_whose_measured_excursion_is_exit_bar_only": 1,
+        "share_exit_bar_only": 0.3333,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.5921,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl": 2,
+          "tp": 1
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 3,
+        "mean": -0.3569,
+        "std": 0.9426,
+        "p10": -1.0251,
+        "p25": -1.0251,
+        "p50": -1.0219,
+        "p75": 0.9761,
+        "p90": 0.9761
+      },
+      "inert_identity": "3a5ae9e3690f60c5",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [],
+        "cache_skipped": [
+          "forex_bot.strategies.london_breakout_retest:not-in-f3-allow-list"
+        ],
+        "walk_seconds": 0.02,
+        "session_aware": false
+      },
+      "seconds": 0.5
+    },
+    "lbo/range15@IS": {
+      "strategy_id": "lbo/range15",
+      "label": "range15",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 12,
+      "trades": {
+        "count": 12,
+        "win_rate": 0.6666666666666666,
+        "profit_factor": 1.8814251269597673,
+        "expectancy_r": 0.30173461479890834,
+        "mean_win_r": 0.9660907125162513,
+        "mean_loss_r": -1.0269775806357777,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 12,
+        "mean": 1.0376,
+        "std": 0.5074,
+        "p10": 0.2736,
+        "p25": 0.9485,
+        "p50": 1.1756,
+        "p75": 1.3048,
+        "p90": 1.6284
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 12,
+        "mean": 0.6806,
+        "std": 0.3041,
+        "p10": 0.2736,
+        "p25": 0.4932,
+        "p50": 0.8463,
+        "p75": 0.9536,
+        "p90": 0.9795
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 12,
+        "trades_with_mfe_gt_0": 12,
+        "trades_whose_measured_excursion_is_exit_bar_only": 0,
+        "share_exit_bar_only": 0.0,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6806,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 8,
+          "sl": 4
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 12,
+        "mean": 0.3017,
+        "std": 0.9396,
+        "p10": -1.0291,
+        "p25": -1.0149,
+        "p50": 0.9629,
+        "p75": 0.9718,
+        "p90": 0.9721
+      },
+      "inert_identity": "fa6fadfa6e60b31d",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [],
+        "cache_skipped": [
+          "forex_bot.strategies.london_breakout_retest:not-in-f3-allow-list"
+        ],
+        "walk_seconds": 0.02,
+        "session_aware": false
+      },
+      "seconds": 0.6
+    },
+    "lbo/range15@OOS": {
+      "strategy_id": "lbo/range15",
+      "label": "range15",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 3,
+      "trades": {
+        "count": 3,
+        "win_rate": 0.3333333333333333,
+        "profit_factor": 0.47686763570686885,
+        "expectancy_r": -0.35694994479402353,
+        "mean_win_r": 0.9761461220409816,
+        "mean_loss_r": -1.023497978211526,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 3,
+        "mean": 0.5021,
+        "std": 0.4604,
+        "p10": 0.0288,
+        "p25": 0.0288,
+        "p50": 0.3515,
+        "p75": 1.1259,
+        "p90": 1.1259
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 3,
+        "mean": 0.3947,
+        "std": 0.3413,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.3515,
+        "p75": 0.8327,
+        "p90": 0.8327
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 3,
+        "trades_with_mfe_gt_0": 3,
+        "trades_whose_measured_excursion_is_exit_bar_only": 1,
+        "share_exit_bar_only": 0.3333,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.5921,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl": 2,
+          "tp": 1
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 3,
+        "mean": -0.3569,
+        "std": 0.9426,
+        "p10": -1.0251,
+        "p25": -1.0251,
+        "p50": -1.0219,
+        "p75": 0.9761,
+        "p90": 0.9761
+      },
+      "inert_identity": "3a5ae9e3690f60c5",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [],
+        "cache_skipped": [
+          "forex_bot.strategies.london_breakout_retest:not-in-f3-allow-list"
+        ],
+        "walk_seconds": 0.03,
+        "session_aware": false
+      },
+      "seconds": 0.5
+    },
+    "lbo/buffer5@IS": {
+      "strategy_id": "lbo/buffer5",
+      "label": "buffer5",
+      "timeframe": "M15",
+      "window": "IS",
+      "bars": {
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 12,
+      "trades": {
+        "count": 12,
+        "win_rate": 0.6666666666666666,
+        "profit_factor": 1.8814251269597673,
+        "expectancy_r": 0.30173461479890834,
+        "mean_win_r": 0.9660907125162513,
+        "mean_loss_r": -1.0269775806357777,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 12,
+        "mean": 1.0376,
+        "std": 0.5074,
+        "p10": 0.2736,
+        "p25": 0.9485,
+        "p50": 1.1756,
+        "p75": 1.3048,
+        "p90": 1.6284
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 12,
+        "mean": 0.6806,
+        "std": 0.3041,
+        "p10": 0.2736,
+        "p25": 0.4932,
+        "p50": 0.8463,
+        "p75": 0.9536,
+        "p90": 0.9795
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 12,
+        "trades_with_mfe_gt_0": 12,
+        "trades_whose_measured_excursion_is_exit_bar_only": 0,
+        "share_exit_bar_only": 0.0,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.6806,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "tp": 8,
+          "sl": 4
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 12,
+        "mean": 0.3017,
+        "std": 0.9396,
+        "p10": -1.0291,
+        "p25": -1.0149,
+        "p50": 0.9629,
+        "p75": 0.9718,
+        "p90": 0.9721
+      },
+      "inert_identity": "fa6fadfa6e60b31d",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [],
+        "cache_skipped": [
+          "forex_bot.strategies.london_breakout_retest:not-in-f3-allow-list"
+        ],
+        "walk_seconds": 0.02,
+        "session_aware": false
+      },
+      "seconds": 0.6
+    },
+    "lbo/buffer5@OOS": {
+      "strategy_id": "lbo/buffer5",
+      "label": "buffer5",
+      "timeframe": "M15",
+      "window": "OOS",
+      "bars": {
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true
+      },
+      "signal_count": 3,
+      "trades": {
+        "count": 3,
+        "win_rate": 0.3333333333333333,
+        "profit_factor": 0.47686763570686885,
+        "expectancy_r": -0.35694994479402353,
+        "mean_win_r": 0.9761461220409816,
+        "mean_loss_r": -1.023497978211526,
+        "all_cost_modeled": true
+      },
+      "expected_move_r": {
+        "n": 3,
+        "mean": 0.5021,
+        "std": 0.4604,
+        "p10": 0.0288,
+        "p25": 0.0288,
+        "p50": 0.3515,
+        "p75": 1.1259,
+        "p90": 1.1259
+      },
+      "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)",
+      "expected_move_r_excl_exit_bar": {
+        "n": 3,
+        "mean": 0.3947,
+        "std": 0.3413,
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.3515,
+        "p75": 0.8327,
+        "p90": 0.8327
+      },
+      "expected_move_basis_excl_exit_bar": "true_mfe_r excluding the exit bar (sensitivity: intrabar exits make the exit-bar-inclusive MFE an upper bound)",
+      "mfe_exit_bar_attribution": {
+        "trades": 3,
+        "trades_with_mfe_gt_0": 3,
+        "trades_whose_measured_excursion_is_exit_bar_only": 1,
+        "share_exit_bar_only": 0.3333,
+        "mean_mfe_excl_exit_bar_nonzero_subset": 0.5921,
+        "note": "an intrabar SL/TP exit leaves the intrabar order unknown, so the exit bar's extreme may post-date the exit: the exit-bar-inclusive MFE is an UPPER BOUND on the realised excursion"
+      },
+      "capturable_reward": {
+        "mean_gross_win_r": 1.0,
+        "mean_gross_loss_r": -1.0,
+        "exit_reason_mix": {
+          "sl": 2,
+          "tp": 1
+        },
+        "note": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture."
+      },
+      "realised_outcome_r": {
+        "n": 3,
+        "mean": -0.3569,
+        "std": 0.9426,
+        "p10": -1.0251,
+        "p25": -1.0251,
+        "p50": -1.0219,
+        "p75": 0.9761,
+        "p90": 0.9761
+      },
+      "inert_identity": "3a5ae9e3690f60c5",
+      "inert_identity_components": [
+        "signals",
+        "orders",
+        "fills",
+        "exits"
+      ],
+      "walk": {
+        "cache_patched": [],
+        "cache_skipped": [
+          "forex_bot.strategies.london_breakout_retest:not-in-f3-allow-list"
+        ],
+        "walk_seconds": 0.02,
+        "session_aware": false
+      },
+      "seconds": 0.5
+    }
+  },
+  "proposals": [
+    {
+      "proposal_id": "P-sq-vol/mfi62-M15",
+      "family": "sq-vol",
+      "strategy_id": "sq-vol-v5",
+      "timeframe": "M15",
+      "parameter_diff": {
+        "mfi_floor": 62.0
+      },
+      "hypothesis": "Higher MFI floor demands stronger flow confirmation on squeeze breaks.",
+      "in_sample": {
+        "window": [
+          "2024-09-06",
+          "2026-03-31"
+        ],
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 73,
+        "win_rate": 0.2328767123287671,
+        "profit_factor": 0.23611111111111113,
+        "expectancy_r": -0.6592465753424658,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 73,
+          "mean": 2.4311,
+          "std": 3.0386,
+          "p10": 0.2133,
+          "p25": 0.7333,
+          "p50": 1.5433,
+          "p75": 2.52,
+          "p90": 6.2867
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "out_of_sample": {
+        "window": [
+          "2026-04-01",
+          "2026-10-27"
+        ],
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 93,
+        "win_rate": 0.45161290322580644,
+        "profit_factor": 0.6405228758169936,
+        "expectancy_r": -0.22177419354838704,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 93,
+          "mean": 1.6363,
+          "std": 1.5997,
+          "p10": 0.1133,
+          "p25": 0.5467,
+          "p50": 1.3867,
+          "p75": 2.05,
+          "p90": 3.0933
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "baseline_oos": {
+        "expectancy_r": -0.3134057971014492,
+        "profit_factor": 0.5311653116531166,
+        "trades": 138
+      },
+      "deltas": {
+        "d_expectancy_r": 0.0916,
+        "d_profit_factor": 0.1094,
+        "d_trades": -45
+      },
+      "rr_check": {
+        "floor": 1.5,
+        "floor_source": "docs/specs/ayumi-rsi-v1-stage-b-draft.md S5.3 (repo-tracked copy of the Craig-owned R:R floor, K7)",
+        "floor_version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+        "floor_version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)",
+        "floor_source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+        "floor_source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+        "expected_rr": 2.4311,
+        "expected_rr_n": 73,
+        "expected_rr_statistic": "mean TRUE MFE-R over IS trades",
+        "met": false,
+        "reading_note": "TWO readings, both reported: (i) expected_rr = mean bar-extreme true MFE-R over IS trades = the reward the setup OFFERS; (ii) capturable_reward_rr = the reward the simulated exit model actually books (TP1 = 1R by geometry). Craig ruling (b) 2026-11-10: the GATE reads reading (ii), capturable_reward_rr; reading (i), expected_rr, is CONTEXT only.",
+        "capturable_reward_rr": 1.0,
+        "capturable_reward_basis": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture.",
+        "excl_exit_bar_variant": {
+          "expected_rr": 0.0519,
+          "met": false,
+          "note": "NOT an alternative R:R input: this variant is 0 by construction for trades that exit within one bar (see mfe_exit_bar_attribution), so it measures only the excursion BEFORE the exit bar, not the setup's offer. Reported for transparency."
+        }
+      },
+      "expected_move_calibration": {
+        "statistic": "mean true MFE-R",
+        "is_mean_r": 2.4311,
+        "oos_mean_r": 1.6363,
+        "delta_r": -0.7948,
+        "is_p75_r": 2.52,
+        "oos_p75_r": 2.05,
+        "delta_p75_r": -0.47,
+        "n_is": 73,
+        "n_oos": 93,
+        "tolerance_r": 0.5,
+        "min_n": 20,
+        "performed": true,
+        "calibrated": false,
+        "omitted_reason": null
+      },
+      "confluence_independence": {
+        "factors": [
+          "mfi",
+          "bandwidth_pct"
+        ],
+        "pearson_r": -0.034,
+        "independent": true
+      },
+      "inert_parameter_guard": {
+        "triggered": false,
+        "identity_components": [
+          "signals",
+          "orders",
+          "fills",
+          "exits"
+        ],
+        "identity_hash_variant": "c01ae375d68767ac",
+        "identity_hash_baseline": "58ba82b1172047e4"
+      },
+      "verdict": "block/bar-unmet<dExp +0.092R < +0.10R; capturable R:R 1.0 < floor 1.5 (offered MFE 2.4311, context only); expected-move miscalibrated (dMean -0.7948R > tol 0.5R)>",
+      "rollback_note": "revert to family shipped defaults; the diff is the only proposed change; nothing applied or merged (level (a))."
+    },
+    {
+      "proposal_id": "P-sq-vol/bw8-M15",
+      "family": "sq-vol",
+      "strategy_id": "sq-vol-v5",
+      "timeframe": "M15",
+      "parameter_diff": {
+        "bw_percentile": 8.0
+      },
+      "hypothesis": "Tighter squeeze percentile (15->8) means only the tightest coils arm.",
+      "in_sample": {
+        "window": [
+          "2024-09-06",
+          "2026-03-31"
+        ],
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 53,
+        "win_rate": 0.22641509433962265,
+        "profit_factor": 0.22764227642276427,
+        "expectancy_r": -0.6721698113207547,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 53,
+          "mean": 2.837,
+          "std": 3.5757,
+          "p10": 0.22,
+          "p25": 0.8233,
+          "p50": 1.4033,
+          "p75": 3.0633,
+          "p90": 8.32
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "out_of_sample": {
+        "window": [
+          "2026-04-01",
+          "2026-10-27"
+        ],
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 84,
+        "win_rate": 0.44047619047619047,
+        "profit_factor": 0.6122931442080379,
+        "expectancy_r": -0.24404761904761899,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 84,
+          "mean": 1.5945,
+          "std": 1.657,
+          "p10": 0.17,
+          "p25": 0.45,
+          "p50": 1.26,
+          "p75": 1.9733,
+          "p90": 3.3833
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "baseline_oos": {
+        "expectancy_r": -0.3134057971014492,
+        "profit_factor": 0.5311653116531166,
+        "trades": 138
+      },
+      "deltas": {
+        "d_expectancy_r": 0.0694,
+        "d_profit_factor": 0.0811,
+        "d_trades": -54
+      },
+      "rr_check": {
+        "floor": 1.5,
+        "floor_source": "docs/specs/ayumi-rsi-v1-stage-b-draft.md S5.3 (repo-tracked copy of the Craig-owned R:R floor, K7)",
+        "floor_version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+        "floor_version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)",
+        "floor_source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+        "floor_source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+        "expected_rr": 2.837,
+        "expected_rr_n": 53,
+        "expected_rr_statistic": "mean TRUE MFE-R over IS trades",
+        "met": false,
+        "reading_note": "TWO readings, both reported: (i) expected_rr = mean bar-extreme true MFE-R over IS trades = the reward the setup OFFERS; (ii) capturable_reward_rr = the reward the simulated exit model actually books (TP1 = 1R by geometry). Craig ruling (b) 2026-11-10: the GATE reads reading (ii), capturable_reward_rr; reading (i), expected_rr, is CONTEXT only.",
+        "capturable_reward_rr": 1.0,
+        "capturable_reward_basis": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture.",
+        "excl_exit_bar_variant": {
+          "expected_rr": 0.0813,
+          "met": false,
+          "note": "NOT an alternative R:R input: this variant is 0 by construction for trades that exit within one bar (see mfe_exit_bar_attribution), so it measures only the excursion BEFORE the exit bar, not the setup's offer. Reported for transparency."
+        }
+      },
+      "expected_move_calibration": {
+        "statistic": "mean true MFE-R",
+        "is_mean_r": 2.837,
+        "oos_mean_r": 1.5945,
+        "delta_r": -1.2425,
+        "is_p75_r": 3.0633,
+        "oos_p75_r": 1.9733,
+        "delta_p75_r": -1.09,
+        "n_is": 53,
+        "n_oos": 84,
+        "tolerance_r": 0.5,
+        "min_n": 20,
+        "performed": true,
+        "calibrated": false,
+        "omitted_reason": null
+      },
+      "confluence_independence": {
+        "factors": [
+          "mfi",
+          "bandwidth_pct"
+        ],
+        "pearson_r": -0.034,
+        "independent": true
+      },
+      "inert_parameter_guard": {
+        "triggered": false,
+        "identity_components": [
+          "signals",
+          "orders",
+          "fills",
+          "exits"
+        ],
+        "identity_hash_variant": "f662d205945f5358",
+        "identity_hash_baseline": "58ba82b1172047e4"
+      },
+      "verdict": "block/bar-unmet<dExp +0.069R < +0.10R; capturable R:R 1.0 < floor 1.5 (offered MFE 2.837, context only); expected-move miscalibrated (dMean -1.2425R > tol 0.5R)>",
+      "rollback_note": "revert to family shipped defaults; the diff is the only proposed change; nothing applied or merged (level (a))."
+    },
+    {
+      "proposal_id": "P-lbo/range15-M15",
+      "family": "lbo",
+      "strategy_id": "lbo-v1",
+      "timeframe": "M15",
+      "parameter_diff": {
+        "min_asian_range_pips": 15.0
+      },
+      "hypothesis": "Asian-range floor 8->15 pips admits only expansion days; cuts thin-range fake breaks.",
+      "in_sample": {
+        "window": [
+          "2024-09-06",
+          "2026-03-31"
+        ],
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 12,
+        "win_rate": 0.6666666666666666,
+        "profit_factor": 1.8814251269597673,
+        "expectancy_r": 0.30173461479890834,
+        "mean_win_r": 0.9660907125162513,
+        "mean_loss_r": -1.0269775806357777,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 12,
+          "mean": 1.0376,
+          "std": 0.5074,
+          "p10": 0.2736,
+          "p25": 0.9485,
+          "p50": 1.1756,
+          "p75": 1.3048,
+          "p90": 1.6284
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "out_of_sample": {
+        "window": [
+          "2026-04-01",
+          "2026-10-27"
+        ],
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 3,
+        "win_rate": 0.3333333333333333,
+        "profit_factor": 0.47686763570686885,
+        "expectancy_r": -0.35694994479402353,
+        "mean_win_r": 0.9761461220409816,
+        "mean_loss_r": -1.023497978211526,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 3,
+          "mean": 0.5021,
+          "std": 0.4604,
+          "p10": 0.0288,
+          "p25": 0.0288,
+          "p50": 0.3515,
+          "p75": 1.1259,
+          "p90": 1.1259
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "baseline_oos": {
+        "expectancy_r": -0.35694994479402353,
+        "profit_factor": 0.47686763570686885,
+        "trades": 3
+      },
+      "deltas": {
+        "d_expectancy_r": 0.0,
+        "d_profit_factor": 0.0,
+        "d_trades": 0
+      },
+      "rr_check": {
+        "floor": 1.5,
+        "floor_source": "docs/specs/ayumi-rsi-v1-stage-b-draft.md S5.3 (repo-tracked copy of the Craig-owned R:R floor, K7)",
+        "floor_version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+        "floor_version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)",
+        "floor_source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+        "floor_source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+        "expected_rr": 1.0376,
+        "expected_rr_n": 12,
+        "expected_rr_statistic": "mean TRUE MFE-R over IS trades",
+        "met": false,
+        "reading_note": "TWO readings, both reported: (i) expected_rr = mean bar-extreme true MFE-R over IS trades = the reward the setup OFFERS; (ii) capturable_reward_rr = the reward the simulated exit model actually books (TP1 = 1R by geometry). Craig ruling (b) 2026-11-10: the GATE reads reading (ii), capturable_reward_rr; reading (i), expected_rr, is CONTEXT only.",
+        "capturable_reward_rr": 1.0,
+        "capturable_reward_basis": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture.",
+        "excl_exit_bar_variant": {
+          "expected_rr": 0.6806,
+          "met": false,
+          "note": "NOT an alternative R:R input: this variant is 0 by construction for trades that exit within one bar (see mfe_exit_bar_attribution), so it measures only the excursion BEFORE the exit bar, not the setup's offer. Reported for transparency."
+        }
+      },
+      "expected_move_calibration": {
+        "statistic": "mean true MFE-R",
+        "is_mean_r": 1.0376,
+        "oos_mean_r": 0.5021,
+        "delta_r": null,
+        "is_p75_r": 1.3048,
+        "oos_p75_r": 1.1259,
+        "delta_p75_r": null,
+        "n_is": 12,
+        "n_oos": 3,
+        "tolerance_r": 0.5,
+        "min_n": 20,
+        "performed": false,
+        "calibrated": null,
+        "omitted_reason": "n<20 (IS n=12, OOS n=3) - calibration check OMITTED, not failed"
+      },
+      "confluence_independence": {
+        "factors": [
+          "lbo_session",
+          "adx"
+        ],
+        "pearson_r": 0.0237,
+        "independent": true
+      },
+      "inert_parameter_guard": {
+        "triggered": true,
+        "identity_components": [
+          "signals",
+          "orders",
+          "fills",
+          "exits"
+        ],
+        "identity_hash_variant": "3a5ae9e3690f60c5",
+        "identity_hash_baseline": "3a5ae9e3690f60c5"
+      },
+      "verdict": "block/bar-unmet<dExp +0.000R < +0.10R; OOS trades 3 < 30; INERT-PARAMETER-GUARD: identical (signals,orders,fills,exits) tuple vs baseline; capturable R:R 1.0 < floor 1.5 (offered MFE 1.0376, context only)>",
+      "rollback_note": "revert to family shipped defaults; the diff is the only proposed change; nothing applied or merged (level (a))."
+    },
+    {
+      "proposal_id": "P-lbo/buffer5-M15",
+      "family": "lbo",
+      "strategy_id": "lbo-v1",
+      "timeframe": "M15",
+      "parameter_diff": {
+        "buffer_pips": 5.0
+      },
+      "hypothesis": "Breakout buffer 3->5 pips demands conviction beyond the range edge; fewer stop-run entries.",
+      "in_sample": {
+        "window": [
+          "2024-09-06",
+          "2026-03-31"
+        ],
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 12,
+        "win_rate": 0.6666666666666666,
+        "profit_factor": 1.8814251269597673,
+        "expectancy_r": 0.30173461479890834,
+        "mean_win_r": 0.9660907125162513,
+        "mean_loss_r": -1.0269775806357777,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 12,
+          "mean": 1.0376,
+          "std": 0.5074,
+          "p10": 0.2736,
+          "p25": 0.9485,
+          "p50": 1.1756,
+          "p75": 1.3048,
+          "p90": 1.6284
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "out_of_sample": {
+        "window": [
+          "2026-04-01",
+          "2026-10-27"
+        ],
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 3,
+        "win_rate": 0.3333333333333333,
+        "profit_factor": 0.47686763570686885,
+        "expectancy_r": -0.35694994479402353,
+        "mean_win_r": 0.9761461220409816,
+        "mean_loss_r": -1.023497978211526,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 3,
+          "mean": 0.5021,
+          "std": 0.4604,
+          "p10": 0.0288,
+          "p25": 0.0288,
+          "p50": 0.3515,
+          "p75": 1.1259,
+          "p90": 1.1259
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "baseline_oos": {
+        "expectancy_r": -0.35694994479402353,
+        "profit_factor": 0.47686763570686885,
+        "trades": 3
+      },
+      "deltas": {
+        "d_expectancy_r": 0.0,
+        "d_profit_factor": 0.0,
+        "d_trades": 0
+      },
+      "rr_check": {
+        "floor": 1.5,
+        "floor_source": "docs/specs/ayumi-rsi-v1-stage-b-draft.md S5.3 (repo-tracked copy of the Craig-owned R:R floor, K7)",
+        "floor_version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+        "floor_version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)",
+        "floor_source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+        "floor_source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+        "expected_rr": 1.0376,
+        "expected_rr_n": 12,
+        "expected_rr_statistic": "mean TRUE MFE-R over IS trades",
+        "met": false,
+        "reading_note": "TWO readings, both reported: (i) expected_rr = mean bar-extreme true MFE-R over IS trades = the reward the setup OFFERS; (ii) capturable_reward_rr = the reward the simulated exit model actually books (TP1 = 1R by geometry). Craig ruling (b) 2026-11-10: the GATE reads reading (ii), capturable_reward_rr; reading (i), expected_rr, is CONTEXT only.",
+        "capturable_reward_rr": 1.0,
+        "capturable_reward_basis": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture.",
+        "excl_exit_bar_variant": {
+          "expected_rr": 0.6806,
+          "met": false,
+          "note": "NOT an alternative R:R input: this variant is 0 by construction for trades that exit within one bar (see mfe_exit_bar_attribution), so it measures only the excursion BEFORE the exit bar, not the setup's offer. Reported for transparency."
+        }
+      },
+      "expected_move_calibration": {
+        "statistic": "mean true MFE-R",
+        "is_mean_r": 1.0376,
+        "oos_mean_r": 0.5021,
+        "delta_r": null,
+        "is_p75_r": 1.3048,
+        "oos_p75_r": 1.1259,
+        "delta_p75_r": null,
+        "n_is": 12,
+        "n_oos": 3,
+        "tolerance_r": 0.5,
+        "min_n": 20,
+        "performed": false,
+        "calibrated": null,
+        "omitted_reason": "n<20 (IS n=12, OOS n=3) - calibration check OMITTED, not failed"
+      },
+      "confluence_independence": {
+        "factors": [
+          "lbo_session",
+          "adx"
+        ],
+        "pearson_r": 0.0237,
+        "independent": true
+      },
+      "inert_parameter_guard": {
+        "triggered": true,
+        "identity_components": [
+          "signals",
+          "orders",
+          "fills",
+          "exits"
+        ],
+        "identity_hash_variant": "3a5ae9e3690f60c5",
+        "identity_hash_baseline": "3a5ae9e3690f60c5"
+      },
+      "verdict": "block/bar-unmet<dExp +0.000R < +0.10R; OOS trades 3 < 30; INERT-PARAMETER-GUARD: identical (signals,orders,fills,exits) tuple vs baseline; capturable R:R 1.0 < floor 1.5 (offered MFE 1.0376, context only)>",
+      "rollback_note": "revert to family shipped defaults; the diff is the only proposed change; nothing applied or merged (level (a))."
+    },
+    {
+      "proposal_id": "P-kz-adx/break12-M15",
+      "family": "kz-adx",
+      "strategy_id": "kz-adx-v5",
+      "timeframe": "M15",
+      "parameter_diff": {
+        "breakout_lookback": 12
+      },
+      "hypothesis": "Deeper 12-bar break base raises breakout quality vs 8-bar noise breaks.",
+      "in_sample": {
+        "window": [
+          "2024-09-06",
+          "2026-03-31"
+        ],
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 300,
+        "win_rate": 0.25,
+        "profit_factor": 0.2592592592592593,
+        "expectancy_r": -0.625,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 300,
+          "mean": 3.6086,
+          "std": 7.0808,
+          "p10": 0.36,
+          "p25": 0.7867,
+          "p50": 1.7667,
+          "p75": 3.7667,
+          "p90": 8.18
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "out_of_sample": {
+        "window": [
+          "2026-04-01",
+          "2026-10-27"
+        ],
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 400,
+        "win_rate": 0.365,
+        "profit_factor": 0.447069116360455,
+        "expectancy_r": -0.39499999999999996,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 400,
+          "mean": 1.8529,
+          "std": 2.045,
+          "p10": 0.23,
+          "p25": 0.5233,
+          "p50": 1.2067,
+          "p75": 2.45,
+          "p90": 4.1133
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "baseline_oos": {
+        "expectancy_r": -0.3907200811359026,
+        "profit_factor": 0.4512108262108263,
+        "trades": 493
+      },
+      "deltas": {
+        "d_expectancy_r": -0.0043,
+        "d_profit_factor": -0.0041,
+        "d_trades": -93
+      },
+      "rr_check": {
+        "floor": 1.5,
+        "floor_source": "docs/specs/ayumi-rsi-v1-stage-b-draft.md S5.3 (repo-tracked copy of the Craig-owned R:R floor, K7)",
+        "floor_version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+        "floor_version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)",
+        "floor_source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+        "floor_source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+        "expected_rr": 3.6086,
+        "expected_rr_n": 300,
+        "expected_rr_statistic": "mean TRUE MFE-R over IS trades",
+        "met": false,
+        "reading_note": "TWO readings, both reported: (i) expected_rr = mean bar-extreme true MFE-R over IS trades = the reward the setup OFFERS; (ii) capturable_reward_rr = the reward the simulated exit model actually books (TP1 = 1R by geometry). Craig ruling (b) 2026-11-10: the GATE reads reading (ii), capturable_reward_rr; reading (i), expected_rr, is CONTEXT only.",
+        "capturable_reward_rr": 1.0,
+        "capturable_reward_basis": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture.",
+        "excl_exit_bar_variant": {
+          "expected_rr": 0.0307,
+          "met": false,
+          "note": "NOT an alternative R:R input: this variant is 0 by construction for trades that exit within one bar (see mfe_exit_bar_attribution), so it measures only the excursion BEFORE the exit bar, not the setup's offer. Reported for transparency."
+        }
+      },
+      "expected_move_calibration": {
+        "statistic": "mean true MFE-R",
+        "is_mean_r": 3.6086,
+        "oos_mean_r": 1.8529,
+        "delta_r": -1.7557,
+        "is_p75_r": 3.7667,
+        "oos_p75_r": 2.45,
+        "delta_p75_r": -1.3167,
+        "n_is": 300,
+        "n_oos": 400,
+        "tolerance_r": 0.5,
+        "min_n": 20,
+        "performed": true,
+        "calibrated": false,
+        "omitted_reason": null
+      },
+      "confluence_independence": {
+        "factors": [
+          "adx",
+          "killzone"
+        ],
+        "pearson_r": -0.0327,
+        "independent": true
+      },
+      "inert_parameter_guard": {
+        "triggered": false,
+        "identity_components": [
+          "signals",
+          "orders",
+          "fills",
+          "exits"
+        ],
+        "identity_hash_variant": "f12c8606a0de285a",
+        "identity_hash_baseline": "257f7d639173d37c"
+      },
+      "verdict": "block/bar-unmet<dExp -0.004R < +0.10R; dPF -0.004 < 0; capturable R:R 1.0 < floor 1.5 (offered MFE 3.6086, context only); expected-move miscalibrated (dMean -1.7557R > tol 0.5R)>",
+      "rollback_note": "revert to family shipped defaults; the diff is the only proposed change; nothing applied or merged (level (a)).",
+      "gate_attribution": {
+        "IS": {
+          "bars": 8000,
+          "killzone_bars": 4237,
+          "session_gate_bars_under_harness_path": null,
+          "session_gate_note": "CYCLE-3 UPDATE: the cycle-2 harness-fidelity gap is CLOSED. Card 73cd78cd patched tournament.harness to set current_session=determine_session(bar.time), and this runner's walk_signals now does the same on the verdict path. The bar counts below are direct gate co-occurrence measurements over the window and now correspond 1:1 with what the wired strategies can fire on.",
+          "adx_ge_22_bars": 4682,
+          "killzone_and_adx_ge_22_bars": 2359,
+          "adx_ge_25_bars": 3750,
+          "killzone_and_adx_ge_25_bars": 1884,
+          "break_8_bars": 1358,
+          "full_gate_adx22_break8_bars": 374,
+          "full_gate_adx25_break8_bars": 306,
+          "break_12_bars": 1082,
+          "full_gate_adx22_break12_bars": 300,
+          "full_gate_adx25_break12_bars": 243
+        },
+        "OOS": {
+          "bars": 8000,
+          "killzone_bars": 4176,
+          "session_gate_bars_under_harness_path": null,
+          "session_gate_note": "CYCLE-3 UPDATE: the cycle-2 harness-fidelity gap is CLOSED. Card 73cd78cd patched tournament.harness to set current_session=determine_session(bar.time), and this runner's walk_signals now does the same on the verdict path. The bar counts below are direct gate co-occurrence measurements over the window and now correspond 1:1 with what the wired strategies can fire on.",
+          "adx_ge_22_bars": 4649,
+          "killzone_and_adx_ge_22_bars": 2613,
+          "adx_ge_25_bars": 3622,
+          "killzone_and_adx_ge_25_bars": 2063,
+          "break_8_bars": 1583,
+          "full_gate_adx22_break8_bars": 493,
+          "full_gate_adx25_break8_bars": 370,
+          "break_12_bars": 1273,
+          "full_gate_adx22_break12_bars": 400,
+          "full_gate_adx25_break12_bars": 298
+        },
+        "note": "counters measured over exactly the bars this cell walked"
+      }
+    },
+    {
+      "proposal_id": "P-dc-rsi/floor58-M15",
+      "family": "dc-rsi",
+      "strategy_id": "dc-rsi-v5",
+      "timeframe": "M15",
+      "parameter_diff": {
+        "rsi_regime_floor": 58.0
+      },
+      "hypothesis": "RSI regime floor 52->58 requires a stronger bull regime for longs.",
+      "in_sample": {
+        "window": [
+          "2024-09-06",
+          "2026-03-31"
+        ],
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 646,
+        "win_rate": 0.3142414860681115,
+        "profit_factor": 0.35640832706295467,
+        "expectancy_r": -0.49651702786377705,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 646,
+          "mean": 3.1839,
+          "std": 5.5054,
+          "p10": 0.3167,
+          "p25": 0.7733,
+          "p50": 1.7067,
+          "p75": 3.4933,
+          "p90": 6.9
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "out_of_sample": {
+        "window": [
+          "2026-04-01",
+          "2026-10-27"
+        ],
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 733,
+        "win_rate": 0.3601637107776262,
+        "profit_factor": 0.4378109452736322,
+        "expectancy_r": -0.4046725784447474,
+        "mean_win_r": 0.8750000000000007,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 733,
+          "mean": 1.7933,
+          "std": 2.0702,
+          "p10": 0.1767,
+          "p25": 0.49,
+          "p50": 1.2167,
+          "p75": 2.2633,
+          "p90": 4.1
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "baseline_oos": {
+        "expectancy_r": -0.3999003984063743,
+        "profit_factor": 0.4423611111111114,
+        "trades": 753
+      },
+      "deltas": {
+        "d_expectancy_r": -0.0048,
+        "d_profit_factor": -0.0046,
+        "d_trades": -20
+      },
+      "rr_check": {
+        "floor": 1.5,
+        "floor_source": "docs/specs/ayumi-rsi-v1-stage-b-draft.md S5.3 (repo-tracked copy of the Craig-owned R:R floor, K7)",
+        "floor_version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+        "floor_version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)",
+        "floor_source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+        "floor_source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+        "expected_rr": 3.1839,
+        "expected_rr_n": 646,
+        "expected_rr_statistic": "mean TRUE MFE-R over IS trades",
+        "met": false,
+        "reading_note": "TWO readings, both reported: (i) expected_rr = mean bar-extreme true MFE-R over IS trades = the reward the setup OFFERS; (ii) capturable_reward_rr = the reward the simulated exit model actually books (TP1 = 1R by geometry). Craig ruling (b) 2026-11-10: the GATE reads reading (ii), capturable_reward_rr; reading (i), expected_rr, is CONTEXT only.",
+        "capturable_reward_rr": 1.0,
+        "capturable_reward_basis": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture.",
+        "excl_exit_bar_variant": {
+          "expected_rr": 0.0522,
+          "met": false,
+          "note": "NOT an alternative R:R input: this variant is 0 by construction for trades that exit within one bar (see mfe_exit_bar_attribution), so it measures only the excursion BEFORE the exit bar, not the setup's offer. Reported for transparency."
+        }
+      },
+      "expected_move_calibration": {
+        "statistic": "mean true MFE-R",
+        "is_mean_r": 3.1839,
+        "oos_mean_r": 1.7933,
+        "delta_r": -1.3906,
+        "is_p75_r": 3.4933,
+        "oos_p75_r": 2.2633,
+        "delta_p75_r": -1.23,
+        "n_is": 646,
+        "n_oos": 733,
+        "tolerance_r": 0.5,
+        "min_n": 20,
+        "performed": true,
+        "calibrated": false,
+        "omitted_reason": null
+      },
+      "confluence_independence": {
+        "factors": [
+          "rsi",
+          "donchian_break"
+        ],
+        "pearson_r": 0.6036,
+        "independent": true
+      },
+      "inert_parameter_guard": {
+        "triggered": false,
+        "identity_components": [
+          "signals",
+          "orders",
+          "fills",
+          "exits"
+        ],
+        "identity_hash_variant": "e023eaeed51df9a2",
+        "identity_hash_baseline": "e33d25fa48ad462a"
+      },
+      "verdict": "block/bar-unmet<dExp -0.005R < +0.10R; dPF -0.005 < 0; capturable R:R 1.0 < floor 1.5 (offered MFE 3.1839, context only); expected-move miscalibrated (dMean -1.3906R > tol 0.5R)>",
+      "rollback_note": "revert to family shipped defaults; the diff is the only proposed change; nothing applied or merged (level (a))."
+    },
+    {
+      "proposal_id": "P-kz-adx/adx25-M15",
+      "family": "kz-adx",
+      "strategy_id": "kz-adx-v5",
+      "timeframe": "M15",
+      "parameter_diff": {
+        "adx_threshold": 25.0
+      },
+      "hypothesis": "ADX floor 22->25 admits only strong-trend breakouts; cuts chop fakeouts.",
+      "in_sample": {
+        "window": [
+          "2024-09-06",
+          "2026-03-31"
+        ],
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 306,
+        "win_rate": 0.2647058823529412,
+        "profit_factor": 0.2800000000000001,
+        "expectancy_r": -0.5955882352941176,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 306,
+          "mean": 3.286,
+          "std": 6.6433,
+          "p10": 0.27,
+          "p25": 0.6533,
+          "p50": 1.6633,
+          "p75": 3.52,
+          "p90": 6.5033
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "out_of_sample": {
+        "window": [
+          "2026-04-01",
+          "2026-10-27"
+        ],
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 370,
+        "win_rate": 0.35945945945945945,
+        "profit_factor": 0.436474449132677,
+        "expectancy_r": -0.40608108108108104,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 370,
+          "mean": 1.7943,
+          "std": 2.0466,
+          "p10": 0.1933,
+          "p25": 0.45,
+          "p50": 1.1567,
+          "p75": 2.4,
+          "p90": 4.1067
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "baseline_oos": {
+        "expectancy_r": -0.3907200811359026,
+        "profit_factor": 0.4512108262108263,
+        "trades": 493
+      },
+      "deltas": {
+        "d_expectancy_r": -0.0154,
+        "d_profit_factor": -0.0147,
+        "d_trades": -123
+      },
+      "rr_check": {
+        "floor": 1.5,
+        "floor_source": "docs/specs/ayumi-rsi-v1-stage-b-draft.md S5.3 (repo-tracked copy of the Craig-owned R:R floor, K7)",
+        "floor_version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+        "floor_version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)",
+        "floor_source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+        "floor_source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+        "expected_rr": 3.286,
+        "expected_rr_n": 306,
+        "expected_rr_statistic": "mean TRUE MFE-R over IS trades",
+        "met": false,
+        "reading_note": "TWO readings, both reported: (i) expected_rr = mean bar-extreme true MFE-R over IS trades = the reward the setup OFFERS; (ii) capturable_reward_rr = the reward the simulated exit model actually books (TP1 = 1R by geometry). Craig ruling (b) 2026-11-10: the GATE reads reading (ii), capturable_reward_rr; reading (i), expected_rr, is CONTEXT only.",
+        "capturable_reward_rr": 1.0,
+        "capturable_reward_basis": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture.",
+        "excl_exit_bar_variant": {
+          "expected_rr": 0.0371,
+          "met": false,
+          "note": "NOT an alternative R:R input: this variant is 0 by construction for trades that exit within one bar (see mfe_exit_bar_attribution), so it measures only the excursion BEFORE the exit bar, not the setup's offer. Reported for transparency."
+        }
+      },
+      "expected_move_calibration": {
+        "statistic": "mean true MFE-R",
+        "is_mean_r": 3.286,
+        "oos_mean_r": 1.7943,
+        "delta_r": -1.4917,
+        "is_p75_r": 3.52,
+        "oos_p75_r": 2.4,
+        "delta_p75_r": -1.12,
+        "n_is": 306,
+        "n_oos": 370,
+        "tolerance_r": 0.5,
+        "min_n": 20,
+        "performed": true,
+        "calibrated": false,
+        "omitted_reason": null
+      },
+      "confluence_independence": {
+        "factors": [
+          "adx",
+          "killzone"
+        ],
+        "pearson_r": -0.0327,
+        "independent": true
+      },
+      "inert_parameter_guard": {
+        "triggered": false,
+        "identity_components": [
+          "signals",
+          "orders",
+          "fills",
+          "exits"
+        ],
+        "identity_hash_variant": "23bcf575a90e8c3f",
+        "identity_hash_baseline": "257f7d639173d37c"
+      },
+      "verdict": "block/bar-unmet<dExp -0.015R < +0.10R; dPF -0.015 < 0; capturable R:R 1.0 < floor 1.5 (offered MFE 3.286, context only); expected-move miscalibrated (dMean -1.4917R > tol 0.5R)>",
+      "rollback_note": "revert to family shipped defaults; the diff is the only proposed change; nothing applied or merged (level (a)).",
+      "gate_attribution": {
+        "IS": {
+          "bars": 8000,
+          "killzone_bars": 4237,
+          "session_gate_bars_under_harness_path": null,
+          "session_gate_note": "CYCLE-3 UPDATE: the cycle-2 harness-fidelity gap is CLOSED. Card 73cd78cd patched tournament.harness to set current_session=determine_session(bar.time), and this runner's walk_signals now does the same on the verdict path. The bar counts below are direct gate co-occurrence measurements over the window and now correspond 1:1 with what the wired strategies can fire on.",
+          "adx_ge_22_bars": 4682,
+          "killzone_and_adx_ge_22_bars": 2359,
+          "adx_ge_25_bars": 3750,
+          "killzone_and_adx_ge_25_bars": 1884,
+          "break_8_bars": 1358,
+          "full_gate_adx22_break8_bars": 374,
+          "full_gate_adx25_break8_bars": 306,
+          "break_12_bars": 1082,
+          "full_gate_adx22_break12_bars": 300,
+          "full_gate_adx25_break12_bars": 243
+        },
+        "OOS": {
+          "bars": 8000,
+          "killzone_bars": 4176,
+          "session_gate_bars_under_harness_path": null,
+          "session_gate_note": "CYCLE-3 UPDATE: the cycle-2 harness-fidelity gap is CLOSED. Card 73cd78cd patched tournament.harness to set current_session=determine_session(bar.time), and this runner's walk_signals now does the same on the verdict path. The bar counts below are direct gate co-occurrence measurements over the window and now correspond 1:1 with what the wired strategies can fire on.",
+          "adx_ge_22_bars": 4649,
+          "killzone_and_adx_ge_22_bars": 2613,
+          "adx_ge_25_bars": 3622,
+          "killzone_and_adx_ge_25_bars": 2063,
+          "break_8_bars": 1583,
+          "full_gate_adx22_break8_bars": 493,
+          "full_gate_adx25_break8_bars": 370,
+          "break_12_bars": 1273,
+          "full_gate_adx22_break12_bars": 400,
+          "full_gate_adx25_break12_bars": 298
+        },
+        "note": "counters measured over exactly the bars this cell walked"
+      }
+    },
+    {
+      "proposal_id": "P-dc-rsi/donch32-M15",
+      "family": "dc-rsi",
+      "strategy_id": "dc-rsi-v5",
+      "timeframe": "M15",
+      "parameter_diff": {
+        "donchian_period": 32
+      },
+      "hypothesis": "32-bar Donchian channel filters minor channel breaks.",
+      "in_sample": {
+        "window": [
+          "2024-09-06",
+          "2026-03-31"
+        ],
+        "window_start": "2024-09-06",
+        "window_end": "2026-03-31",
+        "bars_available_in_window": 36350,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 535,
+        "win_rate": 0.3233644859813084,
+        "profit_factor": 0.3717004297114795,
+        "expectancy_r": -0.47827102803738314,
+        "mean_win_r": 0.8750000000000001,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 535,
+          "mean": 3.3457,
+          "std": 5.9275,
+          "p10": 0.3533,
+          "p25": 0.7867,
+          "p50": 1.69,
+          "p75": 3.5367,
+          "p90": 7.3767
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "out_of_sample": {
+        "window": [
+          "2026-04-01",
+          "2026-10-27"
+        ],
+        "window_start": "2026-04-01",
+        "window_end": "2026-10-27",
+        "bars_available_in_window": 13568,
+        "bars_used": 8000,
+        "bar_cap": 8000,
+        "bars_truncated": true,
+        "count": 622,
+        "win_rate": 0.34887459807073956,
+        "profit_factor": 0.4167352537722912,
+        "expectancy_r": -0.42725080385852066,
+        "mean_win_r": 0.8750000000000007,
+        "mean_loss_r": -1.125,
+        "all_cost_modeled": true,
+        "expected_move_r": {
+          "n": 622,
+          "mean": 1.8246,
+          "std": 2.1408,
+          "p10": 0.1767,
+          "p25": 0.49,
+          "p50": 1.21,
+          "p75": 2.3067,
+          "p90": 4.1267
+        },
+        "expected_move_basis": "true_mfe_r (bar highs/lows over the trade's life)"
+      },
+      "baseline_oos": {
+        "expectancy_r": -0.3999003984063743,
+        "profit_factor": 0.4423611111111114,
+        "trades": 753
+      },
+      "deltas": {
+        "d_expectancy_r": -0.0274,
+        "d_profit_factor": -0.0256,
+        "d_trades": -131
+      },
+      "rr_check": {
+        "floor": 1.5,
+        "floor_source": "docs/specs/ayumi-rsi-v1-stage-b-draft.md S5.3 (repo-tracked copy of the Craig-owned R:R floor, K7)",
+        "floor_version_hash": "b237c56e8bd94339cce29c0f30fbec33dfad93b1dbb25179a3305bd9ba7e313d",
+        "floor_version_hash_basis": "sha256 of the floor's SOURCE LINE text in the repo-tracked governing spec (not the float value)",
+        "floor_source_file": "docs/specs/ayumi-rsi-v1-stage-b-draft.md",
+        "floor_source_line": "3. **R:R floor \u2014 Craig-owned config** (K7, supersedes the earlier in-loop-tunable ruling): floor starts at 1.5. The loop MAY PROPOSE floor changes per strategy family with supporting evidence; **only Craig sets them**. **Gate reading (Craig ruling (b), 2026-11-10):** the floor is evaluated against `capturable_reward_rr` - the reward the simulated exit model actually books - NOT the offered/bar-extreme MFE reading (`expected_rr`, mean true MFE-R), which is reported as context only. The floor version hash is anchored with every proposal so threshold-fitting against an unannounced floor change is impossible. Rationale: an R:R floor that the optimizer controls is a gate input turned gate output \u2014 it enables exactly the threshold-fitting REQ-2.3 forbids and mechanically starves the 30-trade OOS bar.",
+        "expected_rr": 3.3457,
+        "expected_rr_n": 535,
+        "expected_rr_statistic": "mean TRUE MFE-R over IS trades",
+        "met": false,
+        "reading_note": "TWO readings, both reported: (i) expected_rr = mean bar-extreme true MFE-R over IS trades = the reward the setup OFFERS; (ii) capturable_reward_rr = the reward the simulated exit model actually books (TP1 = 1R by geometry). Craig ruling (b) 2026-11-10: the GATE reads reading (ii), capturable_reward_rr; reading (i), expected_rr, is CONTEXT only.",
+        "capturable_reward_rr": 1.0,
+        "capturable_reward_basis": "what the simulated exit model books: the family's TP1 is 1R by geometry (SL distance = TP1 distance), so a captured win is +1R gross. The MFE above is the excursion OFFERED, which the TP1 exit does not capture.",
+        "excl_exit_bar_variant": {
+          "expected_rr": 0.0483,
+          "met": false,
+          "note": "NOT an alternative R:R input: this variant is 0 by construction for trades that exit within one bar (see mfe_exit_bar_attribution), so it measures only the excursion BEFORE the exit bar, not the setup's offer. Reported for transparency."
+        }
+      },
+      "expected_move_calibration": {
+        "statistic": "mean true MFE-R",
+        "is_mean_r": 3.3457,
+        "oos_mean_r": 1.8246,
+        "delta_r": -1.5211,
+        "is_p75_r": 3.5367,
+        "oos_p75_r": 2.3067,
+        "delta_p75_r": -1.23,
+        "n_is": 535,
+        "n_oos": 622,
+        "tolerance_r": 0.5,
+        "min_n": 20,
+        "performed": true,
+        "calibrated": false,
+        "omitted_reason": null
+      },
+      "confluence_independence": {
+        "factors": [
+          "rsi",
+          "donchian_break"
+        ],
+        "pearson_r": 0.6036,
+        "independent": true
+      },
+      "inert_parameter_guard": {
+        "triggered": false,
+        "identity_components": [
+          "signals",
+          "orders",
+          "fills",
+          "exits"
+        ],
+        "identity_hash_variant": "b53b7078e7fc66d5",
+        "identity_hash_baseline": "e33d25fa48ad462a"
+      },
+      "verdict": "block/bar-unmet<dExp -0.027R < +0.10R; dPF -0.026 < 0; capturable R:R 1.0 < floor 1.5 (offered MFE 3.3457, context only); expected-move miscalibrated (dMean -1.5211R > tol 0.5R)>",
+      "rollback_note": "revert to family shipped defaults; the diff is the only proposed change; nothing applied or merged (level (a))."
+    }
+  ],
+  "cycle_findings": {
+    "inert_parameter_guard_fails": [
+      "P-lbo/range15-M15",
+      "P-lbo/buffer5-M15"
+    ],
+    "loud_fail": true
+  }
+}
