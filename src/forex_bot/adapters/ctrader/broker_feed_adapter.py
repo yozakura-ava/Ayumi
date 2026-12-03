@@ -345,6 +345,11 @@ class BrokerSpotFeed:
             for idx in range(4)
         )
         self._tick_capacity = tuple(threading.BoundedSemaphore(32) for _ in range(4))
+        # Card c25adf0c: last-seen tick per normalized symbol, so get_tick()
+        # can serve a fail-closed ref price. Freshness clock is cache-time
+        # time.monotonic() — tick.timestamp is broker time, not local.
+        # (symbol, (tick, cached_monotonic))
+        self._last_tick: dict[str, tuple[Tick, float]] = {}
         # Card 24e030b9: order events are applied on an ORDERED single-worker
         # executor instead of inline on the IPC reader thread. The reader
         # thread (BrokerFeedClient._read_loop → _handle_frame) also delivers
@@ -646,8 +651,21 @@ class BrokerSpotFeed:
     def validate_wiring(self) -> None:
         """No-op: wiring is validated structurally at subscribe time."""
 
+    TICK_FRESHNESS_S = 120.0
+
     def get_tick(self, symbol_name: str) -> Optional[Tick]:
-        return None  # engine paths use the tick callback stream
+        # Card c25adf0c: serve the last tick _dispatch_tick cached, fresh
+        # against cache-time monotonic (broker ts is not a local clock).
+        # Fail-closed: unknown symbol or stale tick → None.
+        key = str(symbol_name).upper().replace("/", "")
+        with self._lock:
+            cached = self._last_tick.get(key)
+        if cached is None:
+            return None
+        tick, cached_at = cached
+        if time.monotonic() - cached_at > self.TICK_FRESHNESS_S:
+            return None
+        return tick
 
     # ── Tick fan-in ────────────────────────────────────────────────────────
 
@@ -839,6 +857,9 @@ class BrokerSpotFeed:
             ask=float(ask),
             timestamp=ts or datetime.now(timezone.utc),
         )
+        # Card c25adf0c: cache the tick for get_tick() freshness lookups.
+        with self._lock:
+            self._last_tick[symbol] = (tick, time.monotonic())
         shard = sid % len(self._tick_dispatchers)
         dispatcher = self._tick_dispatchers[shard]
         capacity = self._tick_capacity[shard]

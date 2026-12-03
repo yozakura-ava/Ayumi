@@ -853,3 +853,67 @@ def test_is_placeholder_symbol_matrix():
         assert is_placeholder_symbol(value), value
     for value in ("EURUSD", "USDJPY", "XAU_USD", "GER40"):
         assert not is_placeholder_symbol(value), value
+
+# ── card c25adf0c: get_tick last-tick cache (live hotfix) ─────────────────
+
+
+def _make_usdjpy_feed() -> BrokerSpotFeed:
+    feed = BrokerSpotFeed(
+        symbols=["USDJPY"],
+        account_id=42,
+        client_factory=lambda **_kw: MagicMock(),
+    )
+    feed._client = MagicMock()
+    feed._client.request.return_value = {"status": "submitted", "error_code": None}
+    return feed
+
+
+def test_get_tick_returns_tick_after_dispatch():
+    feed = _make_usdjpy_feed()
+    assert feed.get_tick("USDJPY") is None  # no tick yet
+    feed._dispatch_tick({"symbol": "USDJPY", "bid": 157.10, "ask": 157.14})
+    tick = feed.get_tick("USDJPY")
+    assert tick is not None
+    assert tick.bid == pytest.approx(157.10)
+    assert tick.ask == pytest.approx(157.14)
+
+
+def test_get_tick_stale_beyond_freshness_returns_none(monkeypatch):
+    feed = _make_usdjpy_feed()
+    feed._dispatch_tick({"symbol": "USDJPY", "bid": 157.10, "ask": 157.14})
+    assert feed.get_tick("USDJPY") is not None
+    base = time.monotonic()
+    monkeypatch.setattr(
+        "adapters.ctrader.broker_feed_adapter.time.monotonic",
+        lambda: base + BrokerSpotFeed.TICK_FRESHNESS_S + 1.0,
+    )
+    assert feed.get_tick("USDJPY") is None  # stale → fail-closed
+
+
+def test_get_tick_unknown_symbol_returns_none():
+    feed = _make_usdjpy_feed()
+    feed._dispatch_tick({"symbol": "USDJPY", "bid": 157.10, "ask": 157.14})
+    assert feed.get_tick("EURUSD") is None
+    assert feed.get_tick("usdjpy") is not None  # normalization: case + slash
+
+
+def test_amend_sl_tp_uses_cached_tick_ref_price_end_to_end():
+    """Rehydrated+resolved pid: symbol seeded from a prior amend, tick from
+    _dispatch_tick — amend reaches IPC amend-position with the cached
+    tick's protective-side ref_price (long → bid)."""
+    feed = _make_usdjpy_feed()
+    feed._tracked_positions[777] = {
+        "order_id": "amend-seed-777",
+        "symbol": "USDJPY",
+        "direction": "long",
+        "opened_monotonic": time.monotonic() - 120.0,
+    }
+    feed._dispatch_tick({"symbol": "USDJPY", "bid": 157.10, "ask": 157.14})
+    assert feed.amend_sl_tp(777, 156.0, 160.0) is True
+    args, kwargs = feed._client.request.call_args
+    assert args[0] == "amend-position"
+    params = args[1] if args else kwargs["params"]
+    assert params["position_id"] == 777
+    assert params["ref_price"] == pytest.approx(157.10)
+    assert params["sl"] == pytest.approx(156.0)
+    assert params["tp"] == pytest.approx(160.0)
