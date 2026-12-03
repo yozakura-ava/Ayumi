@@ -1794,6 +1794,7 @@ class ForwardTestEngine:
         production-runtime concern)."""
         import json
         import os
+        import tempfile
         if "PYTEST_CURRENT_TEST" in os.environ:
             return
         controller = self._ladder
@@ -1801,10 +1802,24 @@ class ForwardTestEngine:
             return
         path = self._ladder_state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = str(path) + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"snapshots": controller.snapshot()}, fh)
-        os.replace(tmp, path)
+        # Card 201f3f93 (persist race fix): a FIXED shared tmp name let two
+        # concurrent writers collide — one writer's os.replace saw a tmp
+        # already renamed away by the other (FileNotFoundError) and the
+        # pending flag was silently lost on disk. Unique mkstemp tmp per
+        # write, atomic os.replace, tmp unlinked on any failure.
+        fd, tmp = tempfile.mkstemp(
+            dir=str(path.parent), prefix=path.name + ".", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({"snapshots": controller.snapshot()}, fh)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def _restore_ladder_state(self):
         """Restore ladder states saved by a previous process (safety-b:
