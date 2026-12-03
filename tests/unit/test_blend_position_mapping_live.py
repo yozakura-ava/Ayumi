@@ -782,7 +782,7 @@ class TestDurablePositionContextJoin:
         # two appends on disk, but ONE logical record on lookup
         lines = (tmp_path / "blend_position_context.jsonl").read_text().splitlines()
         assert len(lines) == 2
-        assert all(json.loads(l)["position_id"] == "99" for l in lines)
+        assert all(json.loads(line)["position_id"] == "99" for line in lines)
 
         runner._emit_live_close_row(
             order_id="x", pnl=10.0, pos=None, position_id="99", fill_price=149.0,
