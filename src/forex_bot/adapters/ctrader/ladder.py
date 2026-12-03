@@ -824,6 +824,19 @@ class LadderController:
         return fired
 
     def _drive_one(self, state: LadderState, bid: float, ask: float) -> LadderOrder | None:
+        # Card 201f3f93 (duplicate-dispatch fix, council Tomoe option A):
+        # the lock is intentionally held across the ENTIRE drive — INCLUDING
+        # the broker send. The pending_slice check→set→persist→send sequence
+        # is the idempotency guarantee: driving it lock-free let two
+        # overlapping ticks both pass the pending check and double-send the
+        # same slice close. RLock (self._lock): the in-drive _persist →
+        # snapshot() re-entry is safe by design.
+        with self._lock:
+            return self._drive_one_locked(state, bid, ask)
+
+    def _drive_one_locked(
+        self, state: LadderState, bid: float, ask: float
+    ) -> LadderOrder | None:
         # ── Unconfirmed slice in flight (card 68254338, Phase 5a) ──
         # Fill-confirmation authority is VOLUME TRUTH (council-bound): the
         # per-tick positions-accessor read decides between CONFIRMED close
@@ -849,6 +862,11 @@ class LadderController:
                         state.position_id, live, pending["rung_index"] + 1,
                         slice_vol,
                     )
+                    # Confirm the slice from the CAPTURED pending dict
+                    # (card 201f3f93 guard): after _confirm_pending_slice
+                    # the latch is cleared — never re-read a cleared
+                    # pending_slice into logic here; the captured dict is
+                    # the only valid use of the in-flight leg.
                     self._confirm_pending_slice(
                         state, live, source="per_tick_reconcile"
                     )
