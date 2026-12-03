@@ -316,6 +316,7 @@ def _base_row(*, event: str, row_key: str, trade_id: str, symbol: Any,
 
 def build_fill_row(*, row_key: str, trade_id: str, symbol: Any, direction: Any,
                    entry_ts: Any, entry_price: Any, sl_price: Any, tp_price: Any,
+                   strategy_sl_price: Any = None, strategy_tp_price: Any = None,
                    strategy: Any, run: LiveRunIdentity, now: datetime,
                    timeframe: Any = "unknown", risk_amount: Any = None,
                    lots: Any = None, order_id: Any = None,
@@ -338,6 +339,12 @@ def build_fill_row(*, row_key: str, trade_id: str, symbol: Any, direction: Any,
         "entry_price": entry_price,
         "sl_price": sl_price,
         "tp_price": tp_price,
+        # Card 87a0d80a r2: pre-relocation STRATEGY targets (signal
+        # stop_loss/take_profit_1) alongside the wire values — ops surfaces
+        # must be able to see both what the broker holds and what the
+        # strategy aimed at. None when the caller had no signal context.
+        "strategy_sl_price": strategy_sl_price,
+        "strategy_tp_price": strategy_tp_price,
         "risk_amount": risk_amount,
         "lots": lots,
         "order_id": str(order_id) if order_id is not None else None,

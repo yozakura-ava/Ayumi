@@ -211,3 +211,65 @@ def test_legacy_seam_without_wire_values_falls_back_to_signal(tmp_path):
     assert fill_rows, f"expected a fill row, got {rows}"
     assert fill_rows[0]["tp_price"] == pytest.approx(signal.take_profit_1)
     assert fill_rows[0]["sl_price"] == pytest.approx(signal.stop_loss)
+
+
+# ── Card 87a0d80a r2: strategy_tp_price / strategy_sl_price ──────────
+
+def _tracked_order(signal: CTraderTradeSignal):
+    """Minimal tracked blend order (orchestrator order duck-type: .signal/.lots)."""
+    return SimpleNamespace(signal=signal, lots=signal.volume)
+
+
+def test_sync_fill_row_records_wire_plus_strategy(tmp_path):
+    """Sync-FILLED path: register_position_mapping with threaded wire args
+    records tp_price/sl_price = WIRE values, strategy_* = signal targets."""
+    live_dir = tmp_path / "live"
+    runner = _build_runner(tmp_path)
+    engine = _engine_with_runner(runner)
+    signal = _make_signal()
+    signal_id = runner.make_signal_id(signal)
+    runner._open_positions[signal_id] = {
+        "order": _tracked_order(signal),
+        "risk_amount": 50.0,
+    }
+
+    engine._register_blend_position_mapping(
+        signal, POSITION_ID, wire_sl=2405.0, wire_tp=WIRE_TP,
+    )
+
+    rows = _rows(live_dir)
+    fill_rows = [r for r in rows if r.get("event") == "fill"]
+    assert fill_rows, f"expected a fill row, got {rows}"
+    row = fill_rows[0]
+    # wire truth (what new_order sent — incl. ladder-relocated far TP)
+    assert row["tp_price"] == pytest.approx(WIRE_TP)
+    assert row["sl_price"] == pytest.approx(2405.0)
+    # strategy intent (pre-relocation signal targets)
+    assert row["strategy_tp_price"] == pytest.approx(signal.take_profit_1)
+    assert row["strategy_sl_price"] == pytest.approx(signal.stop_loss)
+
+
+def test_sync_fill_row_falls_back_to_signal_without_wire(tmp_path):
+    """Legacy seam (no wire args): row falls back to signal values —
+    never the old silent-0.0 ``take_profit`` attr (doesn't exist on
+    CTraderTradeSignal)."""
+    live_dir = tmp_path / "live"
+    runner = _build_runner(tmp_path)
+    engine = _engine_with_runner(runner)
+    signal = _make_signal()
+    signal_id = runner.make_signal_id(signal)
+    runner._open_positions[signal_id] = {
+        "order": _tracked_order(signal),
+        "risk_amount": 50.0,
+    }
+
+    engine._register_blend_position_mapping(signal, POSITION_ID)
+
+    rows = _rows(live_dir)
+    fill_rows = [r for r in rows if r.get("event") == "fill"]
+    assert fill_rows, f"expected a fill row, got {rows}"
+    row = fill_rows[0]
+    assert row["tp_price"] == pytest.approx(signal.take_profit_1)
+    assert row["sl_price"] == pytest.approx(signal.stop_loss)
+    assert row["strategy_tp_price"] == pytest.approx(signal.take_profit_1)
+    assert row["strategy_sl_price"] == pytest.approx(signal.stop_loss)
