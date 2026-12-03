@@ -616,6 +616,12 @@ def test_placeholder_row_resolved_via_deals_and_trendbars_reaches_amend(tmp_path
     assert feed._tracked_positions[777]["direction"] == "long"
     # exactly one deals-history page and one trendbar sweep per symbol
     assert sum(1 for m, _ in ipc_calls if m == "deals-history") == 1
+    # card c25adf0c R3 hotfix: broker hard-validates deals-history limit in
+    # 1..100 — every captured request must carry limit<=100 (R3 live smoke
+    # caught limit=200 → BrokerProtocolError in production)
+    for m, p in ipc_calls:
+        if m == "deals-history":
+            assert 1 <= p["limit"] <= 100, p
     assert feed._client.fetch_trendbars.call_count == 2
 
 

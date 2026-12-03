@@ -57,9 +57,15 @@ DEFAULT_ENTRY_TOLERANCE = 0.10
 #: deals-history lookback window for finding the position's opening deal.
 DEALS_LOOKBACK_MS = 90 * 24 * 3600 * 1000
 
-#: One deals-history PAGE (the design caps resolution at ONE page —
-#: no keyset continuation in the resolver).
-DEALS_PAGE_LIMIT = 200
+#: One deals-history PAGE limit. The broker hard-validates limit in
+# 1..100 (card c25adf0c, R3 live smoke: limit=200 → BrokerProtocolError
+# on every production request). If the pid is not on the first page we
+# page forward by keyset at most DEALS_MAX_PAGES times.
+DEALS_PAGE_LIMIT = 100
+
+#: Bounded keyset continuation: at most this many deals-history pages
+#: (including the first) per resolve attempt.
+DEALS_MAX_PAGES = 3
 
 #: A cached pairing is re-validated against a fresh reconcile row at
 #: most once per this interval (bounded — never per-tick IPC).
@@ -267,46 +273,47 @@ class PlaceholderSymbolResolver:
     # ── internals ──────────────────────────────────────────────────────
 
     def _latest_deal(self, client: Any, key: int) -> Optional[dict[str, Any]]:
-        """ONE read-only deals-history page, filtered to the pid."""
+        """Bounded read-only deals-history paging (≤ DEALS_MAX_PAGES pages
+        of DEALS_PAGE_LIMIT ≤ 100 each), filtered to the pid."""
         to_ms = int(time.time() * 1000)
         from_ms = to_ms - DEALS_LOOKBACK_MS
-        try:
-            reply = client.request(
-                "deals-history",
-                {
-                    "from_ms": from_ms,
-                    "to_ms": to_ms,
-                    "limit": DEALS_PAGE_LIMIT,
-                },
-                timeout_s=30.0,
-            )
-        except Exception as exc:  # noqa: BLE001 — resolver failure is non-fatal
-            logger.error(
-                "placeholder-symbol resolver: pid %s — deals-history IPC "
-                "failed (%r) — caching NOTHING, fail-closed, will retry "
-                "after backoff", key, exc,
-            )
-            return None
-        deals = reply.get("deals") if isinstance(reply, dict) else None
-        if not isinstance(deals, list):
-            logger.error(
-                "placeholder-symbol resolver: pid %s — deals-history reply "
-                "missing deals list: %r — fail-closed", key, reply,
-            )
-            return None
-        mine = [
-            d for d in deals
-            if isinstance(d, dict) and str(d.get("position_id")) == str(key)
-        ]
-        if not mine:
-            logger.critical(
-                "placeholder-symbol resolver: pid %s — NO deals-history "
-                "rows for this position in the lookback window — cannot "
-                "resolve; caching NOTHING, fail-closed, will retry after "
-                "backoff", key,
-            )
-            return None
-        return max(mine, key=lambda d: int(d.get("executed_ms", 0) or 0))
+        page_from_ms = from_ms
+        for _page in range(DEALS_MAX_PAGES):
+            try:
+                reply = client.request(
+                    "deals-history",
+                    {
+                        "from_ms": page_from_ms,
+                        "to_ms": to_ms,
+                        "limit": DEALS_PAGE_LIMIT,
+                    },
+                    timeout_s=30.0,
+                )
+            except Exception as exc:  # noqa: BLE001 — resolver failure is non-fatal
+                logger.error(
+                    "placeholder-symbol resolver: pid %s — deals-history IPC "
+                    "failed (%r) — caching NOTHING, fail-closed, will retry "
+                    "after backoff", key, exc,
+                )
+                return None
+            deals = reply.get("deals") if isinstance(reply, dict) else None
+            if not isinstance(deals, list):
+                logger.error(
+                    "placeholder-symbol resolver: pid %s — deals-history reply "
+                    "missing deals list: %r — fail-closed", key, reply,
+                )
+                return None
+            mine = [
+                d for d in deals
+                if isinstance(d, dict) and str(d.get("position_id")) == str(key)
+            ]
+            if mine:
+                return max(mine, key=lambda d: int(d.get("executed_ms", 0) or 0))
+            # pid not on this page — continue by keyset only if the broker
+            # says more pages exist, within the bounded page budget.
+            if not reply.get("has_more") or not reply.get("next_from_ms"):
+                break
+            page_from_ms = int(reply["next_from_ms"])
 
     def _match_trendbars(
         self,
