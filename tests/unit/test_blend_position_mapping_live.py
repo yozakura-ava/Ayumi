@@ -685,3 +685,216 @@ class TestClosePositionClassifiesBeforeOnFill:
         kwargs = runner.on_fill.call_args.kwargs
         assert kwargs["position_id"] == "99"
         assert kwargs["exit_reason_hint"] == "broker"
+
+
+# ---------------------------------------------------------------------------
+# C5 (card 54a2457e-199c-4a62-b408-17e8a2e3c2c4): durable position_id →
+# entry-context join for close rows
+# ---------------------------------------------------------------------------
+
+
+import json
+import os
+
+
+def _c5_runner(tmp_path, store_name="blend_position_context.jsonl"):
+    """BlendForwardTestRunner with __init__ bypassed; durable-join surface only."""
+    from collections import deque
+
+    from forex_bot.forward_test.blend_runner import BlendForwardTestRunner
+
+    with patch.object(BlendForwardTestRunner, "__init__", return_value=None):
+        runner = BlendForwardTestRunner.__new__(BlendForwardTestRunner)
+    runner._position_context_path = str(tmp_path / store_name)
+    runner._position_context = None
+    runner._position_context_loaded = False
+    runner._position_id_to_signal_id = {}
+    runner._ladder_attribution_provider = None
+    runner._ladder_attribution_override = None
+    emitter = MagicMock()
+    emitter.emit_close.return_value = True
+    runner._get_live_emitter = lambda: emitter
+    runner._open_positions = {}
+    runner._unmapped_signal_ids = deque()
+    runner._mapped_signal_ids = set()
+    runner._signal_id_to_position_id = {}
+    return runner, emitter
+
+
+def _c5_record(runner, pid, **over):
+    kw = dict(
+        symbol="XAUUSD", strategy="TTC_XAUUSD_M15", timeframe="M15",
+        direction="LONG", entry_price=2030.0, sl_price=2025.0,
+        tp_price=2045.0, risk_amount=25.0,
+    )
+    kw.update(over)
+    return runner.record_position_context(pid, **kw)
+
+
+class TestDurablePositionContextJoin:
+    """C5 owner risks: restart join, idempotent upsert, corrupt fallback,
+    append-safe atomic writes, R-denominator honesty."""
+
+    def test_close_after_restart_joins_durable_context_no_unknown(self, tmp_path):
+        """AC1: record → simulate a full restart (fresh runner, same store,
+        NO in-memory context) → close row resolves symbol/cell/entry."""
+        runner1, _ = _c5_runner(tmp_path)
+        assert _c5_record(runner1, "77") is True
+
+        # Fresh process: nothing in memory, only the durable store.
+        runner2, emitter = _c5_runner(tmp_path)
+        assert runner2._position_id_to_signal_id == {}
+        runner2._emit_live_close_row(
+            order_id="seeded_77", pnl=50.0, pos=None, position_id="77",
+            fill_price=2045.0,
+        )
+        kwargs = emitter.emit_close.call_args.kwargs
+        assert kwargs["symbol"] == "XAUUSD"
+        assert kwargs["strategy"] == "TTC_XAUUSD_M15"  # cell live:<strategy>@<symbol>
+        assert kwargs["timeframe"] == "M15"
+        assert kwargs["entry_price"] == 2030.0
+        assert kwargs["sl_price"] == 2025.0
+        assert kwargs["tp_price"] == 2045.0
+        assert kwargs["risk_amount"] == 25.0
+        assert kwargs["position_id"] == "77"
+
+    def test_restart_close_classifies_geometry_from_durable_context(self, tmp_path):
+        """Post-restart close with NO tracked sig still classifies from the
+        durable SL/TP (exit at TP → hint tp, never silent broker/unknown)."""
+        runner1, _ = _c5_runner(tmp_path)
+        _c5_record(runner1, "88")
+        runner2, _ = _c5_runner(tmp_path)
+        runner2.on_fill = MagicMock()
+        runner2.close_position("88", pnl=50.0, exit_price=2045.0)
+        kwargs = runner2.on_fill.call_args.kwargs
+        assert kwargs["exit_reason_hint"] == "tp"
+
+    def test_repeated_position_id_upsert_overwrites_never_duplicates(self, tmp_path):
+        """Owner risk 2: re-registration overwrites (last-wins on lookup);
+        the store is an append-log of upserts, the JOIN is never duplicated
+        or mis-joined to the stale record."""
+        runner, emitter = _c5_runner(tmp_path)
+        assert _c5_record(runner, "99") is True
+        assert _c5_record(runner, "99", symbol="USDJPY", entry_price=150.0) is True
+
+        ctx = runner.lookup_entry_context("99")
+        assert ctx["symbol"] == "USDJPY"
+        assert ctx["entry_price"] == 150.0
+        # two appends on disk, but ONE logical record on lookup
+        lines = (tmp_path / "blend_position_context.jsonl").read_text().splitlines()
+        assert len(lines) == 2
+        assert all(json.loads(l)["position_id"] == "99" for l in lines)
+
+        runner._emit_live_close_row(
+            order_id="x", pnl=10.0, pos=None, position_id="99", fill_price=149.0,
+        )
+        kwargs = emitter.emit_close.call_args.kwargs
+        assert kwargs["symbol"] == "USDJPY"
+        assert kwargs["entry_price"] == 150.0
+
+    def test_corrupt_store_falls_back_never_crashes_close(self, tmp_path):
+        """Owner risk 3: a corrupt store must NOT crash the close path —
+        close rows land with the honest pre-card shape."""
+        store = tmp_path / "blend_position_context.jsonl"
+        store.write_bytes(b"\x00\xff not json at all\n{broken\n")
+        runner, emitter = _c5_runner(tmp_path)
+
+        runner._emit_live_close_row(
+            order_id="seeded_5", pnl=None, pos=None, position_id="5",
+            fill_price=None,
+        )
+
+        kwargs = emitter.emit_close.call_args.kwargs
+        assert kwargs["symbol"] == "unknown"
+        assert kwargs["entry_price"] is None
+        assert kwargs["risk_amount"] is None
+
+    def test_corrupt_line_skips_but_keeps_readable_records(self, tmp_path):
+        """One corrupt line is skipped LOUDLY; good lines stay joinable."""
+        store = tmp_path / "blend_position_context.jsonl"
+        runner, _ = _c5_runner(tmp_path)
+        _c5_record(runner, "11")
+        with store.open("a") as fh:
+            fh.write("{definitely-broken\n")
+        _c5_record(runner, "12", symbol="EURUSD")
+
+        runner2, emitter = _c5_runner(tmp_path)
+        assert runner2.lookup_entry_context("11")["symbol"] == "XAUUSD"
+        assert runner2.lookup_entry_context("12")["symbol"] == "EURUSD"
+        runner2._emit_live_close_row(
+            order_id="s", pnl=1.0, pos=None, position_id="12", fill_price=1.0,
+        )
+        assert emitter.emit_close.call_args.kwargs["symbol"] == "EURUSD"
+
+    def test_append_safe_lines_are_whole_and_counted(self, tmp_path):
+        """HR43: every append lands as ONE whole JSON line — line count ==
+        record count, no partial/torn lines."""
+        runner, _ = _c5_runner(tmp_path)
+        for i in range(7):
+            assert _c5_record(runner, f"pid-{i}") is True
+        store = tmp_path / "blend_position_context.jsonl"
+        lines = store.read_text().splitlines()
+        assert len(lines) == 7  # wc -l parity
+        assert all(json.loads(l) for l in lines)
+        assert sum(1 for l in lines if l.strip()) == 7
+
+    def test_outcome_r_denominator_populated_when_sl_risk_exists(self, tmp_path):
+        """AC3: the risk denominator rides the joined context so outcome_r
+        computes; with no denominator the row passes risk_amount=None
+        explicitly (build_close_row keeps outcome_r honestly None)."""
+        runner, emitter = _c5_runner(tmp_path)
+        _c5_record(runner, "201")
+        runner._emit_live_close_row(
+            order_id="a", pnl=50.0, pos=None, position_id="201", fill_price=1.0,
+        )
+        assert emitter.emit_close.call_args.kwargs["risk_amount"] == 25.0
+
+        _c5_record(runner, "202", risk_amount=None)
+        runner._emit_live_close_row(
+            order_id="b", pnl=50.0, pos=None, position_id="202", fill_price=1.0,
+        )
+        assert emitter.emit_close.call_args.kwargs["risk_amount"] is None
+
+    def test_rehydrate_persists_broker_entry_context(self, tmp_path):
+        """C2 seam: rehydration durably records what the broker position
+        carries, so later closes join even after ANOTHER restart."""
+        from types import SimpleNamespace as NS
+
+        runner, _ = _c5_runner(tmp_path)
+        runner._sizer = NS(open_positions={"seeded_31": 25.0})
+        runner.rehydrate_open_positions([
+            NS(position_id="31", symbol="USDJPY", entry_price=150.0,
+               stop_loss=151.0, take_profit=148.0),
+        ])
+        ctx = runner.lookup_entry_context("31")
+        assert ctx["symbol"] == "USDJPY"
+        assert ctx["sl_price"] == 151.0
+        assert ctx["tp_price"] == 148.0
+        assert ctx["risk_amount"] == 25.0
+
+    def test_record_failure_is_non_fatal(self, tmp_path):
+        """The durable record must never block the open path it rides on."""
+        runner, _ = _c5_runner(tmp_path)
+        runner._position_context_path = str(
+            tmp_path / "no-such-dir" / "x" / "ctx.jsonl"
+        )
+        # mkdir parents succeeds here; force failure via an unwritable path
+        runner._position_context_path = "/proc/nonexistent/ctx.jsonl"
+        assert _c5_record(runner, "404") is False
+
+    def test_notify_late_fill_records_durable_context(self, tmp_path):
+        """The dominant live fill mode durably records its full context."""
+        runner, _ = _c5_runner(tmp_path)
+        recorded = {}
+        runner.record_position_context = lambda pid, **kw: recorded.update(
+            {"pid": pid, **kw}
+        ) or True
+        runner._entry_sizing_meta = lambda **kw: {}
+        runner.notify_late_fill(
+            order_id="TTC_1", symbol="XAUUSD", position_id="55",
+            entry_price=2030.0, sl_price=2025.0, tp_price=2045.0,
+            risk_amount=25.0, timeframe="M15",
+        )
+        assert recorded["pid"] == "55"
+        assert recorded["symbol"] == "XAUUSD"
+        assert recorded["risk_amount"] == 25.0
