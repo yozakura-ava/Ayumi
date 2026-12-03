@@ -639,6 +639,10 @@ class ForwardTestEngine:
         self._position_monitor: Optional[PositionMonitor] = None
         # Scaled-exit ladder (card 7ca2d6d2): None unless ladder_variant set.
         self._ladder: Optional[LadderController] = None
+        # Card bdc30c8f: the engine's existing ladder amend_sl_tp executor
+        # closure (wired in _setup_ladder) — reused by the startup far-tp
+        # normalization pass so there is exactly ONE amend path.
+        self._ladder_amend_executor: Optional[Callable[[str, float, float], bool]] = None
         self._reach_gate: Optional[ReachGateShadow] = None
         self._token_lifecycle: Optional[TokenLifecycle] = None
         self._market_feed: Optional[LiveMarketDataFeed] = None
@@ -1077,6 +1081,16 @@ class ForwardTestEngine:
                     )
                 except Exception:  # noqa: BLE001 — rehydration must not kill startup
                     logger.exception("startup rehydration failed (non-fatal)")
+            # Card bdc30c8f: normalize each tracked position's broker TP to
+            # the ladder's far_tp (ONE TP-only amend via the existing
+            # executor). After rehydrate so freshly-registered positions
+            # are covered; skipped when the preflight read failed (the
+            # bd99ac11 loud path already skipped sizer/ladder/rehydrate).
+            if _preflight_error is None:
+                try:
+                    self._normalize_tracked_far_tp(positions or [])
+                except Exception:  # noqa: BLE001 — normalization must not kill startup
+                    logger.exception("far-tp normalization failed (non-fatal)")
         elif blend_runner is not None:
             # Card bd99ac11 r2 loud path: a feed with no positions accessor
             # must never silently pretend the book is empty.
@@ -1766,6 +1780,11 @@ class ForwardTestEngine:
                     _controller.rung_actions(pid) if _controller is not None else []
                 )
             )
+        # Card bdc30c8f: keep the ONE amend executor reachable for the
+        # startup far-tp normalization pass (None when executors disabled).
+        self._ladder_amend_executor = (
+            _sl_amender if self._config.ladder_executors_enabled else None
+        )
         self._restore_ladder_state()
         executors_mode = (
             "lazy-bound (activated when the broker feed attaches)"
@@ -2087,6 +2106,143 @@ class ForwardTestEngine:
                     getattr(pos, "position_id", None),
                 )
         return registered_count
+
+    def _normalize_tracked_far_tp(self, positions: list) -> None:
+        """Card bdc30c8f: startup far-TP normalization for ladder-tracked
+        positions.
+
+        After the rehydrate pass, every ladder-tracked position must carry
+        the ladder's far_tp as its broker TP (P1: ONE TP at entry). A
+        pre-restart entry TP (e.g. +1R) contradicts the ladder geometry, so
+        for each tracked position the broker TP from the preflight rows
+        (typed floats) is compared against the ladder's OWN far-tp target
+        (``price_at_r(entry, risk_dist, side, config.far_tp_r)`` — reused,
+        never re-derived, so the two can never disagree).
+
+        Off-target → ONE TP-only amend through the EXISTING engine amend
+        executor (SL passed unchanged = current broker SL).
+
+        Tolerance (documented choice): ``0.5 × risk_dist`` (half an R).
+        Broker prices are quantized to symbol digits and round-trip as
+        strings, so an exact-equality skip would re-amend every restart;
+        a TP within half an R of far_tp is behaviorally equivalent for the
+        rung machinery, while real mismatches (entry TP +1R vs far_tp ≥3R)
+        differ by ≥1R and always amend.
+
+        Serialization per position: a pending slice close or pending SL
+        amend for that pid defers normalization (INFO names the pid) — the
+        existing rung machinery / next startup retries it. An amend
+        rejection keeps the existing LOUD retry semantics — never silent.
+        Never gates startup; per-position failures are logged and skipped.
+        """
+        controller = self._ladder
+        if controller is None:
+            return
+        if not getattr(self._config, "ladder_executors_enabled", False):
+            return
+        amender = self._ladder_amend_executor
+        if not callable(amender):
+            return
+        by_pid: dict[str, object] = {}
+        for pos in list(positions or []):
+            pid_raw = getattr(pos, "position_id", None)
+            if pid_raw is not None and str(pid_raw) != "":
+                by_pid[str(pid_raw)] = pos
+        amended = at_target = deferred = 0
+        for pid in controller.managed_ids():
+            state = controller.state(pid)
+            if state is None or state.risk_dist <= 0:
+                deferred += 1
+                logger.info(
+                    "far-tp normalization: %s deferred — no usable ladder "
+                    "geometry (risk_dist <= 0)",
+                    pid,
+                )
+                continue
+            if state.pending_slice is not None or state.pending_amend is not None:
+                deferred += 1
+                logger.info(
+                    "far-tp normalization: %s deferred — slice close or SL "
+                    "amend pending; retried by the rung machinery or the "
+                    "next startup",
+                    pid,
+                )
+                continue
+            pos = by_pid.get(pid)
+            if pos is None:
+                deferred += 1
+                logger.info(
+                    "far-tp normalization: %s deferred — not in the "
+                    "preflight positions snapshot",
+                    pid,
+                )
+                continue
+            try:
+                broker_tp_raw = getattr(pos, "take_profit", None)
+                broker_tp = (
+                    float(broker_tp_raw) if broker_tp_raw is not None else 0.0
+                )
+                sl_raw = getattr(pos, "stop_loss", None)
+                if sl_raw is None:
+                    deferred += 1
+                    logger.info(
+                        "far-tp normalization: %s deferred — broker SL "
+                        "unknown; refusing to amend TP without the "
+                        "current SL (fail-closed)",
+                        pid,
+                    )
+                    continue
+                broker_sl = float(sl_raw)
+            except (TypeError, ValueError):
+                deferred += 1
+                logger.warning(
+                    "far-tp normalization: %s deferred — non-numeric "
+                    "broker SL/TP in preflight row",
+                    pid,
+                )
+                continue
+            if broker_tp_raw is None or broker_tp == 0.0:
+                # Explicit case: no broker TP set at all (0/empty) still
+                # amends to far_tp, but it is logged distinctly so an
+                # operator can tell it apart from a genuine off-target TP.
+                logger.info(
+                    "far-tp normalization: %s — no broker TP set; "
+                    "amending to far_tp",
+                    pid,
+                )
+            target = price_at_r(
+                state.entry_price,
+                state.risk_dist,
+                state.side,
+                controller.config.far_tp_r,
+            )
+            tolerance = 0.5 * state.risk_dist
+            if abs(broker_tp - target) <= tolerance:
+                at_target += 1
+                continue
+            ok = amender(pid, broker_sl, target)
+            if ok:
+                amended += 1
+                logger.info(
+                    "far-tp normalization: %s amended — broker TP %.10g → "
+                    "far_tp %.10g (SL unchanged %.10g)",
+                    pid, broker_tp, target, broker_sl,
+                )
+            else:
+                # Existing loud retry semantics: the rung amend path logs
+                # and retries; here a rejection is LOUD and retried at the
+                # next startup. Never silent.
+                deferred += 1
+                logger.warning(
+                    "far-tp normalization: %s amend REJECTED by broker "
+                    "(tp %.10g → %.10g) — will retry at next startup",
+                    pid, broker_tp, target,
+                )
+        logger.info(
+            "far-tp normalization: %d amended, %d already-at-target, "
+            "%d deferred",
+            amended, at_target, deferred,
+        )
 
     def _ladder_on_tick(self, symbol_name: str, tick):
         """Per-tick ladder drive (sibling of PositionMonitor.check_tp_levels).
