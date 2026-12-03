@@ -1319,25 +1319,56 @@ class BrokerSpotFeed:
         rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
         out: list[dict] = []
         for row in rows:
+            # The IPC payload carries RAW STRING values (session_owner's
+            # _position_to_dict str()ifies Decimals: "0.71", "160.791", …).
+            # Coerce EVERY numeric field here — downstream seed/rehydrate
+            # does float arithmetic and would otherwise raise TypeError
+            # (live: 'float' - 'str' preflight crash, bd99ac11 r3).
+            try:
+                position_id = int(str(row.get("position_id")).strip())
+            except (TypeError, ValueError):
+                logger.warning(
+                    "BrokerSpotFeed.reconcile_positions: skipping row with "
+                    "non-numeric position_id %r",
+                    row.get("position_id"),
+                )
+                continue
+
+            def _to_float(value, field):
+                if value is None:
+                    return None
+                try:
+                    return float(str(value).strip())
+                except (TypeError, ValueError):
+                    raise ValueError(f"{field}={value!r}")
+
+            try:
+                volume = _to_float(row.get("volume_lots"), "volume_lots") or 0.0
+                entry_price = _to_float(row.get("entry_price"), "entry_price") or 0.0
+                stop_loss = _to_float(row.get("sl"), "sl")
+                take_profit = _to_float(row.get("tp"), "tp")
+            except ValueError as exc:
+                logger.warning(
+                    "BrokerSpotFeed.reconcile_positions: skipping position %s "
+                    "— non-numeric field (%s)",
+                    position_id,
+                    exc,
+                )
+                continue
+
             side = str(row.get("side") or "").upper()
-            direction = {"BUY": "LONG", "SELL": "SHORT"}.get(side, side or None)
-            try:
-                volume = float(row.get("volume_lots") or 0.0)
-            except (TypeError, ValueError):
-                volume = 0.0
-            try:
-                entry_price = float(row.get("entry_price") or 0.0)
-            except (TypeError, ValueError):
-                entry_price = 0.0
+            direction = {"BUY": "long", "SELL": "short"}.get(side, side.lower() or None)
             out.append(
                 {
-                    "position_id": row.get("position_id"),
+                    "position_id": position_id,
                     "symbol": row.get("symbol"),
                     "direction": direction,
+                    "side": side or None,
                     "volume": volume,
                     "entry_price": entry_price,
-                    "stop_loss": row.get("sl"),
-                    "take_profit": row.get("tp"),
+                    "stop_loss": stop_loss,
+                    "take_profit": take_profit,
+                    "open_time": row.get("open_time"),
                 }
             )
         return out

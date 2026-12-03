@@ -107,12 +107,14 @@ def test_reconcile_positions_parses_session_owner_payload() -> None:
     first, second = rows
     assert first["position_id"] == 12345
     assert first["symbol"] == "EURUSD"
-    assert first["direction"] == "LONG"  # BUY side normalized
+    assert first["direction"] == "long"  # BUY side normalized
+    assert first["side"] == "BUY"  # raw side kept
+    assert first["open_time"] == "2026-12-03T10:00:00+00:00"
     assert first["volume"] == 0.5
     assert first["entry_price"] == 1.0842
     assert first["stop_loss"] == 1.0800
     assert first["take_profit"] == 1.0950
-    assert second["direction"] == "SHORT"  # SELL side normalized
+    assert second["direction"] == "short"  # SELL side normalized
     assert second["stop_loss"] is None
     assert second["take_profit"] is None
     # Same position shape OpenApiSpotFeed.reconcile exposes downstream.
@@ -120,10 +122,12 @@ def test_reconcile_positions_parses_session_owner_payload() -> None:
         "position_id",
         "symbol",
         "direction",
+        "side",
         "volume",
         "entry_price",
         "stop_loss",
         "take_profit",
+        "open_time",
     }
     assert set(first) == expected_keys
     assert set(second) == expected_keys
@@ -142,4 +146,84 @@ def test_reconcile_positions_empty_and_disconnected() -> None:
     feed._client.request.return_value = {"count": 0, "positions": []}
     assert feed.reconcile_positions() == []
     feed._client = None
+    assert feed.reconcile_positions() == []
+
+
+# --- Regression (bd99ac11 r3): the LIVE payload carries RAW STRING values
+# (session_owner._position_to_dict str()ifies Decimals). Coerce every
+# numeric field; one bad row must skip, never fail the whole read. ---
+
+_LIVE_SHAPED_SNAPSHOT = {
+    "count": 3,
+    "positions": [
+        {
+            "position_id": "308260372",
+            "symbol": "SYMBOL_4",
+            "side": "BUY",
+            "volume_lots": "0.71",
+            "entry_price": "160.791",
+            "sl": "160.682",
+            "tp": "160.899",
+            "unrealized_pnl": "-4.35",
+            "open_time": "2026-12-03T09:12:44+00:00",
+        },
+        {
+            "position_id": "308260373",
+            "symbol": "SYMBOL_4",
+            "side": "SELL",
+            "volume_lots": "0.20",
+            "entry_price": "160.804",
+            "sl": None,
+            "tp": "160.901",
+            "unrealized_pnl": "1.10",
+            "open_time": None,
+        },
+        {
+            "position_id": "not-a-number",
+            "symbol": "SYMBOL_4",
+            "side": "BUY",
+            "volume_lots": "0.10",
+            "entry_price": "160.7",
+            "sl": "160.6",
+            "tp": "160.9",
+        },
+        {
+            "position_id": "308260374",
+            "symbol": "SYMBOL_4",
+            "side": "BUY",
+            "volume_lots": "garbage",
+            "entry_price": "160.7",
+            "sl": "160.6",
+            "tp": "160.9",
+        },
+    ],
+}
+
+
+def test_reconcile_positions_coerces_live_string_payload() -> None:
+    """Live restart 17:37:23Z TypeError regression: strings must come back typed."""
+    feed = _make_feed()
+    feed._client.request.return_value = _LIVE_SHAPED_SNAPSHOT
+    rows = feed.reconcile_positions()
+    # Bad position_id row and bad volume row are skipped with a warning.
+    assert len(rows) == 2
+    first, second = rows
+    assert isinstance(first["position_id"], int) and first["position_id"] == 308260372
+    assert isinstance(first["volume"], float) and first["volume"] == 0.71
+    assert isinstance(first["entry_price"], float) and first["entry_price"] == 160.791
+    assert isinstance(first["stop_loss"], float) and first["stop_loss"] == 160.682
+    assert isinstance(first["take_profit"], float) and first["take_profit"] == 160.899
+    assert first["direction"] == "long"
+    assert second["direction"] == "short"
+    assert second["stop_loss"] is None  # None stays None
+    assert second["take_profit"] == 160.901
+    # Seed arithmetic downstream must not raise on these rows.
+    for row in rows:
+        _ = row["entry_price"] - (row["stop_loss"] or 0.0)  # was the live TypeError
+        _ = row["volume"] * 100.0
+
+
+def test_reconcile_positions_skips_bad_rows_without_failing_read() -> None:
+    feed = _make_feed()
+    feed._client.request.return_value = {"count": 1, "positions": [{"position_id": "x"}]}
     assert feed.reconcile_positions() == []

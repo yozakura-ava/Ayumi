@@ -141,6 +141,46 @@ def test_preflight_enters_for_openapi_reconcile_capability(
         engine.stop()
 
 
+def test_preflight_seed_consumes_float_rows_live_shaped(monkeypatch, caplog) -> None:
+    """Live restart 17:37:23Z regression (bd99ac11 r3): the seed path must
+    consume rows whose entry/sl/volume are FLOATS (as the reconciler now
+    emits) without a TypeError — the live failure was float - str."""
+    import types
+
+    feed = _BrokerFeedStub(
+        rows=[
+            {
+                "position_id": 308260372,
+                "symbol": "SYMBOL_4",
+                "direction": "long",
+                "side": "BUY",
+                "volume": 0.71,
+                "entry_price": 160.791,
+                "stop_loss": 160.682,
+                "take_profit": 160.899,
+                "open_time": "2026-12-03T09:12:44+00:00",
+            }
+        ]
+    )
+    engine = _build_engine(monkeypatch, feed)
+    positions = [
+        types.SimpleNamespace(**r) for r in feed.reconcile_positions()
+    ]
+    sizer = MagicMock()
+    sym_info = MagicMock(pip_size=0.1, pip_value_per_lot=1.0)
+    import adapters.ctrader.forward_test_engine as _fte
+
+    monkeypatch.setattr(_fte, "get_symbol_info", lambda _s: sym_info)
+    # Must not raise TypeError (was: float - str on raw IPC strings).
+    _launcher.BlendForwardTestEngine._seed_existing_positions(
+        engine, positions, sizer
+    )
+    sizer.register.assert_called_once()
+    args = sizer.register.call_args[0]
+    assert args[0] == "seeded_308260372"
+    assert isinstance(args[1], float) and args[1] > 0.0
+
+
 def test_preflight_failure_is_loud_and_skips(monkeypatch, caplog) -> None:
     """Reconcile raising always → 3 attempts, WARNING, seed/rehydrate skipped,
     startup continues."""

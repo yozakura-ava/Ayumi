@@ -56,6 +56,9 @@ class _FakeLadder:
         self._managed.add(str(pid))
         self.registrations.append(str(pid))
 
+    def reconcile_volumes(self, live_vols) -> None:
+        pass
+
 
 class _BrokerFeedStub:
     """Duck-typed BrokerSpotFeed shape — reconcile_positions + sanctioned
@@ -104,6 +107,52 @@ def _build_engine(monkeypatch, feed, real_rehydrate: bool = False):
 
 def _positions(rows):
     return [SimpleNamespace(**r) for r in rows]
+
+
+_LIVE_SHAPED_ROWS = [
+    {  # exactly what the r3 coercing reconciler emits for the live payload
+        "position_id": 308260372,
+        "symbol": "SYMBOL_4",
+        "direction": "long",
+        "side": "BUY",
+        "volume": 0.71,
+        "entry_price": 160.791,
+        "stop_loss": 160.682,
+        "take_profit": 160.899,
+        "open_time": "2026-12-03T09:12:44+00:00",
+    },
+    {
+        "position_id": 308260373,
+        "symbol": "SYMBOL_4",
+        "direction": "short",
+        "side": "SELL",
+        "volume": 0.20,
+        "entry_price": 160.804,
+        "stop_loss": None,
+        "take_profit": 160.901,
+        "open_time": None,
+    },
+]
+
+
+def test_f_rehydrate_consumes_float_rows_live_shaped(monkeypatch, caplog) -> None:
+    """Live restart 17:37:23Z regression (bd99ac11 r3): the full preflight
+    path (seed + real rehydrate + ladder) consumes reconciler rows whose
+    entry/sl/volume are FLOATS — no TypeError, both positions register."""
+    feed = _BrokerFeedStub(rows=_LIVE_SHAPED_ROWS)
+    engine = _build_engine(monkeypatch, feed, real_rehydrate=True)
+    with caplog.at_level(logging.INFO):
+        assert engine.start() is True
+    try:
+        messages = [r.getMessage() for r in caplog.records]
+        assert "preflight: 2 open position(s) considered" in messages
+        assert "preflight rehydrate: 2 considered" in messages
+        # Position 2 has sl=None → incomplete geometry → F1 fallback skip;
+        # only the fully-typed row registers. No TypeError anywhere.
+        assert "preflight rehydrate: 1 registered" in messages
+        assert engine._ladder.registrations == ["308260372"]
+    finally:
+        engine.stop()
 
 
 def test_a_b_preflight_entered_and_rehydrate_called_with_registration_log(
