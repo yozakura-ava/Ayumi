@@ -45,6 +45,73 @@ _DEFAULT_STATS_LOG_PATH = "data/signal_stats.jsonl"
 _DEFAULT_HEARTBEAT_LOG_PATH = "data/signal_stats.heartbeat.jsonl"
 _HEARTBEAT_ENV_VAR = "STATS_HEARTBEAT_LOG_PATH"
 
+# Card 4efc2be8: close-side exit-reason taxonomy values the caller may
+# hand in pre-classified (``broker`` = broker-side close with no
+# attributable tracked level — never a silent ``manual``).
+_EXIT_REASON_BROKER = "broker"
+
+
+def classify_close_exit_reason(*, exit_price=None, entry_price=None,
+                               sl_price=None, tp_price=None,
+                               ladder_rung=None, manual=False,
+                               has_close_detail=False):
+    """Classify ONE close BEFORE ``on_fill`` (card 4efc2be8).
+
+    Order of evidence (most-trusted first):
+      1. ladder controller rung verdict → ``ladder_rung_N``;
+      2. price-vs-SL/TP geometry → ``tp`` / ``sl`` — evaluated BEFORE the
+         manual flag so a manual short-circuit can never mask a real
+         level match (a genuinely manual close away from both levels
+         still classifies ``manual``);
+      3. roster/operator-requested close → ``manual``;
+      4. broker close detail with no attributable level →
+         ``server-closed`` (card 21f19906 lineage);
+      5. unknown/ambiguous → ``broker`` — never a silent ``manual``.
+
+    Returns ``(reason, basis)``.
+    """
+    if ladder_rung is not None:
+        try:
+            _rung = int(ladder_rung)
+        except (TypeError, ValueError):
+            _rung = None
+        if _rung is not None and _rung > 0:
+            return (
+                f"ladder_rung_{_rung}",
+                "ladder controller resolved this close as a rung slice/terminal",
+            )
+    from rsi_v2.exit_ledger import (
+        EXIT_REASON_SL,
+        EXIT_REASON_TP,
+        classify_exit_reason,
+    )
+    _reason, _basis = classify_exit_reason(
+        exit_price=exit_price,
+        entry_price=entry_price,
+        sl_price=sl_price,
+        tp_price=tp_price,
+        manual=False,
+        has_close_detail=False,
+    )
+    if _reason in (EXIT_REASON_TP, EXIT_REASON_SL):
+        return _reason, _basis
+    if manual:
+        return (
+            "manual",
+            "close explicitly requested by the operator/roster close path",
+        )
+    if has_close_detail:
+        return (
+            "server-closed",
+            "closing deal served with closePositionDetail; close reason is "
+            "not on the broker wire and no tracked SL/TP matched",
+        )
+    return (
+        _EXIT_REASON_BROKER,
+        "broker-side close with no attributable tracked level (card "
+        "4efc2be8: never silently manual)",
+    )
+
 
 class BlendForwardTestRunner:
     """Production forward test runner wiring the full Ayumi signal pipeline.
@@ -1588,15 +1655,40 @@ class BlendForwardTestRunner:
                 float(getattr(_sig, "take_profit", 0.0) or 0.0)
                 if _sig is not None else None
             )
-            from rsi_v2.exit_ledger import classify_exit_reason
+            # Card 4efc2be8: geometry is evaluated BEFORE the manual flag
+            # (a manual short-circuit must never mask a real SL/TP match);
+            # a caller that classified BEFORE on_fill (close_position →
+            # classify_close_exit_reason) hands in a definite taxonomy hint
+            # which is honored when tracked context cannot classify here.
+            _hint_val = str(exit_reason_hint or "").strip().lower()
+            from rsi_v2.exit_ledger import (
+                EXIT_REASON_SL,
+                EXIT_REASON_TP,
+                classify_exit_reason,
+            )
             _reason, _reason_basis = classify_exit_reason(
                 exit_price=fill_price if fill_price else None,
                 entry_price=_entry_price,
                 sl_price=_sl_price,
                 tp_price=_tp_price,
-                manual=str(exit_reason_hint or "").lower() == "manual",
+                manual=False,
                 has_close_detail=False,
             )
+            if _reason not in (EXIT_REASON_TP, EXIT_REASON_SL):
+                if _hint_val == "manual":
+                    _reason, _reason_basis = "manual", (
+                        "close explicitly requested by the operator/roster "
+                        "close path"
+                    )
+                elif _hint_val and _hint_val != "unknown":
+                    # Pre-classified caller context (broker / server-closed /
+                    # ladder_rung_N / tp / sl). Card 4efc2be8: honor it —
+                    # the close is never silently downgraded to manual.
+                    _reason = _hint_val
+                    _reason_basis = (
+                        "caller-classified close context (card 4efc2be8: "
+                        "classified BEFORE on_fill)"
+                    )
             # v1-book compatibility (card df83a7e6 lineage): when tracked
             # context classifies nothing, exit_reason passes None so the
             # pnl-sign fallback still yields the coarse tp_hit/sl_hit —
@@ -1677,7 +1769,10 @@ class BlendForwardTestRunner:
             logger.error("RSI v2 live emission hook failed (non-fatal): %r", _rsi_exc)
 
     def close_position(self, position_id: str, pnl: float | None = None, *,
-                       exit_price: float | None = None) -> None:
+                       exit_price: float | None = None,
+                       exit_reason_hint: str | None = None,
+                       ladder_rung: int | None = None,
+                       has_close_detail: bool = False) -> None:
         """Close a position by its position_id, resolving the signal_id.
 
         This is the primary close entry point for the engine, which tracks
@@ -1692,6 +1787,13 @@ class BlendForwardTestRunner:
         (broker-side SL/TP seam) — the slot still releases and the close
         row still emits (outcome_r honestly None). ``exit_price`` carries
         the wire-verified close fill price when the delivery source has one.
+
+        Card 4efc2be8: the exit reason is CLASSIFIED HERE, BEFORE on_fill —
+        geometry (exit price vs tracked SL/TP), the ladder rung verdict and
+        broker close detail are resolved from the still-tracked position
+        context. ``exit_reason_hint="manual"`` is accepted ONLY for
+        roster/operator-requested closes; anything unknown/ambiguous lands
+        ``broker`` — never a silent ``manual``.
         """
         signal_id = self._position_id_to_signal_id.pop(position_id, None)
         if signal_id is None:
@@ -1699,12 +1801,40 @@ class BlendForwardTestRunner:
             signal_id = position_id
 
         signal_id = self._resolve_registered_signal_id(signal_id)
+        # Card 4efc2be8: classify BEFORE on_fill. The entry is still in
+        # _open_positions here (on_fill pops it), so the tracked signal's
+        # entry/SL/TP prices are available for geometry classification.
+        _tracked = self._open_positions.get(signal_id)
+        _sig = None
+        if _tracked is not None:
+            _sig = getattr(_tracked.get("order"), "signal", None)
+        _classified_hint, _ = classify_close_exit_reason(
+            exit_price=exit_price,
+            entry_price=(
+                float(getattr(_sig, "entry_price", 0.0) or 0.0)
+                if _sig is not None else None
+            ),
+            sl_price=(
+                float(getattr(_sig, "stop_loss", 0.0) or 0.0)
+                if _sig is not None else None
+            ),
+            tp_price=(
+                float(getattr(_sig, "take_profit", 0.0) or 0.0)
+                if _sig is not None else None
+            ),
+            ladder_rung=ladder_rung,
+            manual=str(exit_reason_hint or "").lower() == "manual",
+            has_close_detail=has_close_detail,
+        )
         # Card 568cdccf: carry the resolved position identity into on_fill —
         # the mapping entry is already popped here, so on_fill's reverse scan
-        # could not recover it for the close row. Card eb8063b8: a close the
-        # roster itself requested is a MANUAL exit in the ledger taxonomy.
+        # could not recover it for the close row. Card eb8063b8 → card
+        # 4efc2be8: a close the roster itself requested is a MANUAL exit in
+        # the ledger taxonomy; every broker-side close carries its real
+        # classified reason (tp/sl/ladder_rung_N/server-closed/broker).
         self.on_fill(signal_id, fill_price=exit_price or 0.0, pnl=pnl,
-                     position_id=str(position_id), exit_reason_hint="manual")
+                     position_id=str(position_id),
+                     exit_reason_hint=_classified_hint)
 
     def stop(self) -> None:
         """Persist state and shutdown cleanly."""
