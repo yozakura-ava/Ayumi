@@ -355,6 +355,10 @@ class ForwardTestHealth:
     # "broker has not yet acknowledged" — late-fill callbacks downgrade
     # indeterminate to FILLED if the order eventually confirms.
     signals_indeterminate: int = 0
+    # Card bd99ac11: set when the startup preflight positions read failed
+    # after retries — sizer seed / ladder reconcile / rehydrate were
+    # SKIPPED and live positions are UNTRACKED. None on a clean read.
+    preflight_skipped: Optional[str] = None
     # Card 51f6e373 (D4): post-fill server-truth SL verification. Incremented
     # ONLY on verified-missing server SL (positive evidence — broker-down
     # paths log loudly but never fabricate a failure). Persistent (not in
@@ -950,19 +954,59 @@ class ForwardTestEngine:
 
         # Phase 7A: preflight — reconcile open broker positions and seed risk.
         # Only applies when running through the blend pipeline (has _blend_runner).
+        # Card bd99ac11: capability gate, not an isinstance gate — any feed
+        # exposing a callable read-only reconcile_positions() qualifies
+        # (BrokerSpotFeed's sanctioned `positions` IPC read included).
         blend_runner = getattr(self, "_blend_runner", None)
-        if blend_runner is not None and isinstance(self._market_feed, OpenApiSpotFeed):
-            try:
-                positions = self._market_feed.reconcile()
-                self._seed_existing_positions(positions, blend_runner._sizer)
-            except Exception as exc:
-                logger.warning("Preflight reconcile failed: %s", exc)
+        _reconcile_fn = getattr(self._market_feed, "reconcile_positions", None)
+        if blend_runner is not None and callable(_reconcile_fn):
+            positions: list = []
+            for _attempt, _backoff in enumerate((0.0, 2.0, 4.0)):
+                if _backoff:
+                    time.sleep(_backoff)
+                try:
+                    positions = list(_reconcile_fn(timeout_s=30.0) or [])
+                    _preflight_error: Exception | None = None
+                    break
+                except Exception as exc:  # noqa: BLE001 — retried, then loud
+                    _preflight_error = exc
+            if _preflight_error is None:
+                logger.info("preflight: %d open position(s) considered", len(positions))
+                # BrokerSpotFeed rows are dicts; normalize to attribute
+                # namespaces so the Position-shaped consumers below (seed /
+                # ladder / rehydrate) work unbranched. Feed objects already
+                # pass through untouched.
+                positions = [
+                    p if not isinstance(p, dict) else SimpleNamespace(**p)
+                    for p in positions
+                ]
+                try:
+                    self._seed_existing_positions(positions, blend_runner._sizer)
+                except Exception as exc:
+                    logger.warning("Preflight reconcile failed: %s", exc)
+                    positions = []
+            else:
+                # Card bd99ac11 loud path: a failed read must never silently
+                # pretend the book is empty. Continue startup, but say why
+                # the sizer/ladder/rehydrate were skipped.
+                _skip_reason = f"{type(_preflight_error).__name__}: {_preflight_error}"
+                logger.warning(
+                    "preflight positions read failed after retries — sizer seed / "
+                    "ladder reconcile / rehydrate SKIPPED; live positions "
+                    "UNTRACKED: %s",
+                    _skip_reason,
+                )
+                try:
+                    self._health.preflight_skipped = _skip_reason
+                except Exception:  # noqa: BLE001 — health is best-effort
+                    pass
                 positions = []
             # Ladder restart reconciliation (phase 2d, safety-b): correct
             # provisionally-restored states against the LIVE broker volume
             # truth (closed-while-down positions are dropped, never
-            # resurrected; fired rungs are never re-fired).
-            if self._ladder is not None:
+            # resurrected; fired rungs are never re-fired). Skipped entirely
+            # when the preflight read failed (card bd99ac11 loud path).
+            if _preflight_error is None and self._ladder is not None and positions:
                 try:
                     live_vols = {
                         str(getattr(p, "position_id")): float(
@@ -982,10 +1026,19 @@ class ForwardTestEngine:
             # and (b) the blend runner's _open_positions + position→signal
             # map rebuild. Runs ONLY here — after the broker feed attached
             # and reconcile() returned — never on a second session.
-            try:
-                self._rehydrate_startup_positions(positions or [])
-            except Exception:  # noqa: BLE001 — rehydration must not kill startup
-                logger.exception("startup rehydration failed (non-fatal)")
+            # Skipped when the preflight read failed (card bd99ac11).
+            if _preflight_error is None:
+                try:
+                    self._rehydrate_startup_positions(positions or [])
+                    # Card bd99ac11: loud rehydrate outcome at the call site.
+                    # _rehydrate_startup_positions returns None; log the
+                    # considered count (per-position registration failures are
+                    # already logged inside the method).
+                    logger.info(
+                        "preflight rehydrate: %d considered", len(positions or [])
+                    )
+                except Exception:  # noqa: BLE001 — rehydration must not kill startup
+                    logger.exception("startup rehydration failed (non-fatal)")
 
         # Sync live balance from cTrader after feed connects (two-balance model)
         if isinstance(self._market_feed, OpenApiSpotFeed):

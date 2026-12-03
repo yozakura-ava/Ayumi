@@ -1,0 +1,126 @@
+"""Card bd99ac11 — forward_test_engine start() preflight uses a capability
+gate (callable reconcile_positions), not isinstance(OpenApiSpotFeed).
+A duck-typed BrokerSpotFeed-shaped feed must ENTER the preflight block;
+retry/backoff failures are LOUD and skip seed/ladder/rehydrate.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_PROJECT_ROOT / "src" / "forex_bot"))
+sys.path.insert(0, str(_PROJECT_ROOT / "scripts"))
+
+import launch_blend_forward_test as _launcher  # noqa: E402
+
+
+class _BrokerFeedStub:
+    """Duck-typed BrokerSpotFeed shape — deliberately NOT OpenApiSpotFeed."""
+
+    broker_routed = True
+
+    def __init__(self, rows=None, exc=None):
+        self.rows = rows if rows is not None else []
+        self.exc = exc
+        self.reconcile_calls = 0
+        self.stop_calls = 0
+
+    def reconcile_positions(self, timeout_s: float = 30.0):
+        self.reconcile_calls += 1
+        if self.exc is not None:
+            raise self.exc
+        return self.rows
+
+    def stop(self):
+        self.stop_calls += 0  # engine.stop calls feed.stop if wired
+
+    def on_tick(self, cb):
+        pass
+
+
+def _build_engine(monkeypatch, feed):
+    cfg = _launcher.ForwardTestConfig(live_mode=False, broker_feed=True)
+    engine = _launcher.BlendForwardTestEngine(config=cfg, strategies=[])
+    monkeypatch.setattr(
+        engine, "_start_market_feed", lambda auto_subscribe=None: True
+    )
+    engine._market_feed = feed
+    engine._blend_runner = MagicMock()
+    engine._ladder = MagicMock()
+    engine._seed_existing_positions = MagicMock()
+    engine._rehydrate_startup_positions = MagicMock()
+    return engine
+
+
+_ROWS = [
+    {
+        "position_id": 12345,
+        "symbol": "EURUSD",
+        "direction": "LONG",
+        "volume": 0.5,
+        "entry_price": 1.0842,
+        "stop_loss": 1.08,
+        "take_profit": 1.095,
+    }
+]
+
+
+def test_preflight_enters_for_broker_feed_capability(
+    monkeypatch, caplog
+) -> None:
+    """BrokerSpotFeed-shaped (non-OpenApiSpotFeed) feed enters preflight."""
+    feed = _BrokerFeedStub(rows=_ROWS)
+    engine = _build_engine(monkeypatch, feed)
+    with caplog.at_level(logging.INFO):
+        assert engine.start() is True
+    try:
+        assert feed.reconcile_calls == 1
+        messages = [r.getMessage() for r in caplog.records]
+        assert "preflight: 1 open position(s) considered" in messages
+        engine._seed_existing_positions.assert_called_once()
+        seeded = engine._seed_existing_positions.call_args[0][0]
+        assert len(seeded) == 1
+        assert getattr(seeded[0], "position_id") == 12345  # dict→namespace
+        engine._rehydrate_startup_positions.assert_called_once()
+        assert "preflight rehydrate: 1 considered" in messages
+    finally:
+        engine.stop()
+
+
+def test_preflight_failure_is_loud_and_skips(monkeypatch, caplog) -> None:
+    """Reconcile raising always → 3 attempts, WARNING, seed/rehydrate skipped,
+    startup continues."""
+    feed = _BrokerFeedStub(rows=_ROWS, exc=RuntimeError("ipc down"))
+    engine = _build_engine(monkeypatch, feed)
+    with caplog.at_level(logging.INFO):
+        assert engine.start() is True  # startup continues
+    try:
+        assert feed.reconcile_calls == 3  # 0s + 2s + 4s backoff attempts
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any(
+            "preflight positions read failed after retries" in m
+            and "live positions UNTRACKED" in m
+            for m in warnings
+        )
+        engine._seed_existing_positions.assert_not_called()
+        engine._rehydrate_startup_positions.assert_not_called()
+        assert engine._health.preflight_skipped is not None
+        assert "RuntimeError" in engine._health.preflight_skipped
+    finally:
+        engine.stop()
+
+
+def test_preflight_skipped_for_feed_without_capability(monkeypatch) -> None:
+    """Feed lacking reconcile_positions → preflight block never entered."""
+    feed = MagicMock(spec=["stop", "is_running", "symbols", "on_tick"])  # no reconcile_positions
+    engine = _build_engine(monkeypatch, feed)
+    assert engine.start() is True
+    try:
+        engine._seed_existing_positions.assert_not_called()
+        engine._rehydrate_startup_positions.assert_not_called()
+    finally:
+        engine.stop()

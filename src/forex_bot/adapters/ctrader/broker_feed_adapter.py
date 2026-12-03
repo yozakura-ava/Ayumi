@@ -1294,6 +1294,54 @@ class BrokerSpotFeed:
 
     # ── Reconcile sweep (card df83a7e6) ────────────────────────────────────
 
+    def reconcile_positions(self, timeout_s: float = 30.0) -> list[dict]:
+        """READ-ONLY open-positions snapshot via the sanctioned broker IPC
+        ``positions`` request (card bd99ac11).
+
+        Same IPC class as :meth:`_reconcile_once` — the one positions()
+        wire request the broker sanctions for reads. ZERO write-order
+        calls: this method issues exactly one ``positions`` request and
+        parses the snapshot; it never sends/amends/closes anything.
+
+        Returns rows in the same position shape OpenApiSpotFeed.reconcile
+        exposes downstream (position_id / symbol / direction / volume /
+        entry_price / stop_loss / take_profit) so the engine's preflight
+        seed/ladder/rehydrate consumers need no shape branch.
+        """
+        client = self._client
+        if client is None:
+            return []
+        snap = client.request(
+            "positions",
+            {"account_id": self._account_id} if self._account_id is not None else {},
+            timeout_s=timeout_s,
+        )
+        rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
+        out: list[dict] = []
+        for row in rows:
+            side = str(row.get("side") or "").upper()
+            direction = {"BUY": "LONG", "SELL": "SHORT"}.get(side, side or None)
+            try:
+                volume = float(row.get("volume_lots") or 0.0)
+            except (TypeError, ValueError):
+                volume = 0.0
+            try:
+                entry_price = float(row.get("entry_price") or 0.0)
+            except (TypeError, ValueError):
+                entry_price = 0.0
+            out.append(
+                {
+                    "position_id": row.get("position_id"),
+                    "symbol": row.get("symbol"),
+                    "direction": direction,
+                    "volume": volume,
+                    "entry_price": entry_price,
+                    "stop_loss": row.get("sl"),
+                    "take_profit": row.get("tp"),
+                }
+            )
+        return out
+
     def _reconcile_loop(self) -> None:
         """Periodic tracked-position sweep against the broker snapshot.
 
