@@ -500,3 +500,262 @@ def test_partial_close_setrack_seeds_symbol_mid_restart(tmp_path):
     assert seeded["symbol"] == "XAUUSD"
     assert seeded["order_id"] == "ladder-partial-777"
     assert seeded["opened_monotonic"] <= time.monotonic() - 100.0
+
+
+# ── card c25adf0c Rework 2: startup placeholder-symbol resolution ─────────
+
+from adapters.ctrader.placeholder_symbol_resolver import (  # noqa: E402
+    PlaceholderSymbolResolver,
+    is_placeholder_symbol,
+)
+
+
+def _resolver_engine(tmp_path, feed, symbols):
+    eng = _make_engine(tmp_path, feed)
+    eng._config.symbols = list(symbols)
+    eng._setup_ladder()
+    return eng
+
+
+def _real_feed_with_ipc(positions_row, deals_rows):
+    """REAL BrokerSpotFeed + a captured fake IPC client: request() is
+    dispatched per method and every call is recorded in ipc_calls."""
+    feed = _make_feed()
+    ipc_calls: list[tuple] = []
+
+    def _ipc(method, params=None, **kw):
+        ipc_calls.append((method, params))
+        if method == "positions":
+            return {"positions": [positions_row]}
+        if method == "deals-history":
+            return {
+                "from_ms": 0, "to_ms": 0, "deals": deals_rows,
+                "count": len(deals_rows), "has_more": False,
+                "next_from_ms": None, "next_deal_id": None, "as_of": "",
+            }
+        if method == "amend-position":
+            return {"status": "submitted", "error_code": None}
+        raise AssertionError(f"unexpected IPC method {method}")
+
+    feed._client.request.side_effect = _ipc
+    return feed, ipc_calls
+
+
+def _trendbar(symbol, ts, low, high, close):
+    return {"symbol": symbol, "timeframe": "M1", "start_ts": ts, "end_ts": ts,
+            "bars": [{"ts": ts, "open": low, "high": high, "low": low,
+                      "close": close, "volume": 1}],
+            "count": 1, "pages": 1, "as_of": ""}
+
+
+def _deals_symbol_setup(feed, *, exec_price=155.0, symbol_ids=None):
+    """Trendbar responses: USDJPY agrees with exec_price; EURUSD never.
+    Deals row: pid 777, latest execution at now-120s."""
+    exec_ms = int(time.time() * 1000) - 120_000
+    exec_s = exec_ms // 1000
+    symbol_ids = symbol_ids or {}
+    deal = {
+        "deal_id": 1, "order_id": 1, "position_id": 777, "volume": 100000,
+        "filled_volume": 100000, "symbol_id": 4, "created_ms": exec_ms,
+        "executed_ms": exec_ms, "last_update_ms": exec_ms,
+        "execution_price": exec_price, "trade_side": "BUY",
+        "deal_status": "DEAL_STATUS_FILLED", "margin_rate": 0.0,
+        "commission": 0, "base_to_usd_conversion_rate": 1.0,
+        "money_digits": 2, "close_position_detail": None,
+    }
+    if 777 in symbol_ids:
+        deal = dict(deal, symbol_id=symbol_ids[777])
+    feed._client.fetch_trendbars = MagicMock(
+        side_effect=lambda sym, tf, s, e, **kw: (
+            _trendbar(sym, exec_s - 60, 154.5, 155.3, 155.1)
+            if sym == "USDJPY"
+            else _trendbar(sym, exec_s - 60, 1.0800, 1.0900, 1.0850)
+        )
+    )
+    return deal
+
+
+def test_placeholder_row_resolved_via_deals_and_trendbars_reaches_amend(tmp_path):
+    """Placeholder SYMBOL_4 row → deals-history + trendbars resolve
+    USDJPY → the amend IPC carries ref_price from the USDJPY tick."""
+    positions_row = {
+        "position_id": "777", "symbol": "SYMBOL_4", "side": "BUY",
+        "volume_lots": "1.0", "entry_price": "155.0", "sl": None,
+        "tp": None, "open_time": None,
+    }
+    feed, ipc_calls = _real_feed_with_ipc(positions_row, [])
+    deal = _deals_symbol_setup(feed)
+
+    def _dispatch(method, params=None, **kw):
+        ipc_calls.append((method, params))
+        if method == "positions":
+            return {"positions": [positions_row]}
+        if method == "deals-history":
+            return {"deals": [deal], "count": 1, "has_more": False,
+                    "next_from_ms": None, "next_deal_id": None, "as_of": ""}
+        if method == "amend-position":
+            return {"status": "submitted", "error_code": None}
+        raise AssertionError(method)
+
+    feed._client.request.side_effect = _dispatch
+    feed.get_tick = lambda name: types.SimpleNamespace(bid=155.0, ask=155.02)
+
+    eng = _resolver_engine(tmp_path, feed, ["EURUSD", "USDJPY"])
+    assert eng._ladder_amend_executor("777", 154.0, 157.0) is True
+
+    amend_params = [
+        p for m, p in ipc_calls if m == "amend-position"
+    ]
+    assert len(amend_params) == 1
+    assert amend_params[0]["position_id"] == 777
+    assert amend_params[0]["ref_price"] == pytest.approx(155.0)  # bid — long
+    assert amend_params[0]["sl"] == pytest.approx(154.0)
+    assert amend_params[0]["tp"] == pytest.approx(157.0)
+    # the resolved symbol was seeded on the REAL feed for later amends
+    assert feed._tracked_positions[777]["symbol"] == "USDJPY"
+    assert feed._tracked_positions[777]["direction"] == "long"
+    # exactly one deals-history page and one trendbar sweep per symbol
+    assert sum(1 for m, _ in ipc_calls if m == "deals-history") == 1
+    assert feed._client.fetch_trendbars.call_count == 2
+
+
+def test_ambiguous_trendbar_match_fails_closed_no_cache_no_amend(tmp_path, caplog):
+    """Both configured symbols' bars agree → ambiguous: cache NOTHING,
+    loud CRITICAL, no amend; retry after backoff burns no extra IPC."""
+    import logging
+
+    positions_row = {
+        "position_id": "777", "symbol": "SYMBOL_4", "side": "BUY",
+        "volume_lots": "1.0", "entry_price": "155.0", "sl": None,
+        "tp": None, "open_time": None,
+    }
+    feed, ipc_calls = _real_feed_with_ipc(positions_row, [])
+    deal = _deals_symbol_setup(feed)
+    exec_s = (int(time.time() * 1000) - 120_000) // 1000
+    # BOTH symbols now agree with the execution price → ambiguous
+    feed._client.fetch_trendbars = MagicMock(
+        side_effect=lambda sym, tf, s, e, **kw: _trendbar(
+            sym, exec_s - 60, 154.5, 155.3, 155.1
+        )
+    )
+
+    def _dispatch(method, params=None, **kw):
+        ipc_calls.append((method, params))
+        if method == "positions":
+            return {"positions": [positions_row]}
+        if method == "deals-history":
+            return {"deals": [deal], "count": 1, "has_more": False,
+                    "next_from_ms": None, "next_deal_id": None, "as_of": ""}
+        if method == "amend-position":
+            return {"status": "submitted", "error_code": None}
+        raise AssertionError(method)
+
+    feed._client.request.side_effect = _dispatch
+
+    eng = _resolver_engine(tmp_path, feed, ["EURUSD", "USDJPY"])
+    with caplog.at_level(
+        logging.CRITICAL, logger="adapters.ctrader.placeholder_symbol_resolver"
+    ):
+        assert eng._ladder_amend_executor("777", 154.0, 157.0) is False
+    assert any("AMBIGUOUS OR ZERO MATCH" in r.message for r in caplog.records)
+    assert [m for m, _ in ipc_calls if m == "amend-position"] == []
+    # nothing cached — and the retry (second attempt) hits the backoff,
+    # so NO second deals-history call either (no tight loop)
+    assert sum(1 for m, _ in ipc_calls if m == "deals-history") == 1
+    assert eng._ladder_amend_executor("777", 154.0, 157.0) is False
+    assert sum(1 for m, _ in ipc_calls if m == "deals-history") == 1
+
+
+def test_symbol_id_flip_on_reconcile_invalidates_cache(tmp_path, caplog):
+    """Cache says (pid, symbol_id=4, USDJPY); a later reconcile row shows
+    symbol_id=7 → cached entry dropped (logged), re-resolution picks up
+    the NEW pairing."""
+    import logging
+
+    positions_row = {
+        "position_id": "777", "symbol": "SYMBOL_4", "side": "BUY",
+        "volume_lots": "1.0", "entry_price": "155.0", "sl": None,
+        "tp": None, "open_time": None, "symbol_id": 4,
+    }
+    feed, ipc_calls = _real_feed_with_ipc(positions_row, [])
+    deal = _deals_symbol_setup(feed)
+    current_symbol_id = [4]
+
+    def _dispatch(method, params=None, **kw):
+        ipc_calls.append((method, params))
+        if method == "positions":
+            row = dict(positions_row, symbol_id=current_symbol_id[0])
+            return {"positions": [row]}
+        if method == "deals-history":
+            fresh = dict(deal, symbol_id=current_symbol_id[0])
+            return {"deals": [fresh], "count": 1, "has_more": False,
+                    "next_from_ms": None, "next_deal_id": None, "as_of": ""}
+        if method == "amend-position":
+            return {"status": "submitted", "error_code": None}
+        raise AssertionError(method)
+
+    feed._client.request.side_effect = _dispatch
+    feed.get_tick = lambda name: types.SimpleNamespace(bid=155.0, ask=155.02)
+
+    eng = _resolver_engine(tmp_path, feed, ["EURUSD", "USDJPY"])
+    assert eng._ladder_amend_executor("777", 154.0, 157.0) is True
+
+    # Broker flips the pid to symbol_id 7. The engine keeps its resolver
+    # private, so validate the invalidation + re-resolution behavior on a
+    # resolver built over the SAME captured IPC surface.
+    current_symbol_id[0] = 7
+    r = PlaceholderSymbolResolver(feed, ["EURUSD", "USDJPY"])
+    with caplog.at_level(
+        logging.WARNING, logger="adapters.ctrader.placeholder_symbol_resolver"
+    ):
+        assert r.resolve(777) == "USDJPY"
+        assert r._cache[777]["symbol_id"] == 7
+        # a LATER reconcile shows symbol_id 4 again (flip) → invalidated
+        assert r.invalidate(777, observed_symbol_id=4) is True
+    assert r.cached(777) == (None, None, False), "cache must be empty after flip"
+    # re-resolve picks up the CURRENT pairing again
+    current_symbol_id[0] = 4
+    assert r.resolve(777) == "USDJPY"
+    assert r._cache[777]["symbol_id"] == 4
+
+
+def test_cached_path_one_deals_history_call_no_per_tick_repeats(tmp_path):
+    """The cached path serves repeat amends with ZERO additional
+    deals-history calls (one IPC page per pid per process)."""
+    positions_row = {
+        "position_id": "777", "symbol": "SYMBOL_4", "side": "BUY",
+        "volume_lots": "1.0", "entry_price": "155.0", "sl": None,
+        "tp": None, "open_time": None,
+    }
+    feed, ipc_calls = _real_feed_with_ipc(positions_row, [])
+    deal = _deals_symbol_setup(feed)
+
+    def _dispatch(method, params=None, **kw):
+        ipc_calls.append((method, params))
+        if method == "positions":
+            return {"positions": [positions_row]}
+        if method == "deals-history":
+            return {"deals": [deal], "count": 1, "has_more": False,
+                    "next_from_ms": None, "next_deal_id": None, "as_of": ""}
+        if method == "amend-position":
+            return {"status": "submitted", "error_code": None}
+        raise AssertionError(method)
+
+    feed._client.request.side_effect = _dispatch
+    feed.get_tick = lambda name: types.SimpleNamespace(bid=155.0, ask=155.02)
+
+    eng = _resolver_engine(tmp_path, feed, ["EURUSD", "USDJPY"])
+    assert eng._ladder_amend_executor("777", 154.0, 157.0) is True
+    assert sum(1 for m, _ in ipc_calls if m == "deals-history") == 1
+    # per-tick repeats: cached path — no new deals-history, no re-sweep
+    for _ in range(5):
+        assert eng._ladder_amend_executor("777", 154.0, 157.0) is True
+    assert sum(1 for m, _ in ipc_calls if m == "deals-history") == 1
+    assert feed._client.fetch_trendbars.call_count == 2
+
+
+def test_is_placeholder_symbol_matrix():
+    for value in ("", "4", "12345", "SYMBOL_4", "symbol_9", None):
+        assert is_placeholder_symbol(value), value
+    for value in ("EURUSD", "USDJPY", "XAU_USD", "GER40"):
+        assert not is_placeholder_symbol(value), value
