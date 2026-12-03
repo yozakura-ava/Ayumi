@@ -893,6 +893,44 @@ class ForwardTestEngine:
     def is_running(self) -> bool:
         return self._running
 
+    def _preflight_fetch_positions(self, feed) -> list:
+        """Card bd99ac11 r2: fetch open positions for the startup preflight.
+
+        Prefers reconcile_positions (BrokerSpotFeed — dict rows, sanctioned
+        `positions` IPC read); falls back to reconcile (OpenApiSpotFeed —
+        Position objects, passed through unchanged as the legacy path did).
+        Dict rows are normalized to SimpleNamespace so the Position-shaped
+        consumers (seed / ladder / rehydrate) work unbranched.
+
+        Retry semantics: 3 attempts, 0/2/4s backoff, 30s per call; raises
+        the final exception so the caller takes the loud-skip path.
+        """
+        fn = getattr(feed, "reconcile_positions", None)
+        use_timeout_s = True
+        if not callable(fn):
+            fn = getattr(feed, "reconcile", None)
+            use_timeout_s = False
+        positions: list = []
+        last_exc: Exception | None = None
+        for _backoff in (0.0, 2.0, 4.0):
+            if _backoff:
+                time.sleep(_backoff)
+            try:
+                if use_timeout_s:
+                    positions = list(fn(timeout_s=30.0) or [])
+                else:
+                    positions = list(fn(timeout=30.0) or [])
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001 — retried, then loud
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        return [
+            p if not isinstance(p, dict) else SimpleNamespace(**p)
+            for p in positions
+        ]
+
     def start(self) -> bool:
         if self._running:
             logger.warning("ForwardTestEngine already running")
@@ -955,31 +993,23 @@ class ForwardTestEngine:
         # Phase 7A: preflight — reconcile open broker positions and seed risk.
         # Only applies when running through the blend pipeline (has _blend_runner).
         # Card bd99ac11: capability gate, not an isinstance gate — any feed
-        # exposing a callable read-only reconcile_positions() qualifies
-        # (BrokerSpotFeed's sanctioned `positions` IPC read included).
+        # exposing a callable read-only positions accessor qualifies:
+        # reconcile_positions (BrokerSpotFeed's sanctioned `positions` IPC
+        # read, dict rows) OR reconcile (OpenApiSpotFeed, Position objects).
+        # A feed with NEITHER logs a loud UNTRACKED warning and skips.
         blend_runner = getattr(self, "_blend_runner", None)
-        _reconcile_fn = getattr(self._market_feed, "reconcile_positions", None)
-        if blend_runner is not None and callable(_reconcile_fn):
+        _positions_fn = getattr(self._market_feed, "reconcile_positions", None)
+        _openapi_reconcile_fn = getattr(self._market_feed, "reconcile", None)
+        _has_accessor = callable(_positions_fn) or callable(_openapi_reconcile_fn)
+        if blend_runner is not None and _has_accessor:
             positions: list = []
-            for _attempt, _backoff in enumerate((0.0, 2.0, 4.0)):
-                if _backoff:
-                    time.sleep(_backoff)
-                try:
-                    positions = list(_reconcile_fn(timeout_s=30.0) or [])
-                    _preflight_error: Exception | None = None
-                    break
-                except Exception as exc:  # noqa: BLE001 — retried, then loud
-                    _preflight_error = exc
+            _preflight_error: Exception | None = None
+            try:
+                positions = self._preflight_fetch_positions(self._market_feed)
+            except Exception as exc:  # noqa: BLE001 — retried, then loud
+                _preflight_error = exc
             if _preflight_error is None:
                 logger.info("preflight: %d open position(s) considered", len(positions))
-                # BrokerSpotFeed rows are dicts; normalize to attribute
-                # namespaces so the Position-shaped consumers below (seed /
-                # ladder / rehydrate) work unbranched. Feed objects already
-                # pass through untouched.
-                positions = [
-                    p if not isinstance(p, dict) else SimpleNamespace(**p)
-                    for p in positions
-                ]
                 try:
                     self._seed_existing_positions(positions, blend_runner._sizer)
                 except Exception as exc:
@@ -1039,6 +1069,22 @@ class ForwardTestEngine:
                     )
                 except Exception:  # noqa: BLE001 — rehydration must not kill startup
                     logger.exception("startup rehydration failed (non-fatal)")
+        elif blend_runner is not None:
+            # Card bd99ac11 r2 loud path: a feed with no positions accessor
+            # must never silently pretend the book is empty.
+            _feed_type = type(self._market_feed).__name__
+            logger.warning(
+                "preflight: feed exposes no positions accessor (%s) — sizer "
+                "seed / ladder reconcile / rehydrate SKIPPED; live positions "
+                "UNTRACKED",
+                _feed_type,
+            )
+            try:
+                self._health.preflight_skipped = (
+                    f"{_feed_type}: no reconcile_positions/reconcile accessor"
+                )
+            except Exception:  # noqa: BLE001 — health is best-effort
+                pass
 
         # Sync live balance from cTrader after feed connects (two-balance model)
         if isinstance(self._market_feed, OpenApiSpotFeed):

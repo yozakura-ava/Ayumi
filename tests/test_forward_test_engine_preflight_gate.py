@@ -1,7 +1,11 @@
 """Card bd99ac11 — forward_test_engine start() preflight uses a capability
-gate (callable reconcile_positions), not isinstance(OpenApiSpotFeed).
+gate (callable reconcile_positions OR reconcile), not
+isinstance(OpenApiSpotFeed).
 A duck-typed BrokerSpotFeed-shaped feed must ENTER the preflight block;
-retry/backoff failures are LOUD and skip seed/ladder/rehydrate.
+an OpenApiSpotFeed-shaped feed (reconcile, NOT reconcile_positions) must
+ALSO enter it (r2 regression test for Rin's HIGH); retry/backoff failures
+are LOUD and skip seed/ladder/rehydrate; a feed with neither accessor
+logs a loud UNTRACKED warning and sets the health flag.
 """
 
 from __future__ import annotations
@@ -37,6 +41,28 @@ class _BrokerFeedStub:
 
     def stop(self):
         self.stop_calls += 0  # engine.stop calls feed.stop if wired
+
+    def on_tick(self, cb):
+        pass
+
+
+class _OpenApiFeedStub:
+    """Duck-typed OpenApiSpotFeed shape — reconcile() only, no
+    reconcile_positions (card bd99ac11 r2 regression surface)."""
+
+    def __init__(self, rows=None, exc=None):
+        self.rows = rows if rows is not None else []
+        self.exc = exc
+        self.reconcile_calls = 0
+
+    def reconcile(self, timeout: float = 30.0):
+        self.reconcile_calls += 1
+        if self.exc is not None:
+            raise self.exc
+        return self.rows
+
+    def stop(self):
+        pass
 
     def on_tick(self, cb):
         pass
@@ -91,6 +117,30 @@ def test_preflight_enters_for_broker_feed_capability(
         engine.stop()
 
 
+def test_preflight_enters_for_openapi_reconcile_capability(
+    monkeypatch, caplog
+) -> None:
+    """OpenApiSpotFeed-shaped feed (reconcile, NO reconcile_positions) also
+    enters preflight and its rows reach seed/rehydrate (r2 regression for
+    Rin's HIGH: the r1 gate silently excluded OpenApiSpotFeed)."""
+    feed = _OpenApiFeedStub(rows=_ROWS)
+    engine = _build_engine(monkeypatch, feed)
+    with caplog.at_level(logging.INFO):
+        assert engine.start() is True
+    try:
+        assert feed.reconcile_calls == 1
+        messages = [r.getMessage() for r in caplog.records]
+        assert "preflight: 1 open position(s) considered" in messages
+        engine._seed_existing_positions.assert_called_once()
+        seeded = engine._seed_existing_positions.call_args[0][0]
+        assert len(seeded) == 1
+        assert getattr(seeded[0], "position_id") == 12345
+        engine._rehydrate_startup_positions.assert_called_once()
+        assert "preflight rehydrate: 1 considered" in messages
+    finally:
+        engine.stop()
+
+
 def test_preflight_failure_is_loud_and_skips(monkeypatch, caplog) -> None:
     """Reconcile raising always → 3 attempts, WARNING, seed/rehydrate skipped,
     startup continues."""
@@ -114,13 +164,25 @@ def test_preflight_failure_is_loud_and_skips(monkeypatch, caplog) -> None:
         engine.stop()
 
 
-def test_preflight_skipped_for_feed_without_capability(monkeypatch) -> None:
-    """Feed lacking reconcile_positions → preflight block never entered."""
-    feed = MagicMock(spec=["stop", "is_running", "symbols", "on_tick"])  # no reconcile_positions
+def test_preflight_skipped_for_feed_without_capability(
+    monkeypatch, caplog
+) -> None:
+    """Feed with neither accessor → loud WARNING + health flag, no seed."""
+    feed = MagicMock(spec=["stop", "is_running", "symbols", "on_tick"])
     engine = _build_engine(monkeypatch, feed)
-    assert engine.start() is True
+    with caplog.at_level(logging.WARNING):
+        assert engine.start() is True
     try:
         engine._seed_existing_positions.assert_not_called()
         engine._rehydrate_startup_positions.assert_not_called()
+        warnings = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+        ]
+        assert any(
+            "no positions accessor" in m and "live positions UNTRACKED" in m
+            for m in warnings
+        )
+        assert engine._health.preflight_skipped is not None
+        assert "MagicMock" in engine._health.preflight_skipped
     finally:
         engine.stop()
