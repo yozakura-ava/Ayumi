@@ -59,7 +59,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-WORKSPACE = Path("$AYUMI_ROOT")
+# Card 4efc2be8 carry-in triage: resolve the repo root from this file's
+# layout (tests/unit/<file>.py → parents[2] = repo root) so the static
+# AST checks run in ANY checkout — never a literal "$AYUMI_ROOT".
+WORKSPACE = Path(__file__).resolve().parents[2]
 ENGINE = WORKSPACE / "src" / "forex_bot" / "adapters" / "ctrader" / "forward_test_engine.py"
 
 
@@ -298,8 +301,9 @@ class TestReleaseLateWiring:
             engine._strategy_eval_counts = {}
             engine._strategy_no_signal_counts = {}
             engine._strategy_last_eval = {}
-
-            # Spy on the helper.
+            engine._ladder = None  # carry-in: _register_ladder_position_live guard
+            engine._post_fill_sl_verified = set()  # carry-in: post-fill SL verify
+            engine._post_fill_sl_lock = __import__("threading").Lock()
             helper_calls = []
             engine._register_blend_position_mapping = lambda sig, pid: helper_calls.append((sig, pid))
 
@@ -312,6 +316,13 @@ class TestReleaseLateWiring:
             order.order_id = "late-fill-test-001"
 
             feed = MagicMock()
+            # Carry-in triage (card 4efc2be8): the wiring contract moved to
+            # atomic order-scoped registration when the feed offers it
+            # (register_order_callbacks_atomic first, per-event fallback
+            # otherwise). MagicMock auto-creates the atomic attr, which
+            # silently bypassed register_callback — drop it so this test
+            # exercises the per-event fallback path it was written for.
+            del feed.register_order_callbacks_atomic
             registered_callbacks = {}
 
             def capture_callback(event_name, func):
@@ -535,3 +546,142 @@ class TestRehydrateOpenPositions:
 
         assert result["rebuilt"] == 1
         assert result["errors"] == 1
+
+
+# ---------------------------------------------------------------------------
+# C4 (card 4efc2be8-19d6-45fa-8399-dd91cb6c8a4b): exit-reason classification
+# ---------------------------------------------------------------------------
+
+
+class TestClassifyCloseExitReason:
+    """Classification matrix for classify_close_exit_reason (card 4efc2be8)."""
+
+    def _classify(self, **kw):
+        from forex_bot.forward_test.blend_runner import classify_close_exit_reason
+
+        return classify_close_exit_reason(**kw)
+
+    def test_broker_tp_close_classifies_tp(self):
+        reason, _ = self._classify(
+            exit_price=148.5, entry_price=150.123,
+            sl_price=151.0, tp_price=148.5,
+        )
+        assert reason == "tp"
+
+    def test_broker_sl_close_classifies_sl(self):
+        reason, _ = self._classify(
+            exit_price=151.0, entry_price=150.123,
+            sl_price=151.0, tp_price=148.5,
+        )
+        assert reason == "sl"
+
+    @pytest.mark.parametrize("rung", [1, 2, 3])
+    def test_ladder_rung_close_classifies_ladder_rung_n(self, rung):
+        reason, _ = self._classify(ladder_rung=rung)
+        assert reason == f"ladder_rung_{rung}"
+
+    def test_roster_requested_close_classifies_manual(self):
+        reason, _ = self._classify(manual=True)
+        assert reason == "manual"
+
+    def test_geometry_beats_manual_short_circuit(self):
+        """Card 4efc2be8: the classifier must NOT short-circuit on manual
+        before SL/TP matching — a manual-flagged close that geometrically
+        matches TP still classifies tp."""
+        reason, _ = self._classify(
+            exit_price=148.5, entry_price=150.123,
+            sl_price=151.0, tp_price=148.5, manual=True,
+        )
+        assert reason == "tp"
+
+    def test_genuinely_manual_away_from_levels_stays_manual(self):
+        reason, _ = self._classify(
+            exit_price=149.5, entry_price=150.123,
+            sl_price=151.0, tp_price=148.5, manual=True,
+        )
+        assert reason == "manual"
+
+    def test_close_detail_without_level_is_server_closed(self):
+        reason, _ = self._classify(has_close_detail=True)
+        assert reason == "server-closed"
+
+    def test_unknown_ambiguous_falls_back_to_broker(self):
+        """Card 4efc2be8 AC3: never a silent 'manual'."""
+        reason, _ = self._classify()
+        assert reason == "broker"
+        assert reason != "manual"
+
+    def test_bad_rung_value_is_not_a_ladder_class(self):
+        reason, _ = self._classify(ladder_rung="x", manual=False)
+        assert reason == "broker"
+
+
+class TestClosePositionClassifiesBeforeOnFill:
+    """The close_position seam classifies BEFORE on_fill (card 4efc2be8)."""
+
+    def _runner(self):
+        from types import SimpleNamespace as NS
+
+        from forex_bot.forward_test.blend_runner import BlendForwardTestRunner
+
+        with patch.object(BlendForwardTestRunner, "__init__", return_value=None):
+            runner = BlendForwardTestRunner.__new__(BlendForwardTestRunner)
+        runner._position_id_to_signal_id = {"11": "TTC_123.0"}
+        runner._resolve_registered_signal_id = lambda sid: sid
+        runner._open_positions = {}
+        runner.on_fill = MagicMock()
+        return runner, NS
+
+    def _tracked(self, ns, entry, sl, tp):
+        return {
+            "order": ns(signal=ns(entry_price=entry, stop_loss=sl,
+                                  take_profit=tp), strategy_id="TTC"),
+            "risk_amount": 25.0,
+        }
+
+    def test_tp_close_passes_classified_hint(self):
+        runner, NS = self._runner()
+        runner._open_positions["TTC_123.0"] = self._tracked(NS, 150.123, 151.0, 148.5)
+
+        runner.close_position("11", pnl=12.0, exit_price=148.5)
+
+        kwargs = runner.on_fill.call_args.kwargs
+        assert kwargs["exit_reason_hint"] == "tp"
+
+    def test_sl_close_passes_classified_hint(self):
+        runner, NS = self._runner()
+        runner._open_positions["TTC_123.0"] = self._tracked(NS, 150.123, 151.0, 148.5)
+
+        runner.close_position("11", pnl=None, exit_price=151.0)
+
+        assert runner.on_fill.call_args.kwargs["exit_reason_hint"] == "sl"
+
+    def test_ladder_rung_forwarded(self):
+        runner, NS = self._runner()
+        runner._open_positions["TTC_123.0"] = self._tracked(NS, 150.123, 151.0, 148.5)
+
+        runner.close_position("11", pnl=5.0, exit_price=147.9, ladder_rung=2)
+
+        assert runner.on_fill.call_args.kwargs["exit_reason_hint"] == "ladder_rung_2"
+
+    def test_manual_only_when_explicitly_requested(self):
+        runner, NS = self._runner()
+        runner._open_positions["TTC_123.0"] = self._tracked(NS, 150.123, 151.0, 148.5)
+
+        # Roster-requested: explicit manual hint, away from both levels.
+        runner.close_position("11", pnl=-1.0, exit_price=149.5,
+                              exit_reason_hint="manual")
+        assert runner.on_fill.call_args.kwargs["exit_reason_hint"] == "manual"
+
+        # Broker-side, unknown context: 'broker', NEVER silent 'manual'.
+        runner.close_position("11", pnl=-1.0, exit_price=149.9)
+        assert runner.on_fill.call_args.kwargs["exit_reason_hint"] == "broker"
+
+    def test_unmapped_position_still_classifies_broker(self):
+        runner, _NS = self._runner()
+
+        runner.close_position("99", pnl=None, exit_price=None)
+
+        kwargs = runner.on_fill.call_args.kwargs
+        assert kwargs["position_id"] == "99"
+        assert kwargs["exit_reason_hint"] == "broker"

@@ -5384,6 +5384,7 @@ class ForwardTestEngine:
         # ladder is disabled: with self._ladder None every close falls
         # through to the historical path below.
         ladder = getattr(self, "_ladder", None)
+        _ladder_rung = None  # card 4efc2be8: forwarded to the blend close verdict
         if ladder is not None:
             try:
                 verdict = ladder.resolve_close(
@@ -5402,6 +5403,10 @@ class ForwardTestEngine:
             # Forward the verdict's rung actions as a ONE-SHOT override the
             # blend runner consumes on the next emitted close row.
             if verdict.get("rung_actions"):
+                # Card 4efc2be8: a terminal close resolving a pending rung
+                # classifies ladder_rung_N on the close row.
+                if verdict.get("rung") is not None:
+                    _ladder_rung = verdict.get("rung")
                 _br = getattr(self, "_blend_runner", None)
                 if _br is not None and hasattr(_br, "set_ladder_attribution_override"):
                     try:
@@ -5477,10 +5482,13 @@ class ForwardTestEngine:
             if hasattr(blend_runner, "close_position"):
                 # Card ea7a2d6b (AC1): the wire-verified close price is in
                 # hand — pass it through so the RSI v2 close row carries a
-                # real exit_price instead of an honest-unknown.
+                # real exit_price instead of an honest-unknown. Card
+                # 4efc2be8: the ladder rung verdict rides along so the
+                # blend runner classifies ladder_rung_N BEFORE on_fill.
                 blend_runner.close_position(
                     position_id, pnl,
                     exit_price=getattr(position, "closed_price", None),
+                    ladder_rung=_ladder_rung,
                 )
             elif hasattr(blend_runner, "on_fill"):
                 # Backward-compat: resolve signal_id from engine mapping
