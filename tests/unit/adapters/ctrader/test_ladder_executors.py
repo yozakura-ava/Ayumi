@@ -533,8 +533,9 @@ def test_rehydrate_bad_geometry_falls_back_without_registering():
 
 
 def test_rehydrate_delegates_blend_and_swallows_blend_failure():
-    from forex_bot.adapters.ctrader.ladder import L1_OWNER_CONFIG
     from unittest.mock import MagicMock
+
+    from forex_bot.adapters.ctrader.ladder import L1_OWNER_CONFIG
 
     c = LadderController(L1_OWNER_CONFIG, None, None)
     blend = MagicMock()
