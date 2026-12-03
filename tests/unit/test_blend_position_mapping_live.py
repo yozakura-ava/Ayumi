@@ -694,7 +694,6 @@ class TestClosePositionClassifiesBeforeOnFill:
 
 
 import json
-import os
 
 
 def _c5_runner(tmp_path, store_name="blend_position_context.jsonl"):
@@ -835,8 +834,8 @@ class TestDurablePositionContextJoin:
         store = tmp_path / "blend_position_context.jsonl"
         lines = store.read_text().splitlines()
         assert len(lines) == 7  # wc -l parity
-        assert all(json.loads(l) for l in lines)
-        assert sum(1 for l in lines if l.strip()) == 7
+        assert all(json.loads(line) for line in lines)
+        assert sum(1 for line in lines if line.strip()) == 7
 
     def test_outcome_r_denominator_populated_when_sl_risk_exists(self, tmp_path):
         """AC3: the risk denominator rides the joined context so outcome_r
