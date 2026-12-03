@@ -367,10 +367,16 @@ class LadderController:
         *,
         telemetry: Callable[[dict], None] | None = None,
         persist_hook: Callable[[], None] | None = None,
+        positions_accessor: Callable[[str], float | None] | None = None,
     ):
         self.config = config
         self._slice_closer = slice_closer
         self._sl_amender = sl_amender
+        # Card 68254338 (Phase 5a, council-bound): read-only volume-truth
+        # accessor, ``position_id -> live volume | None``. ``None`` return
+        # (or a raise) means "feed not operational / reconcile unavailable"
+        # and is treated fail-closed: NO fill confirmation, NO re-send.
+        self._positions_accessor = positions_accessor
         # d23d3180: the closer may still be the legacy 2-arg signature
         # (position_id, volume). Detect once; legacy closers are called
         # without the symbol argument.
@@ -400,6 +406,10 @@ class LadderController:
         # (position, rung) per this many seconds, so a fail-closed retry
         # loop at 1 s cadence cannot spam ops channels.
         self._slice_fail_log_ts: dict[tuple[str, int], float] = {}
+        # Card 68254338: one-shot needs_verification decision logging per
+        # (position, rung) — no CRITICAL spam on the fail-closed stay-pending
+        # loop.
+        self._needs_verification_logged: set[tuple[str, int]] = set()
 
     def _log_slice_send_failed(self, state: LadderState, order: "LadderOrder") -> None:
         now = time.monotonic()
@@ -417,6 +427,42 @@ class LadderController:
             "will retry next tick; SL untouched (fail-closed)",
             state.position_id, order.rung_index + 1, order.volume,
         )
+
+    def _log_needs_verification(
+        self, state: LadderState, pending: dict, live_vol: float | None
+    ) -> None:
+        """Card 68254338: log the needs_verification decision ONCE per
+        (position, rung). The decision is volume-truth governed and NEVER
+        authorizes a re-send: unchanged volume keeps the leg pending (the
+        accepted close order may still execute); no volume truth at all
+        stays pending fail-closed."""
+        key = (state.position_id, pending["rung_index"])
+        if key in self._needs_verification_logged:
+            logger.debug(
+                "ladder %s: pending rung %d slice still needs_verification "
+                "(no re-send; volume truth: %s)",
+                state.position_id, pending["rung_index"] + 1,
+                "unavailable" if live_vol is None else f"{live_vol:.4f}",
+            )
+            return
+        self._needs_verification_logged.add(key)
+        logger.critical(
+            "LADDER %s: pending slice rung %d (%.4f) needs_verification — "
+            "aged out without confirmation; volume truth %s; NO re-send "
+            "authorized (fail-closed: unchanged volume keeps the accepted "
+            "close order pending)",
+            state.position_id, pending["rung_index"] + 1, pending["volume"],
+            "unavailable" if live_vol is None
+            else f"shows {live_vol:.4f} (slice not filled)",
+        )
+        self._telemetry({
+            "event": "pending_slice_needs_verification",
+            "position_id": state.position_id,
+            "rung": pending["rung_index"] + 1,
+            "volume": pending["volume"],
+            "live_volume": live_vol,
+            "re_send": False,
+        })
 
     def _persist(self):
         """Best-effort state snapshot for restart idempotency (phase 2d,
@@ -578,6 +624,8 @@ class LadderController:
                                 state.remaining_volume
                                 - float(pending["volume"]) + 1e-9
                             )):
+                        # Card 68254338: route through the shared exactly-once
+                        # confirmation (rung fired, amend armed, volume synced).
                         logger.critical(
                             "ladder reconcile: %s live volume %.4f already "
                             "reflects pending rung %d slice (%.4f) — close "
@@ -585,31 +633,61 @@ class LadderController:
                             pid, live_vol, pending["rung_index"] + 1,
                             pending["volume"],
                         )
-                        state.pending_slice = None
-                        state.rungs_fired.add(pending["rung_index"])
-                        state.rung_actions.append({
-                            "rung": pending["rung_index"] + 1,
-                            "r_multiple": round(
-                                float(pending.get("r_at_fire") or 0.0), 4
-                            ),
-                            "volume_closed": round(float(pending["volume"]), 6),
-                            "sl_before_r": state.sl_r,
-                            "sl_after_r": pending["sl_r"],
-                            "close_reason": pending["close_reason"],
-                        })
-                        state.pending_amend = {
-                            "sl": pending["sl_target"],
-                            "tp": pending["far_tp"],
-                            "sl_r": pending["sl_r"],
-                        }
-                        state.remaining_volume = live_vol
-                        self._telemetry({
-                            "event": "slice_confirmed_reconcile",
-                            "position_id": pid,
-                            "rung": pending["rung_index"] + 1,
-                            "slice_volume": pending["volume"],
-                            "remaining_volume": live_vol,
-                        })
+                        self._confirm_pending_slice(
+                            state, live_vol, source="reconcile_volumes"
+                        )
+                    elif pending is None and live_vol < state.remaining_volume - 1e-9:
+                        # Card 68254338: a volume drop >= a slice volume with
+                        # NO pending_slice is FIRED-RUNG evidence — the slice
+                        # landed and its close event was lost. Mark the rung
+                        # fired (never re-send it) and arm its SL amend.
+                        drop = state.remaining_volume - live_vol
+                        rung_i = self._attribute_drop_to_rung(state, drop)
+                        if rung_i is not None:
+                            rung = self.config.rungs[rung_i]
+                            logger.critical(
+                                "ladder reconcile: %s volume drop %.4f matches "
+                                "unfired rung %d slice — fired-rung evidence "
+                                "(no pending leg); marking fired, NEVER re-sent",
+                                pid, drop, rung_i + 1,
+                            )
+                            state.rungs_fired.add(rung_i)
+                            state.rung_actions.append({
+                                "rung": rung_i + 1,
+                                "r_multiple": 0.0,
+                                "volume_closed": round(drop, 6),
+                                "sl_before_r": state.sl_r,
+                                "sl_after_r": rung.sl_r,
+                                "close_reason": f"ladder_rung_{rung_i + 1}",
+                                "source": "volume_truth_no_pending",
+                            })
+                            state.pending_amend = {
+                                "sl": price_at_r(
+                                    state.entry_price, state.risk_dist,
+                                    state.side, rung.sl_r,
+                                ),
+                                "tp": price_at_r(
+                                    state.entry_price, state.risk_dist,
+                                    state.side, self.config.far_tp_r,
+                                ),
+                                "sl_r": rung.sl_r,
+                            }
+                            state.remaining_volume = live_vol
+                            self._telemetry({
+                                "event": "rung_fired_volume_truth",
+                                "position_id": pid,
+                                "rung": rung_i + 1,
+                                "volume_closed": drop,
+                                "remaining_volume": live_vol,
+                            })
+                        else:
+                            logger.info(
+                                "ladder reconcile: %s remaining %.4f → %.4f "
+                                "(broker; drop %.4f matches no rung — external "
+                                "close)",
+                                pid, state.remaining_volume, live_vol, drop,
+                            )
+                            state.remaining_volume = live_vol
                     else:
                         logger.info(
                             "ladder reconcile: %s remaining %.4f → %.4f (broker)",
@@ -617,6 +695,108 @@ class LadderController:
                         )
                         state.remaining_volume = live_vol
             self._persist()
+
+    def _read_live_volume(self, state: LadderState) -> float | None:
+        """Volume truth read for one position; ``None`` = unavailable
+        (accessor absent, raised, or returned a non-numeric value)."""
+        if self._positions_accessor is None:
+            return None
+        try:
+            vol = self._positions_accessor(state.position_id)
+        except Exception:  # noqa: BLE001 — feed down ⇒ fail-closed pending
+            logger.warning(
+                "ladder %s: positions accessor raised — volume truth "
+                "unavailable (fail-closed: stay pending, no re-send)",
+                state.position_id,
+            )
+            return None
+        try:
+            return float(vol)
+        except (TypeError, ValueError):
+            return None
+
+    def _confirm_pending_slice(
+        self, state: LadderState, live_vol: float | None, *, source: str
+    ) -> str:
+        """Resolve the in-flight pending slice as a CONFIRMED close from
+        volume truth (card 68254338). Marks the rung fired, syncs the
+        remaining volume, and arms the SL amend — EXACTLY ONCE (clearing
+        ``pending_slice`` is the idempotency latch). Returns the verdict
+        kind (CLOSE_PARTIAL / CLOSE_TERMINAL)."""
+        pending = state.pending_slice
+        if pending is None:  # already resolved — never double-fire
+            return CLOSE_PARTIAL
+        state.pending_slice = None
+        state.rungs_fired.add(pending["rung_index"])
+        if live_vol is not None and live_vol > 0:
+            state.remaining_volume = live_vol
+        else:
+            state.remaining_volume = max(
+                0.0, state.remaining_volume - float(pending["volume"])
+            )
+        # SAFETY (a): the rung is FILLED (volume truth seen) — only now is
+        # the SL amend armed.
+        state.pending_amend = {
+            "sl": pending["sl_target"],
+            "tp": pending["far_tp"],
+            "sl_r": pending["sl_r"],
+        }
+        state.rung_actions.append({
+            "rung": pending["rung_index"] + 1,
+            "r_multiple": round(float(pending.get("r_at_fire") or 0.0), 4),
+            "volume_closed": round(float(pending["volume"]), 6),
+            "sl_before_r": state.sl_r,
+            "sl_after_r": pending["sl_r"],
+            "close_reason": pending["close_reason"],
+            "source": source,
+        })
+        kind = (
+            CLOSE_TERMINAL
+            if state.remaining_volume <= 1e-9
+            else CLOSE_PARTIAL
+        )
+        if kind is CLOSE_TERMINAL:
+            self._states.pop(state.position_id, None)
+        self._persist()
+        self._telemetry({
+            "event": "slice_confirmed_volume_truth",
+            "position_id": state.position_id,
+            "rung": pending["rung_index"] + 1,
+            "slice_volume": pending["volume"],
+            "remaining_volume": state.remaining_volume,
+            "source": source,
+        })
+        logger.critical(
+            "ladder %s: pending rung %d slice (%.4f) CONFIRMED by volume "
+            "truth (%s; live=%.4f) — rung fired, amend armed (exactly once)",
+            state.position_id, pending["rung_index"] + 1, pending["volume"],
+            source,
+            live_vol if live_vol is not None else -1.0,
+        )
+        return kind
+
+    def _attribute_drop_to_rung(self, state: LadderState, drop: float) -> int | None:
+        """Match a broker volume drop (no pending_slice — card 68254338) to
+        the lowest unfired rung whose slice volume explains it. Returns the
+        rung index, or ``None`` when no rung matches (external/manual close
+        — plain volume sync, no rung attribution)."""
+        with self._lock:
+            for idx, rung in enumerate(self.config.rungs):
+                if idx in state.rungs_fired:
+                    continue
+                effective_pct = min(1.0, rung.close_pct + state.carried_pct)
+                raw = state.original_volume * effective_pct
+                slice_vol = round_slice_volume(
+                    min(raw, state.remaining_volume), self.config.min_lot
+                )
+                if idx == len(self.config.rungs) - 1 and slice_vol < self.config.min_lot:
+                    slice_vol = state.remaining_volume
+                if slice_vol < self.config.min_lot:
+                    continue  # merged-forward rung produced no slice
+                if abs(slice_vol - drop) <= 1e-6:
+                    return idx
+                return None  # rungs are ordered; first unfired rung must match
+        return None
 
     def rung_actions(self, position_id: str) -> list[dict]:
         """Confirmed rung attribution rows for a position (empty list when
@@ -644,40 +824,50 @@ class LadderController:
         return fired
 
     def _drive_one(self, state: LadderState, bid: float, ask: float) -> LadderOrder | None:
-        # Unconfirmed slice in flight: do NOT re-send (the close event will
-        # confirm it; a re-send would double-close the rung).
+        # ── Unconfirmed slice in flight (card 68254338, Phase 5a) ──
+        # Fill-confirmation authority is VOLUME TRUTH (council-bound): the
+        # per-tick positions-accessor read decides between CONFIRMED close
+        # (volume dropped >= slice volume → rung fired, exactly once) and
+        # STAY PENDING (unchanged volume: the accepted close order may still
+        # execute — re-sending would double-close). A 300s age-out NEVER
+        # authorizes a re-send: it flips the leg to needs_verification and
+        # fails closed (no accessor / unavailable feed ⇒ pending forever,
+        # no second slice).
         if state.pending_slice is not None:
-            # d23d3180: bounded age-out for a slice whose close event never
-            # confirms. Clears the strand loudly; the rung stays unfired so
-            # the normal flow re-drives it (fail-closed re-send, not silent).
-            sent_ts = float(state.pending_slice.get("sent_ts") or 0.0)
-            if sent_ts and (time.time() - sent_ts) > LADDER_PENDING_SLICE_TIMEOUT_S:
-                logger.critical(
-                    "LADDER %s: pending slice rung %d (%.4f) aged out after "
-                    "%.0fs without a close event — clearing pending leg "
-                    "(rung NOT marked fired; re-dispatch possible; verify "
-                    "remaining volume against broker)",
-                    state.position_id, state.pending_slice["rung_index"] + 1,
-                    state.pending_slice["volume"], time.time() - sent_ts,
-                )
-                self._telemetry({
-                    "event": "pending_slice_aged_out",
-                    "position_id": state.position_id,
-                    "rung": state.pending_slice["rung_index"] + 1,
-                    "volume": state.pending_slice["volume"],
-                    "age_s": round(time.time() - sent_ts, 1),
-                })
-                state.pending_slice = None
-                self._persist()
+            pending = state.pending_slice
+            slice_vol = float(pending["volume"])
+            live = self._read_live_volume(state)
+            if live is not None:
+                if live <= 1e-9 or live <= state.remaining_volume - slice_vol + 1e-9:
+                    # Volume truth proves the slice left the position —
+                    # confirm the close (rung fired, amend armed) exactly
+                    # once, even if the close event never arrives.
+                    logger.critical(
+                        "ladder %s: per-tick volume truth %.4f reflects rung %d "
+                        "slice (%.4f) — confirming close (exactly once, no "
+                        "re-send)",
+                        state.position_id, live, pending["rung_index"] + 1,
+                        slice_vol,
+                    )
+                    self._confirm_pending_slice(
+                        state, live, source="per_tick_reconcile"
+                    )
+                    if self._states.get(state.position_id) is not state:
+                        return None  # terminal confirm popped the state
+                    # fall through: pending_amend is now armed and is
+                    # exercised by the amend branch below this tick.
+                else:
+                    # Volume unchanged: slice did NOT leave the position.
+                    # needs_verification keeps the leg pending — NO re-send.
+                    self._log_needs_verification(state, pending, live)
+                    return None
             else:
-                # Fail-closed double-close guard (card 5ffe2472 C3): while a
-                # slice is in flight NO second close/slice may dispatch for
-                # the same position volume — the close event confirms it.
-                logger.debug(
-                    "ladder %s: slice in flight (rung %d) — rung re-dispatch "
-                    "blocked (fail-closed, no double-close)",
-                    state.position_id, state.pending_slice["rung_index"] + 1,
-                )
+                # No volume truth available (accessor absent / feed not
+                # operational): fail-closed — the age-out NEVER authorizes
+                # a re-send, it only flips the leg to needs_verification.
+                sent_ts = float(pending.get("sent_ts") or 0.0)
+                if sent_ts and (time.time() - sent_ts) > LADDER_PENDING_SLICE_TIMEOUT_S:
+                    self._log_needs_verification(state, pending, None)
                 return None
         # Outstanding SL amend first (design §2.3c: slice already closed —
         # the amend is the only outstanding leg; retry until it lands).
@@ -699,6 +889,25 @@ class LadderController:
         if order is None:
             return None
 
+        # Card 68254338: persist the pending leg BEFORE sending the close
+        # (fix the send→persist window — a crash between send and persist
+        # must never lose the in-flight leg and re-fire the rung).
+        state.pending_slice = {
+            "rung_index": order.rung_index,
+            "volume": order.volume,
+            "close_reason": order.close_reason,
+            "sl_target": order.sl_target,
+            "far_tp": order.far_tp,
+            "sl_r": self.config.rungs[order.rung_index].sl_r,
+            # Wall-clock stamp for the needs_verification age-out.
+            "sent_ts": time.time(),
+            "r_at_fire": unrealized_r(
+                state.entry_price, state.risk_dist, state.side,
+                bid if state.side == "long" else ask,
+            ),
+        }
+        self._persist()
+
         sent = False
         if self._slice_closer is not None:
             # d23d3180: carry the registered symbol (may be None on
@@ -709,14 +918,16 @@ class LadderController:
                 ))
             else:  # legacy 2-arg closer
                 sent = bool(self._slice_closer(order.position_id, order.volume))
-        # SAFETY (a): send failed / no executor — state is left COMPLETELY
-        # untouched (rung stays unfired, SL untouched; the amend arms only
-        # on close CONFIRMATION via resolve_close) and the rung retries on
-        # the next tick. The attempted order is still RETURNED as the
+        # SAFETY (a): send failed / no executor — roll the pending leg back
+        # (state returns to pre-send; rung stays unfired, SL untouched; the
+        # amend arms only on close CONFIRMATION) and the rung retries on the
+        # next tick. The attempted order is still RETURNED as the
         # classification signal (AC observability), but a returned order is
-        # NOT a fill — confirmation is exclusively via resolve_close.
-        # CRITICAL log so ops Eyes see the fail-closed retry loop.
+        # NOT a fill — confirmation is exclusively via resolve_close /
+        # volume truth. CRITICAL log so ops Eyes see the fail-closed retry.
         if not sent:
+            state.pending_slice = None
+            self._persist()
             self._log_slice_send_failed(state, order)
             self._telemetry({
                 "event": "slice_send_failed", "position_id": state.position_id,
@@ -724,29 +935,9 @@ class LadderController:
             })
             return order  # attempted, NOT confirmed — state untouched
 
-        # SAFETY (a): the slice is SENT but the rung is NOT treated as
-        # filled yet. The SL amend is armed ONLY when the close event
-        # confirms the slice (resolve_close, pending_slice branch). A send
-        # that the broker accepted but never fills therefore never moves
-        # the stop ahead of a filled rung.
-        state.pending_slice = {
-            "rung_index": order.rung_index,
-            "volume": order.volume,
-            "close_reason": order.close_reason,
-            "sl_target": order.sl_target,
-            "far_tp": order.far_tp,
-            "sl_r": self.config.rungs[order.rung_index].sl_r,
-            # d23d3180: wall-clock stamp for the bounded stale-pending age-out.
-            "sent_ts": time.time(),
-            "r_at_fire": unrealized_r(
-                state.entry_price, state.risk_dist, state.side,
-                bid if state.side == "long" else ask,
-            ),
-        }
-        # Rin M2: persist the in-flight slice IMMEDIATELY at send time — a
-        # crash before the fill event must still see the pending leg on
-        # restore (no re-fire, no double-close).
-        self._persist()
+        # Rin M2: the in-flight slice was persisted BEFORE the send; the
+        # durable pending leg means a crash before the fill event still
+        # sees it on restore (no re-fire, no double-close).
         self._telemetry({
             "event": "slice_sent", "position_id": state.position_id,
             "rung": order.rung_index + 1, "volume": order.volume,
