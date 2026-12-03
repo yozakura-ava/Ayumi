@@ -1718,8 +1718,53 @@ class ForwardTestEngine:
             amender = getattr(feed, "amend_sl_tp", None)
             if amender is None:
                 return False
+            # c25adf0c (d23d3180 pattern): the pid may be rehydrated — no
+            # order event this run — so the feed has no tracked symbol.
+            # ONE read-only reconcile lookup for this pid; on empty/placeholder
+            # symbol or lookup failure: fail closed LOUD, retry next tick.
+            symbol: str | None = None
+            direction = None
+            _tracked = getattr(feed, "_tracked_positions", None)
+            if isinstance(_tracked, dict):
+                try:
+                    _key = int(position_id)
+                except (TypeError, ValueError):
+                    _key = None
+                if _key is not None:
+                    entry = _tracked.get(_key) or {}
+                    known = str(entry.get("symbol") or "").strip()
+                    if known and not known.isdigit():
+                        symbol = known
+                        direction = entry.get("direction")
+            if symbol is None:
+                try:
+                    for row in (feed.reconcile_positions() or []):
+                        if str(row.get("position_id")) == str(position_id):
+                            row_sym = str(row.get("symbol") or "").strip()
+                            if (row_sym and not row_sym.isdigit()
+                                    and not row_sym.upper().startswith("SYMBOL_")):
+                                symbol = row_sym
+                                direction = row.get("direction")
+                            break
+                except Exception:  # noqa: BLE001 — lookup failure retries next tick
+                    logger.exception(
+                        "ladder SL amend symbol lookup failed for %s", position_id
+                    )
+            if not symbol:
+                logger.critical(
+                    "ladder SL amend for %s (sl=%s tp=%s): symbol UNKNOWN "
+                    "after lookup — fail-closed, no amend sent (will retry "
+                    "next tick)",
+                    position_id, sl, tp,
+                )
+                return False
             try:
-                return bool(amender(position_id, sl, tp))
+                return bool(
+                    amender(
+                        position_id, sl, tp,
+                        symbol=symbol, direction=direction,
+                    )
+                )
             except Exception:  # noqa: BLE001 — failed amend retries next tick
                 logger.exception("ladder SL amend failed for %s", position_id)
                 return False

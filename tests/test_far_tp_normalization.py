@@ -21,6 +21,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_PROJECT_ROOT / "src" / "forex_bot"))
 sys.path.insert(0, str(_PROJECT_ROOT / "scripts"))
@@ -254,3 +256,67 @@ def test_g_tiering_off_pass_never_runs(monkeypatch, caplog) -> None:
     assert not any(
         "far-tp normalization" in r.getMessage() for r in caplog.records
     )
+
+
+# ── card c25adf0c: rehydrated far-TP amend through the REAL adapter ───────
+
+
+def test_rehydrated_row_far_tp_amend_reaches_ipc_with_resolved_symbol(
+    monkeypatch, tmp_path
+) -> None:
+    """Rehydrated ladder-tracked pid (no order event this process run →
+    empty _tracked_positions): the far-TP amend must still reach broker IPC
+    with the symbol resolved via ONE reconcile lookup and ref_price from
+    the real tick (c25adf0c _sl_amender + amend seeding)."""
+    from unittest.mock import MagicMock
+
+    from adapters.ctrader.broker_feed_adapter import BrokerSpotFeed
+
+    feed = BrokerSpotFeed(
+        symbols=["EURUSD"],
+        account_id=42,
+        client_factory=lambda **_kw: MagicMock(),
+    )
+    feed._client = MagicMock()
+    feed._client.request.return_value = {"status": "submitted", "error_code": None}
+    feed.get_tick = lambda name: SimpleNamespace(bid=ENTRY, ask=ENTRY + 0.0003)
+    reconcile_calls = []
+    _row_dict = _row(price_at_r(ENTRY, RISK, "long", 1.0))  # broker TP at +1R
+
+    def _reconcile():
+        reconcile_calls.append(1)
+        return [_row_dict]
+
+    feed.reconcile_positions = _reconcile
+
+    cfg = _launcher.ForwardTestConfig(
+        live_mode=False,
+        broker_feed=True,
+        ladder_variant="L2",
+        ladder_executors_enabled=True,
+        ladder_state_path=str(tmp_path / "ladder_state.json"),
+    )
+    engine = _launcher.BlendForwardTestEngine(config=cfg, strategies=[])
+    engine._market_feed = feed
+    engine._blend_runner = None
+    engine._setup_ladder()  # production wiring: _ladder_amend_executor = _sl_amender
+    # Rehydrated registration: NO symbol kwarg (old-schema restore shape).
+    engine._ladder.register(PID, ENTRY, RISK, "long", VOL)
+    assert not feed._tracked_positions, "rehydrated pid has no tracked entry"
+
+    engine._normalize_tracked_far_tp([SimpleNamespace(**_row_dict)])
+
+    assert len(reconcile_calls) == 1  # exactly ONE lookup for this pid
+    args, kwargs = feed._client.request.call_args
+    assert args[0] == "amend-position"
+    params = args[1]
+    assert params["position_id"] == int(PID)
+    assert params["tp"] == pytest.approx(FAR_TP)
+    assert params["sl"] == pytest.approx(SL)          # SL unchanged
+    assert params["ref_price"] == pytest.approx(ENTRY)  # bid — long
+    assert kwargs.get("timeout_s") == 25.0
+    # the amend seeded the tracked entry for subsequent amends/slices
+    seeded = feed._tracked_positions[int(PID)]
+    assert seeded["symbol"] == "EURUSD"
+    assert seeded["direction"] == "long"
+    assert seeded["order_id"] == "amend-seed-12345"

@@ -13,6 +13,7 @@ FAILED' CRITICAL is rate-limited per (position, rung).
 from __future__ import annotations
 
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -266,3 +267,214 @@ def test_slice_send_failed_critical_rate_limited(tmp_path, caplog):
         if r.levelno == logging.CRITICAL and r.name == "adapters.ctrader.ladder"
     ]
     assert len(criticals) == 1  # 5 retries → exactly one CRITICAL burst
+
+
+# ── card c25adf0c: ladder SL amend live path (rehydrated pids) ────────────
+
+
+class _RecordingLock:
+    """Wraps a real lock; records acquire/release so tests can prove the
+    seed happens under the feed lock (not _amend_lock)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.events: list[str] = []
+
+    def __enter__(self):
+        self._lock.acquire()
+        self.events.append("enter")
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+        self.events.append("exit")
+        return False
+
+
+class _AmendFeed(_FakeFeed):
+    """_FakeFeed + an amend_sl_tp surface for the engine's _sl_amender."""
+
+    def __init__(self, positions_rows=None, tracked=None):
+        super().__init__(positions_rows)
+        self.amend_calls: list[tuple] = []
+        self.reconcile_count = 0
+        self._tracked_positions = tracked  # None → getattr miss in the amender
+
+    def amend_sl_tp(self, position_id, sl, tp, symbol=None, direction=None):
+        self.amend_calls.append(
+            (str(position_id), float(sl), float(tp), symbol, direction)
+        )
+        return True
+
+    def reconcile_positions(self):
+        self.reconcile_count += 1
+        return self.positions_rows
+
+
+def _amend_engine(tmp_path, feed):
+    eng = _make_engine(tmp_path, feed)
+    eng._setup_ladder()
+    return eng
+
+
+def test_amend_rehydrated_pid_reaches_ipc_with_resolved_symbol(tmp_path):
+    """Amend-side twin of test_rung_fire_symbol_none_resolves_via_one_lookup:
+    a rehydrated pid (no order event, no tracked entry) still reaches IPC
+    with the symbol resolved via ONE reconcile lookup."""
+    feed = _AmendFeed(
+        positions_rows=[
+            {"position_id": 777, "symbol": "EURUSD", "direction": "long"}
+        ]
+    )
+    eng = _amend_engine(tmp_path, feed)
+    assert eng._ladder_amend_executor("777", 2000.0, 2100.0) is True
+    assert feed.amend_calls == [("777", 2000.0, 2100.0, "EURUSD", "long")]
+    assert feed.reconcile_count == 1  # exactly ONE lookup
+
+
+def test_amend_known_tracked_pid_skips_reconcile_lookup(tmp_path):
+    """When the feed already tracks the pid, the amender must NOT burn a
+    reconcile IPC — it uses the tracked symbol/direction."""
+    feed = _AmendFeed(
+        positions_rows=[{"position_id": 777, "symbol": "WRONG", "direction": "x"}],
+        tracked={777: {"symbol": "XAUUSD", "direction": "long"}},
+    )
+    eng = _amend_engine(tmp_path, feed)
+    assert eng._ladder_amend_executor("777", 2000.0, 2100.0) is True
+    assert feed.reconcile_count == 0
+    assert feed.amend_calls == [("777", 2000.0, 2100.0, "XAUUSD", "long")]
+
+
+def test_amend_lookup_empty_fails_closed_loud(tmp_path, caplog):
+    import logging
+
+    feed = _AmendFeed(positions_rows=[])
+    eng = _amend_engine(tmp_path, feed)
+    with caplog.at_level(logging.CRITICAL, logger="adapters.ctrader.forward_test_engine"):
+        assert eng._ladder_amend_executor("777", 2000.0, 2100.0) is False
+    assert feed.amend_calls == [], "no amend IPC without a resolved symbol"
+    assert any(
+        "symbol UNKNOWN" in r.message and r.levelno == logging.CRITICAL
+        for r in caplog.records
+    )
+
+
+def test_amend_placeholder_row_symbol_fails_closed(tmp_path, caplog):
+    import logging
+
+    feed = _AmendFeed(
+        positions_rows=[{"position_id": 777, "symbol": "4", "direction": "long"}]
+    )
+    eng = _amend_engine(tmp_path, feed)
+    with caplog.at_level(logging.CRITICAL, logger="adapters.ctrader.forward_test_engine"):
+        assert eng._ladder_amend_executor("777", 2000.0, 2100.0) is False
+    assert feed.amend_calls == []
+    assert any("symbol UNKNOWN" in r.message for r in caplog.records)
+
+
+def test_amend_reconcile_failure_fails_closed(tmp_path, caplog):
+    import logging
+
+    feed = _AmendFeed(positions_rows=[{"position_id": 777, "symbol": "EURUSD"}])
+
+    def _boom():
+        raise RuntimeError("reconcile IPC down")
+
+    feed.reconcile_positions = _boom
+    eng = _amend_engine(tmp_path, feed)
+    with caplog.at_level(logging.ERROR, logger="adapters.ctrader.forward_test_engine"):
+        assert eng._ladder_amend_executor("777", 2000.0, 2100.0) is False
+    assert feed.amend_calls == []
+    assert any("symbol lookup failed" in r.message for r in caplog.records)
+
+
+# ── card c25adf0c: BrokerSpotFeed.amend_sl_tp seeding surface ─────────────
+
+
+def test_amend_sl_tp_symbol_kwarg_seeds_tracked_and_reaches_ipc():
+    import logging
+
+    feed = _make_feed()
+    feed._client.request.return_value = {"status": "submitted", "error_code": None}
+    feed.get_tick = lambda name: types.SimpleNamespace(bid=2000.0, ask=2000.5)
+    lock = _RecordingLock()
+    feed._lock = lock
+    ok = feed.amend_sl_tp(
+        12345, 2000.0, 2100.0,
+        symbol="EURUSD", direction="long", symbol_id=99,
+    )
+    assert ok is True
+    args, kwargs = feed._client.request.call_args
+    assert args[0] == "amend-position"
+    params = args[1]
+    assert params["position_id"] == 12345
+    assert params["ref_price"] == pytest.approx(2000.0)  # bid — long
+    assert params["sl"] == pytest.approx(2000.0)
+    assert params["tp"] == pytest.approx(2100.0)
+    assert kwargs.get("timeout_s") == 25.0
+    # seeded under the feed lock
+    seeded = feed._tracked_positions[12345]
+    assert seeded["symbol"] == "EURUSD"
+    assert seeded["direction"] == "long"
+    assert seeded["order_id"] == "amend-seed-12345"
+    assert seeded["opened_monotonic"] <= time.monotonic() - 100.0
+    assert "enter" in lock.events, "seed must acquire self._lock"
+
+
+def test_amend_sl_tp_placeholder_symbol_never_seeded():
+    feed = _make_feed()
+    feed._client.request.return_value = {"status": "submitted", "error_code": None}
+    feed.get_tick = lambda name: types.SimpleNamespace(bid=2000.0, ask=2000.5)
+    for placeholder in ("4", "SYMBOL_4", ""):
+        assert feed.amend_sl_tp(12345, 2000.0, 2100.0, symbol=placeholder) is False
+    assert 12345 not in feed._tracked_positions
+    assert feed._client.request.call_count == 0, "no wire send on placeholder"
+
+
+def test_amend_sl_tp_no_symbol_kwarg_keeps_fail_closed_refusal(caplog):
+    import logging
+
+    feed = _make_feed()
+    feed.get_tick = lambda name: types.SimpleNamespace(bid=2000.0, ask=2000.5)
+    with caplog.at_level(logging.ERROR, logger="adapters.ctrader.broker_feed_adapter"):
+        assert feed.amend_sl_tp(12345, 2000.0, 2100.0) is False
+    assert feed._client.request.call_count == 0
+    assert any("no ref price" in r.message for r in caplog.records)
+
+
+def test_amend_sl_tp_symbol_id_kwarg_accepted_alone():
+    """Existing callers (forward_test_engine :3235/:4136, position_monitor
+    :485) forward symbol_id=... — accepted and ignored, no TypeError."""
+    feed = _make_feed()
+    feed._client.request.return_value = {"status": "submitted", "error_code": None}
+    feed._tracked_positions[12345] = {
+        "symbol": "EURUSD", "direction": "long",
+        "opened_monotonic": time.monotonic() - 120.0,
+    }
+    feed.get_tick = lambda name: types.SimpleNamespace(bid=2000.0, ask=2000.5)
+    assert feed.amend_sl_tp(12345, 2000.0, 2100.0, symbol_id=99) is True
+
+
+# ── card c25adf0c: mid-restart re-track seam (unchanged, pinned) ──────────
+
+
+def test_partial_close_setrack_seeds_symbol_mid_restart(tmp_path):
+    """The partial-close re-track seam (forward_test_engine :5840-5858)
+    still seeds _tracked_positions with the position's symbol — the
+    mid-restart origin of the matrix."""
+    eng, controller, _fake = _rung_ready_controller(tmp_path)
+    fired = eng._ladder.on_tick({"777": (2005.0, 2005.2)})
+    assert len(fired) == 1
+    # swap in a REAL tracked surface (no order event this process run)
+    real_feed = _make_feed()
+    eng._market_feed = real_feed
+    position = types.SimpleNamespace(
+        position_id="777", volume=None, symbol="XAUUSD",
+        entry_price=2000.0, closed_pnl=0.0, direction="long",
+    )
+    eng._on_position_closed(position)
+    seeded = real_feed._tracked_positions.get(777)
+    assert seeded is not None
+    assert seeded["symbol"] == "XAUUSD"
+    assert seeded["order_id"] == "ladder-partial-777"
+    assert seeded["opened_monotonic"] <= time.monotonic() - 100.0
