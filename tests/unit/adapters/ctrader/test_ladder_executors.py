@@ -587,8 +587,9 @@ def _c3_signal(entry=100.0, sl=99.0, tp1=101.0, direction="long"):
 
 
 def _c3_engine(ladder_variant=None, ladder=True):
-    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine
     from unittest.mock import MagicMock
+
+    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine
     with patch.object(ForwardTestEngine, "__init__", return_value=None):
         engine = ForwardTestEngine.__new__(ForwardTestEngine)
     engine._config = ForwardTestConfig(ladder_variant=ladder_variant)
