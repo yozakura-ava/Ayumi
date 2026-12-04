@@ -89,6 +89,16 @@ AMEND_REJECT_SURRENDER_N = 3
 #: path governs instead.
 AMEND_REFUSED_TICK_FRESH_S = 5.0
 
+# Card 1e954c2e (far-TP gate A): per-trade E1+E2+E3 gate. A DEFERRED
+# (not-yet-granted) position is rechecked against broker truth at most
+# once per this many seconds (amortized per-tick recheck — the row reader
+# is a blocking reconcile IPC round trip; do not spend one per tick per
+# deferred position). Promotion needs TWO consecutive clean E2 reads; any
+# unknown/mismatching read resets the streak, so a single transient empty
+# read NEVER promotes.
+LADDER_GATE_RECHECK_MIN_INTERVAL_S = 5.0
+LADDER_GATE_PROMOTE_READS = 2
+
 # ── Config ─────────────────────────────────────────────────────────────────
 
 
@@ -259,6 +269,19 @@ class LadderState:
     # is tagged re_send=True / source='age_out_verified' and may NEVER be
     # cleared again (one re-send per leg, hard cap).
     re_send_rungs: set[int] = field(default_factory=set)
+    # Card 1e954c2e (far-TP gate A): per-trade E1+E2+E3 evidence gate.
+    # False = fail-closed DEFERRED — the tick drive skips the rung/SL
+    # machinery for this position entirely until the E2 recheck promotes
+    # it (two consecutive clean broker-truth reads). Default True keeps
+    # every pre-gate caller (register() without gate evidence, old
+    # persisted snapshots) byte-identical in behavior.
+    ladder_managed: bool = True
+    # Consecutive clean E2 recheck reads (promotion counter; reset by any
+    # unknown/mismatching read).
+    gate_e2_clean_reads: int = 0
+    # Last E2 recheck wall-clock stamp (amortization only; transient —
+    # not persisted, a restore rechecks immediately on its first tick).
+    last_gate_recheck_ts: float | None = None
     # Rung attribution ledger (card 42c968e7 phase 2d, AC3): one row per
     # CONFIRMED rung action — {rung, r_multiple, volume_closed,
     # sl_before_r, sl_after_r, ts}. Rides on the terminal tft_trade_v1 row.
@@ -426,6 +449,11 @@ class LadderController:
         # unchanged span and the age-out without sleeps).
         time_fn: Callable[[], float] | None = None,
         tick_ts_fn: Callable[[], float | None] | None = None,
+        # Card 1e954c2e (far-TP gate A): broker-truth row reader,
+        # ``position_id -> reconcile_positions row dict | None``. ``None``
+        # return (or a raise) means E2-unknown and is fail-closed: a
+        # DEFERRED position stays deferred (the streak resets).
+        gate_row_reader: Callable[[str], dict | None] | None = None,
     ):
         self.config = config
         self._time_fn = time_fn or time.time
@@ -475,6 +503,108 @@ class LadderController:
         # in tests; the timer path and the fresh-ref path are both driven).
         self._time_fn = time_fn or time.time
         self._tick_ts_fn = tick_ts_fn
+        # Card 1e954c2e: E2 recheck reader + one-shot DEFERRED log dedupe
+        # per (position, reason) — the fail-closed stay-deferred loop must
+        # not spam ops channels per tick.
+        self._gate_row_reader = gate_row_reader
+        self._gate_deferred_logged: set[tuple[str, str]] = set()
+
+    def _log_gate_deferred(self, state: LadderState, reason: str) -> None:
+        """Card 1e954c2e: LOUD-once DEFERRED log per (position, reason);
+        DEBUG afterwards. Never raises into the drive."""
+        key = (state.position_id, reason)
+        if key in self._gate_deferred_logged:
+            logger.debug(
+                "ladder gate: DEFERRED pid=%s reason=%s (repeat suppressed)",
+                state.position_id, reason,
+            )
+            return
+        self._gate_deferred_logged.add(key)
+        logger.warning(
+            "ladder gate: DEFERRED pid=%s reason=%s (fail-closed: tracked, "
+            "not managed — no slices, no SL amends until E2 clears)",
+            state.position_id, reason,
+        )
+        self._telemetry({
+            "event": "ladder_gate_deferred",
+            "position_id": state.position_id,
+            "reason": reason,
+        })
+
+    def _gate_recheck_locked(self, state: LadderState) -> None:
+        """Card 1e954c2e: amortized E2 recheck for a DEFERRED position.
+
+        Promotion: TWO consecutive clean E2 reads — reconcile row present
+        for the pid, symbol resolved (not a ``SYMBOL_<id>`` placeholder),
+        broker TP within ``0.5 × risk_dist`` of far_tp — observed across
+        rechecks. ANY unknown read (empty read, missing row, placeholder,
+        non-numeric TP) or a mismatching TP resets the streak, so a single
+        transient empty read never promotes. Caller holds ``self._lock``.
+        """
+        now = self._time_fn()
+        last = state.last_gate_recheck_ts
+        if last is not None and (now - float(last)) < LADDER_GATE_RECHECK_MIN_INTERVAL_S:
+            return  # amortized: at most one IPC round trip per window
+        state.last_gate_recheck_ts = now
+        row = None
+        if self._gate_row_reader is not None:
+            try:
+                row = self._gate_row_reader(state.position_id)
+            except Exception:  # noqa: BLE001 — feed down ⇒ fail-closed
+                logger.warning(
+                    "ladder gate: E2 recheck read raised for %s (fail-closed)",
+                    state.position_id,
+                )
+                row = None
+        if not isinstance(row, dict):
+            state.gate_e2_clean_reads = 0
+            self._log_gate_deferred(state, "e2_unknown_recheck")
+            return
+        symbol = row.get("symbol")
+        if symbol is not None and str(symbol).startswith("SYMBOL_"):
+            # a1407a58: placeholder rows carry no usable per-symbol truth;
+            # Option B stays PAPER-ONLY — this gate is per-trade (Option A).
+            state.gate_e2_clean_reads = 0
+            self._log_gate_deferred(state, "e2_placeholder_row")
+            return
+        far_tp = price_at_r(
+            state.entry_price, state.risk_dist, state.side, self.config.far_tp_r
+        )
+        tolerance = 0.5 * state.risk_dist
+        tp_raw = row.get("take_profit")
+        try:
+            broker_tp = float(str(tp_raw).strip()) if tp_raw is not None else None
+        except (TypeError, ValueError):
+            state.gate_e2_clean_reads = 0
+            self._log_gate_deferred(state, "e2_non_numeric_tp")
+            return
+        if broker_tp is None or abs(broker_tp - far_tp) > tolerance:
+            state.gate_e2_clean_reads = 0
+            self._log_gate_deferred(state, "e2_mismatch_recheck")
+            return
+        state.gate_e2_clean_reads += 1
+        if state.gate_e2_clean_reads >= LADDER_GATE_PROMOTE_READS:
+            state.ladder_managed = True
+            state.gate_e2_clean_reads = 0
+            self._persist()
+            logger.info(
+                "ladder gate: GRANTED pid=%s far_tp=%.5f broker_tp=%.5f "
+                "(two consecutive clean E2 reads — ladder management active)",
+                state.position_id, far_tp, broker_tp,
+            )
+            self._telemetry({
+                "event": "ladder_gate_granted",
+                "position_id": state.position_id,
+                "far_tp": far_tp,
+                "broker_tp": broker_tp,
+            })
+        else:
+            logger.info(
+                "ladder gate: clean E2 recheck read %d/%d for %s "
+                "(broker_tp=%.5f) — still DEFERRED until the streak holds",
+                state.gate_e2_clean_reads, LADDER_GATE_PROMOTE_READS,
+                state.position_id, broker_tp,
+            )
 
     def _log_slice_send_failed(self, state: LadderState, order: "LadderOrder") -> None:
         now = time.monotonic()
@@ -620,7 +750,9 @@ class LadderController:
     # ── registration ──
     def register(self, position_id: str, entry_price: float, risk_dist: float,
                  side: str, volume: float,
-                 symbol: str | None = None) -> LadderState:
+                 symbol: str | None = None,
+                 ladder_managed: bool = True,
+                 gate_e2_clean_reads: int = 0) -> LadderState:
         side = side.lower()
         if side not in ("long", "short"):
             raise ValueError(f"side must be long/short, got {side!r}")
@@ -632,6 +764,8 @@ class LadderController:
             original_volume=float(volume),
             remaining_volume=float(volume),
             symbol=str(symbol) if symbol else None,
+            ladder_managed=bool(ladder_managed),
+            gate_e2_clean_reads=int(gate_e2_clean_reads),
         )
         with self._lock:
             self._states[str(position_id)] = state
@@ -674,6 +808,10 @@ class LadderController:
                     # snapshot so restarts are idempotent.
                     "first_absent_ts": s.first_absent_ts,
                     "re_send_rungs": sorted(s.re_send_rungs),
+                    # Card 1e954c2e: gate verdict rides the snapshot so a
+                    # restart is idempotent (old snapshots default True).
+                    "ladder_managed": s.ladder_managed,
+                    "gate_e2_clean_reads": s.gate_e2_clean_reads,
                 })
             return out
 
@@ -737,6 +875,12 @@ class LadderController:
                         ),
                         re_send_rungs=set(
                             int(i) for i in snap.get("re_send_rungs", [])
+                        ),
+                        # Card 1e954c2e: pre-gate snapshots carry neither
+                        # key → managed=True, streak 0 (backward compat).
+                        ladder_managed=bool(snap.get("ladder_managed", True)),
+                        gate_e2_clean_reads=int(
+                            snap.get("gate_e2_clean_reads", 0) or 0
                         ),
                     )
                 except (KeyError, TypeError, ValueError):
@@ -1086,6 +1230,14 @@ class LadderController:
     def _drive_one_locked(
         self, state: LadderState, bid: float, ask: float
     ) -> LadderOrder | None:
+        # Card 1e954c2e (far-TP gate A): fail-closed tick enforcement — a
+        # DEFERRED (not-yet-granted) position NEVER reaches the rung / SL
+        # amend machinery below. The amortized E2 recheck may promote it;
+        # a freshly GRANTED state drives normally on this same tick.
+        if not state.ladder_managed:
+            self._gate_recheck_locked(state)
+            if not state.ladder_managed:
+                return None
         # ── Unconfirmed slice in flight (card 68254338, Phase 5a) ──
         # Fill-confirmation authority is VOLUME TRUTH (council-bound): the
         # per-tick positions-accessor read decides between CONFIRMED close
@@ -1484,6 +1636,7 @@ class LadderController:
                     return {"kind": CLOSE_TERMINAL,
                             "slice_volume": close_volume,
                             "rung": pending["rung_index"], "managed": True,
+                            "gate_granted": state.ladder_managed,
                             "rung_actions": actions}
                 state.pending_slice = None
                 state.rungs_fired.add(pending["rung_index"])
@@ -1523,10 +1676,12 @@ class LadderController:
                     return {"kind": CLOSE_TERMINAL,
                             "slice_volume": pending["volume"],
                             "rung": pending["rung_index"], "managed": True,
+                            "gate_granted": True,
                             "rung_actions": actions}
                 return {"kind": CLOSE_PARTIAL,
                         "slice_volume": pending["volume"],
                         "rung": pending["rung_index"], "managed": True,
+                        "gate_granted": True,
                         "rung_actions": list(state.rung_actions)}
 
             kind = classify_close(close_volume, state.remaining_volume)
@@ -1539,10 +1694,12 @@ class LadderController:
                 self._telemetry({
                     "event": "terminal_close", "position_id": pid,
                     "close_volume": close_volume,
+                    "gate_granted": state.ladder_managed,
                     "rungs_fired": sorted(state.rungs_fired),
                 })
                 return {"kind": CLOSE_TERMINAL, "slice_volume": close_volume,
                         "rung": None, "managed": True,
+                        "gate_granted": state.ladder_managed,
                         "rung_actions": actions}
             # Unsolicited partial close (manual slice outside the ladder):
             # track the volume but do NOT release the slot mid-trade.
