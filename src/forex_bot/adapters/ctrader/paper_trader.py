@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Optional
 # Phase 0 forward-test diagnostics — see signal_engine/signal_stats.py
 from signal_engine.signal_stats import SignalRecord, SignalStatsRecorder
 
-from .kill_switch import KillSwitchManager
+from .kill_switch import DEFAULT_STATE_DIR, KillSwitchManager
 from .models import CTraderTradeSignal, Order, Position, TradeDirection
 from .order_manager import OrderExecutionResult, OrderManager, PositionSizeConfig
 from .risk_guard import FTMOConfig, RiskGuard
@@ -53,6 +53,12 @@ class PaperTrader:
         api_client: Optional["cTraderAPIClient"] = None,
         state_path: str | None = None,
         stats_log_path: str | None = None,
+        # Card d3bf8456 (owner ruling 2026-12-03): per-roster kill switch
+        # arming. Default False = today's behavior (activations
+        # suppressed); engine forwards the roster config so paper trader
+        # and risk guard stay consistent with the engine's manager.
+        kill_switch_enforce: bool = False,
+        kill_switch_state_dir: str | None = None,
     ):
         self._ftmo_config = ftmo_config or FTMOConfig()
         self._position_config = position_config or PositionSizeConfig()
@@ -63,6 +69,8 @@ class PaperTrader:
             self._ftmo_config,
             starting_balance,
             state_path=state_path or "data/state/risk_guard_state.json",
+            kill_switch_enforce=kill_switch_enforce,
+            kill_switch_state_dir=kill_switch_state_dir,
         )
         self._starting_balance = starting_balance
         self._current_balance = starting_balance
@@ -72,7 +80,12 @@ class PaperTrader:
         self._callbacks: list[tuple[str, Callable]] = []
         self._running = False
         self._last_update: datetime | None = None
-        self._kill_switch = KillSwitchManager()
+        self._kill_switch_enforce = kill_switch_enforce
+        self._kill_switch_state_dir = kill_switch_state_dir
+        self._kill_switch = KillSwitchManager(
+            state_dir=kill_switch_state_dir or DEFAULT_STATE_DIR,
+            disabled=not kill_switch_enforce,
+        )
         # Phase 0: lazy-initialised signal-stats recorder and the
         # position_id -> signal_id correlation map. Populated when a
         # trade opens, consumed when the position closes.

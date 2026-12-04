@@ -30,6 +30,17 @@ starting_balance: 10000.0
 # Card 42c968e7 arm (owner GO 2026-12-01 14:10Z): L1 scaled-exit ladder —
 # 50% close @+1R (SL->entry), 25% @+3R (SL->+1R), tail TP +5R.
 ladder_variant: L1
+# Card d3bf8456 (owner ruling 2026-12-03 22:26Z: slot B follows FTMO risk
+# rules; slot A research roster stays disabled): ARM the kill switch on
+# this roster. Activations (ftmo_daily_loss_limit / ftmo_total_drawdown
+# trips from risk_guard) are live no-ops; see the runbook's kill-switch
+# trip-behaviour section for exactly what an armed trip does.
+kill_switch_enforce: true
+# REQUIRED when kill_switch_enforce is true (fail-loud in the runner):
+# ABSOLUTE per-roster state dir so slot A and slot B can never share
+# global.state and cross-kill. Path is under the slot-B service root the
+# port card (07525fa6) will deploy to; nothing is created before deploy.
+kill_switch_state_dir: /home/ava-agent/services/ayumi-engine-slot-b/data/kill_switches/slot-b
 strategies:
   - candidate_id: kz-adx-m5-usdjpy-rnd20261107-47
     family: killzone_adx_grid_v5
