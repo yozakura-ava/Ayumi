@@ -2078,6 +2078,27 @@ class ForwardTestEngine:
             # above still return None (feed down ⇒ fail-closed).
             return 0.0
 
+        def _gate_row_reader(position_id: str) -> dict | None:
+            feed = getattr(self, "_market_feed", None)
+            if feed is None:
+                return None
+            fn = getattr(feed, "reconcile_positions", None)
+            if not callable(fn):
+                return None
+            try:
+                rows = list(fn() or [])
+            except Exception:  # noqa: BLE001 — feed down ⇒ fail-closed
+                logger.warning(
+                    "ladder gate row read failed for %s (fail-closed)",
+                    position_id,
+                )
+                return None
+            for row in rows:
+                if (isinstance(row, dict)
+                        and str(row.get("position_id", "")) == str(position_id)):
+                    return row
+            return None
+
         self._ladder = LadderController(
             ladder_config,
             _slice_closer if self._config.ladder_executors_enabled else None,
@@ -2086,6 +2107,14 @@ class ForwardTestEngine:
             persist_hook=self._persist_ladder_state,
             positions_accessor=(
                 _live_position_volume if self._config.ladder_executors_enabled else None
+            ),
+            # Card 1e954c2e (far-TP gate A): broker-truth row reader for the
+            # deferred-position E2 recheck. Same sanctioned reconcile IPC
+            # class the startup preflight / volume accessor use. Returns the
+            # reconcile_positions row dict for the pid, or None (empty read,
+            # missing row, feed down ⇒ E2-unknown, fail-closed).
+            gate_row_reader=(
+                _gate_row_reader if self._config.ladder_executors_enabled else None
             ),
         )
         self._reach_gate = ReachGateShadow()  # shadow: never gates (§6.5)
@@ -2103,6 +2132,11 @@ class ForwardTestEngine:
         # startup far-tp normalization pass (None when executors disabled).
         self._ladder_amend_executor = (
             _sl_amender if self._config.ladder_executors_enabled else None
+        )
+        # Card 1e954c2e: keep the gate row reader reachable for the
+        # registration-time E2 evaluation (None when executors disabled).
+        self._ladder_gate_row_reader = (
+            _gate_row_reader if self._config.ladder_executors_enabled else None
         )
         self._restore_ladder_state()
         executors_mode = (
@@ -2273,7 +2307,105 @@ class ForwardTestEngine:
             )
             return tp1
 
-    def _register_ladder_position_live(self, signal, position_id, filled_volume=None):
+    def _evaluate_ladder_gate(
+        self, signal, position_id, wire_tp=None,
+        snapshot_tp=None, snapshot_symbol=None,
+    ):
+        """Card 1e954c2e (far-TP gate A): per-trade E1+E2+E3 evidence.
+
+        Evaluates, for THIS position_id, whether the far-TP state actually
+        reached the broker before the ladder may manage it (design:
+        ayumi-far-tp-reachability-evidence-design.md, Option A):
+
+        E1 (wire evidence): the dispatched wire TP (the same value that
+        lands in the ledger fill row ``tp_price`` per card 87a0d80a, and
+        the 'ladder entry TP relocated' dispatch log) equals far_tp within
+        ``0.5 × risk_dist``. Missing/unparsable wire TP ⇒ E1-unknown.
+        E2 (server truth): the reconcile_positions row for this pid shows
+        broker TP within the same tolerance. Empty read, missing row,
+        ``SYMBOL_<id>`` placeholder (a1407a58) or non-numeric TP ⇒
+        E2-unknown, fail-closed. Option B per-symbol gating stays
+        PAPER-ONLY by design.
+        E3 (geometry): entry + SL present so rung levels are computable.
+
+        ``snapshot_tp``/``snapshot_symbol`` (rehydrate branch) substitute
+        the startup preflight row for the live reconcile read.
+
+        Returns ``(granted, reason, far_tp, e2_clean_reads)``. Never
+        raises — evidence gathering must never break order dispatch.
+        """
+        controller = self._ladder
+        try:
+            entry = float(getattr(signal, "entry_price", 0.0) or 0.0)
+            sl = getattr(signal, "stop_loss", None)
+            direction = getattr(signal, "direction", None)
+            side = (
+                getattr(direction, "value", None) or str(direction or "")
+            ).lower()
+            if entry <= 0 or sl is None or float(sl) <= 0 or side not in (
+                "long", "short"
+            ):
+                return (False, "sl_missing", None, 0)  # E3: geometry
+            risk_dist = abs(entry - float(sl))
+            if risk_dist <= 0:
+                return (False, "sl_missing", None, 0)  # E3: geometry
+            far_tp = price_at_r(
+                entry, risk_dist, side, controller.config.far_tp_r
+            )
+            tolerance = 0.5 * risk_dist
+
+            # E1 — wire evidence (dispatch log + ledger fill row source).
+            e1_ok = False
+            if wire_tp is not None:
+                try:
+                    e1_ok = abs(float(wire_tp) - far_tp) <= tolerance
+                except (TypeError, ValueError):
+                    e1_ok = False
+
+            # E2 — server truth. Rehydrate: the preflight snapshot row;
+            # live fills: one reconcile_positions read via the injected
+            # reader (existing IPC surface only).
+            e2_tp = snapshot_tp
+            symbol = snapshot_symbol
+            if e2_tp is None and symbol is None:
+                reader = getattr(self, "_ladder_gate_row_reader", None)
+                row = reader(str(position_id)) if callable(reader) else None
+                if isinstance(row, dict):
+                    e2_tp = row.get("take_profit")
+                    symbol = row.get("symbol")
+            if symbol is not None and str(symbol).startswith("SYMBOL_"):
+                return (False, "e2_unknown_placeholder", far_tp, 0)
+            try:
+                e2_val = (
+                    float(str(e2_tp).strip())
+                    if e2_tp is not None else None
+                )
+            except (TypeError, ValueError):
+                e2_val = None
+            if e2_val is None:
+                return (False, "e2_unknown", far_tp, 0)
+            if abs(e2_val - far_tp) > tolerance:
+                return (False, "e2_mismatch", far_tp, 0)
+            if not e1_ok:
+                # Rehydrate branch: no wire evidence exists for a
+                # pre-restart fill. Clean E2 from the snapshot counts as
+                # the FIRST clean recheck read; one live read promotes.
+                if snapshot_tp is not None:
+                    return (False, "e1_unknown_rehydrate", far_tp, 1)
+                return (False, "e1_unknown", far_tp, 0)
+            return (True, "granted", far_tp, 0)
+        except Exception:  # noqa: BLE001 — never break dispatch
+            logger.exception(
+                "ladder gate evaluation failed for position %s — "
+                "fail-closed DEFERRED",
+                position_id,
+            )
+            return (False, "gate_error", None, 0)
+
+    def _register_ladder_position_live(
+        self, signal, position_id, filled_volume=None,
+        wire_tp=None, gate_snapshot_tp=None, gate_snapshot_symbol=None,
+    ):
         """Card 562710ed: register a LIVE-mode fill with the ladder.
 
         In live broker mode the paper trader is bypassed, so
@@ -2281,6 +2413,15 @@ class ForwardTestEngine:
         fires and LadderController tracks zero live positions. This helper
         is called from each live FILLED branch, right alongside
         ``_register_blend_position_mapping``.
+
+        Card 1e954c2e (far-TP gate A): before the ladder may MANAGE this
+        position, the per-trade E1+E2+E3 gate is evaluated. Fail → the
+        position is registered with ``ladder_managed=False`` (tracked but
+        NOT managed — no slices, no SL amends) and a loud
+        ``ladder gate: DEFERRED pid=… reason=…`` line; the controller's
+        amortized E2 recheck promotes it after two consecutive clean
+        broker-truth reads. ``wire_tp`` is the inline/amended TP the
+        broker actually received (E1 source; None ⇒ E1-unknown).
 
         Geometry comes from the signal (entry_price / stop_loss / direction);
         volume prefers the broker-side filled volume and falls back to the
@@ -2330,9 +2471,34 @@ class ForwardTestEngine:
                 )
                 return
             try:
+                # Card 1e954c2e (far-TP gate A): per-trade E1+E2+E3 evidence
+                # before the ladder may manage this position. Fail-closed:
+                # any missing/unknown evidence registers DEFERRED.
+                granted, reason, far_tp, gate_reads = self._evaluate_ladder_gate(
+                    signal, str(pid_int),
+                    wire_tp=wire_tp,
+                    snapshot_tp=gate_snapshot_tp,
+                    snapshot_symbol=gate_snapshot_symbol,
+                )
+                ladder_managed = granted
+                if granted:
+                    logger.info(
+                        "ladder gate: GRANTED pid=%s far_tp=%.5f wire_tp=%.5f "
+                        "(E1 wire + E2 broker truth)",
+                        pid_int, far_tp, float(wire_tp),
+                    )
+                else:
+                    logger.warning(
+                        "ladder gate: DEFERRED pid=%s reason=%s far_tp=%s "
+                        "wire_tp=%s (fail-closed: tracked, not managed — "
+                        "E2 recheck promotes after two clean reads)",
+                        pid_int, reason, far_tp, wire_tp,
+                    )
                 controller.register(
                     str(pid_int), entry, risk_dist, side, volume,
                     symbol=getattr(signal, "symbol", None),
+                    ladder_managed=ladder_managed,
+                    gate_e2_clean_reads=gate_reads,
                 )
             except TypeError:
                 # legacy controller register() without the symbol kwarg
@@ -2412,7 +2578,15 @@ class ForwardTestEngine:
                         symbol=getattr(pos, "symbol", None),
                     )
                     self._register_ladder_position_live(
-                        signal_like, pid_int, filled_volume=volume
+                        signal_like, pid_int, filled_volume=volume,
+                        # Card 1e954c2e (far-TP gate A, R2 rehydrate seam):
+                        # no wire evidence exists for a pre-restart fill —
+                        # E2 comes from the startup preflight snapshot row;
+                        # a clean snapshot TP seeds the recheck streak and
+                        # one live clean read promotes (fail-closed).
+                        wire_tp=None,
+                        gate_snapshot_tp=getattr(pos, "take_profit", None),
+                        gate_snapshot_symbol=getattr(pos, "symbol", None),
                     )
                     # Card 051109bb: count only if the controller now
                     # manages the id (registration itself may have
@@ -3503,8 +3677,11 @@ class ForwardTestEngine:
             )
             # Card 562710ed: ladder registration for live fills (paper trader
             # is bypassed in live mode, so _on_trade_executed never fires).
+            # Card 1e954c2e: inline_tp IS the wire TP (far-tp relocation
+            # product) — the E1 evidence source for the gate.
             self._register_ladder_position_live(
-                signal, position_id, getattr(order, "volume", None)
+                signal, position_id, getattr(order, "volume", None),
+                wire_tp=inline_tp,
             )
             logger.info(
                 "SL/TP attached inline on MARKET order %s (position %s): sl=%.5f tp=%.5f",
@@ -3543,8 +3720,12 @@ class ForwardTestEngine:
             # Phase 1A audit §5.4 fix: same wiring as the inline-SL/TP branch.
             self._register_blend_position_mapping(signal, position_id)
             # Card 562710ed: same ladder registration as the inline branch.
+            # Card 1e954c2e: inline_tp is None on this no-inline-TP fallback
+            # branch (relocation did not reach the wire synchronously) —
+            # E1-unknown ⇒ fail-closed DEFERRED; recheck promotes on E2.
             self._register_ladder_position_live(
-                signal, position_id, getattr(order, "volume", None)
+                signal, position_id, getattr(order, "volume", None),
+                wire_tp=inline_tp,
             )
             try:
                 # Bounded retry (defense in depth — the inline path is the
@@ -4443,9 +4624,12 @@ class ForwardTestEngine:
                     )
                     # Card 562710ed: ladder registration for late-arriving
                     # live fills (same seam as the synchronous FILLED path).
+                    # Card 1e954c2e: wire_tp is the relocated TP the ledger
+                    # fill row records (87a0d80a) — E1 evidence source.
                     self._register_ladder_position_live(
                         signal, ctrader_position_id,
                         getattr(order, "volume", None),
+                        wire_tp=wire_tp,
                     )
                     # Attach SL/TP via position amend. The synchronous FILLED
                     # path does this in execute_live_order, but late fills
