@@ -562,3 +562,71 @@ startup is now a refusal, never a silent primary fallback. Verify after any
 roster (re)start via the subscribe log line: it must show
 `account_id=<that roster's id>`, never `None`, plus the
 `roster account binding active ... account <id>` guard line.
+
+## Kill switch per-roster arming + trip behaviour (card d3bf8456)
+
+Owner ruling 2026-12-03 22:26Z: slot B (FTMO validation, ACCT_SLOT_B) runs
+with the kill switch ARMED; slot A (research) stays SUPPRESSED. Arming is a
+roster yaml decision — no code or service change:
+
+```yaml
+kill_switch_enforce: true
+kill_switch_state_dir: /absolute/per-roster/state/dir   # REQUIRED when enforce=true
+```
+
+- Default is `kill_switch_enforce: false` = the historic behavior (all
+  activations suppressed no-ops, Owner directive Jun 27 class default).
+  A missing key NEVER means armed.
+- `kill_switch_state_dir` must be ABSOLUTE and unique per roster (the
+  runner fails closed at startup otherwise). Historic default
+  `data/kill_switches` (kill_switch.py DEFAULT_STATE_DIR) is relative and
+  shared — enforcing rosters must not use it. Non-enforcing rosters
+  without the key keep the legacy dir (migration note: introduce the
+  absolute dir at the same deploy that sets `enforce: true`).
+- Startup log per roster:
+  `STARTUP: Kill switch ARMED (roster kill_switch_enforce=true, state_dir=<dir>)`
+  or `STARTUP: Kill switch SUPPRESSED (roster kill_switch_enforce unset/false — activations are suppressed no-ops)`.
+
+### What an ARMED trip actually does (current code — documented, NOT changed)
+
+Triggers (risk_guard.py, `activate_global_kill`): the DAILY LOSS limit
+breach (`ftmo_daily_loss_limit`) and the TOTAL DRAWDOWN breach
+(`ftmo_total_drawdown`). Limit values (sourced from
+`src/forex_bot/risk/ftmo_params.py`): daily `FTMO_DAILY_DD_LIMIT_PCT =
+0.03` (FTMO 1-Step 3%); total `FTMO_TOTAL_DD_LIMIT_PCT = 0.10` (10%).
+No trades-per-day kill switch trip exists (max_trades_per_day lives in
+FTMOConfig, not the kill-switch path).
+
+On trip:
+1. **New entries are BLOCKED.** `ExecutionPermissionPolicy.can_send_order()`
+   (and every other broker-mutating gate) checks
+   `KillSwitchManager.is_active()` and returns
+   `kill_switch_active:kill:<op>` — DENY.
+2. **Closes are RECORDED, NOT SENT.** `activate_global_kill(...,
+   close_positions=True)` sets `positions_closed=False` ("still need to
+   close") and writes that intent to `global.state` + `history.jsonl`,
+   but NO code closes open positions and nothing calls
+   `record_positions_closed`. Open positions stay open until the operator
+   closes them manually (then `record_positions_closed` can be called to
+   complete the record).
+3. **The eval loop is NOT halted.** Bars keep building, strategies keep
+   evaluating; only order emission is denied.
+4. Daily loss auto-unblocks at UTC midnight in the RISK GUARD
+   (circuit-breaker `_blocked_until`); the kill switch `global.state`
+   itself stays active until explicitly reset (operator action).
+
+**Daily-loss basis (deferred Craig decision q6 — document only):**
+risk_guard computes daily loss as REALIZED BALANCE vs a fixed start
+(`(daily_start_balance - current_balance) / starting_balance`,
+risk_guard.py ~:373-379), NOT FTMO's equity-based intraday rule — floating
+losses are not counted until realized, so the trip can land LATER than
+FTMO's own equity check. Do not rely on the kill switch as the FTMO
+compliance boundary; it is a backstop.
+
+### Construction-site consistency (council requirement)
+
+The roster decision must reach every `KillSwitchManager` construction
+site — engine (forward_test_engine.py), PaperTrader (paper_trader.py),
+and the RiskGuard fallback (risk_guard.py, used only when no manager was
+injected). `grep -rn "KillSwitchManager(" src/` must show no bare
+default construction on live paths.
