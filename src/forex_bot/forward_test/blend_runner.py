@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import logging
 import json
+import logging
 import os
 import sys
 from collections import deque
@@ -63,6 +63,19 @@ _POSITION_CONTEXT_ENV_VAR = "BLEND_POSITION_CONTEXT_PATH"
 _EXIT_REASON_BROKER = "broker"
 
 
+def _ensure_rsi_v2_importable():
+    """Put ``<repo>/scripts`` on sys.path so ``import rsi_v2`` resolves.
+
+    The running service PYTHONPATH covers ``src`` and ``src/forex_bot``
+    only; ``rsi_v2`` lives in ``scripts/rsi_v2``. Mirror the bootstrap
+    used by ``_get_live_emitter`` (parents[3] = repo root from
+    ``src/forex_bot/forward_test/blend_runner.py``).
+    """
+    scripts_dir = str(Path(__file__).resolve().parents[3] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+
+
 def classify_close_exit_reason(*, exit_price=None, entry_price=None,
                                sl_price=None, tp_price=None,
                                ladder_rung=None, manual=False,
@@ -92,6 +105,7 @@ def classify_close_exit_reason(*, exit_price=None, entry_price=None,
                 f"ladder_rung_{_rung}",
                 "ladder controller resolved this close as a rung slice/terminal",
             )
+    _ensure_rsi_v2_importable()
     from rsi_v2.exit_ledger import (
         EXIT_REASON_SL,
         EXIT_REASON_TP,
@@ -1904,6 +1918,7 @@ class BlendForwardTestRunner:
             # classify_close_exit_reason) hands in a definite taxonomy hint
             # which is honored when tracked context cannot classify here.
             _hint_val = str(exit_reason_hint or "").strip().lower()
+            _ensure_rsi_v2_importable()
             from rsi_v2.exit_ledger import (
                 EXIT_REASON_SL,
                 EXIT_REASON_TP,
