@@ -82,8 +82,12 @@ _CONTRACT_SIZE = 100_000
 # Card a1407a58: bounded per-symbol repair state. Cache is per ACCOUNT
 # (isolated per account id) and lives for the process session lifetime;
 # each unresolved symbolId gets at most _SYMBOL_REPAIR_MAX_ATTEMPTS wire
-# round-trips per session before falling through to the loud fallback.
+# round-trips PER SESSION (across ALL get_open_positions queries) before
+# falling through to the loud fallback: exhaustion is negatively cached
+# in _SYMBOL_REPAIR_EXHAUSTED so later positions/queries with the same
+# id reuse the resolution without new wire load (review r1, MEDIUM-1).
 _SYMBOL_REPAIR_CACHE: dict[int, dict[int, tuple[str, int]]] = {}
+_SYMBOL_REPAIR_EXHAUSTED: dict[int, set[int]] = {}
 _SYMBOL_REPAIR_MAX_ATTEMPTS = 2
 
 #: cTrader trade-side enum values (ProtoOATradeSide.BUY=1, SELL=2).
@@ -1099,17 +1103,21 @@ def _make_symbol_repair_fn(
     1. Per-account session cache — a previously repaired id is served
        without another wire round-trip.
     2. Bounded single-id ``ProtoOASymbolByIdReq`` retry (at most
-       ``_SYMBOL_REPAIR_MAX_ATTEMPTS`` wire attempts per id per
-       session).
+       ``_SYMBOL_REPAIR_MAX_ATTEMPTS`` wire attempts per id PER
+       SESSION, across all queries — exhaustion is negatively cached
+       for the session lifetime).
     3. OPTIONAL config ``symbol_id_map`` (id -> (name, lot_size)) —
        consulted ONLY after catalog + retry miss; its use is
        loud-logged. Map absent (default) = current behavior.
 
     Returns ``None`` on persistent miss; the caller keeps its existing
-    loud placeholder warning. Failures are loud at every layer.
+    loud placeholder warning. Failures are loud at every layer. The
+    exhaustion WARNING itself is emitted once per id per session
+    (negative-cache dedupe); the per-position fallback warning from
+    the caller stays loud every time (card f6f22701).
     """
     cache = _SYMBOL_REPAIR_CACHE.setdefault(ctid_trader_account_id, {})
-    attempts: dict[int, int] = {}
+    exhausted = _SYMBOL_REPAIR_EXHAUSTED.setdefault(ctid_trader_account_id, set())
 
     def repair(symbol_id: int) -> tuple[str, int] | None:
         try:
@@ -1119,11 +1127,17 @@ def _make_symbol_repair_fn(
         cached = cache.get(sid)
         if cached is not None:
             return cached
-        # Bounded wire retry for THIS symbolId (per account, per session).
-        used = attempts.get(sid, 0)
-        while used < _SYMBOL_REPAIR_MAX_ATTEMPTS:
-            used += 1
-            attempts[sid] = used
+        if sid in exhausted:
+            # Negative-cache hit: the per-session wire budget for this
+            # id was already spent in an earlier query (review r1,
+            # MEDIUM-1). No new wire load, no repeated exhaustion
+            # WARNING; the caller's per-position fallback warning stays
+            # loud (card f6f22701).
+            return None
+        # Bounded wire retry for THIS symbolId (per account, per SESSION).
+        sent = 0
+        while sent < _SYMBOL_REPAIR_MAX_ATTEMPTS:
+            sent += 1
             try:
                 repaired = _repair_symbol_by_id(
                     client, ctid_trader_account_id, sid, timeout=timeout
@@ -1137,7 +1151,7 @@ def _make_symbol_repair_fn(
                     "symbolId=%d (account=%d, attempt %d/%d): %s",
                     sid,
                     ctid_trader_account_id,
-                    used,
+                    sent,
                     _SYMBOL_REPAIR_MAX_ATTEMPTS,
                     exc,
                 )
@@ -1159,13 +1173,14 @@ def _make_symbol_repair_fn(
                 )
                 cache[sid] = (str(mapped[0]).strip().upper(), int(mapped[1] or 0))
                 return cache[sid]
+        exhausted.add(sid)
         logger.warning(
             "symbol repair: exhausted for symbolId=%d (account=%d) after "
             "%d attempt(s) — symbol catalog could not prove this id; "
             "falling through to legacy placeholder path",
             sid,
             ctid_trader_account_id,
-            attempts.get(sid, 0),
+            sent,
         )
         return None
 

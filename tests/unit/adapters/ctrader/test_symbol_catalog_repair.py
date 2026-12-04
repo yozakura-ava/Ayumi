@@ -33,6 +33,7 @@ import pytest
 from adapters.ctrader.account_state import (
     _SYMBOL_REPAIR_MAX_ATTEMPTS,
     _SYMBOL_REPAIR_CACHE,
+    _SYMBOL_REPAIR_EXHAUSTED,
     get_open_positions,
 )
 
@@ -44,10 +45,12 @@ USDJPY_SYMBOL_ID = 4  # the card's live demo case
 
 @pytest.fixture(autouse=True)
 def _fresh_repair_cache():
-    """Each test starts with an empty per-account repair cache."""
+    """Each test starts with empty per-account repair/exhaustion state."""
     _SYMBOL_REPAIR_CACHE.clear()
+    _SYMBOL_REPAIR_EXHAUSTED.clear()
     yield
     _SYMBOL_REPAIR_CACHE.clear()
+    _SYMBOL_REPAIR_EXHAUSTED.clear()
 
 
 def _reconcile_res(specs: list[dict]) -> SimpleNamespace:
@@ -167,7 +170,7 @@ class TestRepairSucceeds:
 
     def test_broken_catalog_fetch_still_repairs(self):
         """Even when the whole SymbolsList round-trip fails, the per-symbol
-        repair path (then the loud catalog warning from d6f9384d) still
+        repair path (then the loud catalog warning from f6f22701) still
         resolves the position's symbolId."""
         client = RepairFakeClient(
             reconcile=_reconcile_res(
@@ -280,6 +283,113 @@ class TestRepairCache:
         )
         assert pos_a.symbol == "USDJPY-A"
         assert pos_b.symbol == "USDJPY-B"
+
+
+class TestSessionLifetimeBoundAcrossQueries:
+    def test_exhaustion_negatively_cached_across_queries(self, caplog):
+        """Review r1 MEDIUM-1 regression: a persistently-missing symbolId
+        costs at most _SYMBOL_REPAIR_MAX_ATTEMPTS wire sends across the
+        WHOLE session — the second get_open_positions query issues ZERO
+        new SymbolById calls (negative cache), keeps the per-position
+        fallback loud (f6f22701) but does NOT re-emit the exhaustion
+        WARNING."""
+        client = _demo_client(
+            [{"position_id": "941", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
+            by_id_lot_size=0,  # server never supplies lotSize → repair exhausts
+        )
+        with caplog.at_level(logging.WARNING):
+            get_open_positions(client, ACCT_A)
+        assert (
+            len(client.symbol_by_id_sends) == _SYMBOL_REPAIR_MAX_ATTEMPTS
+        )
+        assert any(
+            "symbol repair: exhausted" in r.getMessage() for r in caplog.records
+        ), "first exhaustion must be LOUD"
+
+        caplog.clear()
+        get_open_positions(client, ACCT_A)  # second query, same session
+        assert client.symbol_by_id_sends == [
+            USDJPY_SYMBOL_ID
+        ] * _SYMBOL_REPAIR_MAX_ATTEMPTS, (
+            "per-session bound: second query must issue NO new wire sends"
+        )
+        assert not any(
+            "symbol repair: exhausted" in r.getMessage() for r in caplog.records
+        ), "exhaustion WARNING is once-per-id-per-session (deduped)"
+        fallback = [
+            r for r in caplog.records
+            if "missing from symbol catalog" in r.message
+        ]
+        assert fallback, "per-position fallback must stay LOUD every query"
+        assert str(USDJPY_SYMBOL_ID) in fallback[0].getMessage()
+
+    def test_exhaustion_cache_isolated_per_account(self):
+        client_a = _demo_client(
+            [{"position_id": "942", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
+            account=ACCT_A,
+            by_id_lot_size=0,
+        )
+        client_b = _demo_client(
+            [{"position_id": "943", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
+            account=ACCT_B,
+            by_id_lot_size=0,
+        )
+        get_open_positions(client_a, ACCT_A)
+        get_open_positions(client_b, ACCT_B)
+        # B's exhaustion is independent of A's: B pays its own budget.
+        assert (
+            len(client_b.symbol_by_id_sends) == _SYMBOL_REPAIR_MAX_ATTEMPTS
+        )
+
+
+class TestParseSymbolIdMap:
+    def test_valid_triple_parsed(self, caplog):
+        from ctrader_broker.service import _parse_symbol_id_map
+
+        with caplog.at_level(logging.INFO):
+            mapping = _parse_symbol_id_map("4:USDJPY:100000")
+        assert mapping == {4: ("USDJPY", 100_000)}
+        assert any("symbol_id_map" in r.getMessage() for r in caplog.records)
+
+    def test_multiple_valid_triples(self):
+        from ctrader_broker.service import _parse_symbol_id_map
+
+        mapping = _parse_symbol_id_map("4:USDJPY:100000, 7:XAUUSD:100")
+        assert mapping == {4: ("USDJPY", 100_000), 7: ("XAUUSD", 100)}
+
+    def test_malformed_entries_skipped_loud(self, caplog):
+        from ctrader_broker.service import _parse_symbol_id_map
+
+        with caplog.at_level(logging.WARNING):
+            mapping = _parse_symbol_id_map(
+                "oops, 4:USDJPY:notanumber, 4:USDJPY:0, 9::5, 4:USDJPY:100000"
+            )
+        # malformed / non-numeric / lot<=0 / empty-name triples skipped;
+        # the valid triple survives.
+        assert mapping == {4: ("USDJPY", 100_000)}
+        skipped = [
+            r for r in caplog.records if "skipped" in r.getMessage()
+        ]
+        assert len(skipped) >= 3, "every malformed triple must be loud"
+
+    def test_empty_string_is_no_map(self):
+        from ctrader_broker.service import _parse_symbol_id_map
+
+        assert _parse_symbol_id_map("") is None
+        assert _parse_symbol_id_map("   ") is None
+
+    def test_unset_is_no_map(self):
+        from ctrader_broker.service import _parse_symbol_id_map
+
+        assert _parse_symbol_id_map(None) is None
+
+    def test_all_entries_malformed_disables_hook(self, caplog):
+        from ctrader_broker.service import _parse_symbol_id_map
+
+        with caplog.at_level(logging.WARNING):
+            mapping = _parse_symbol_id_map("bad triple here")
+        assert mapping is None
+        assert any("no usable triples" in r.getMessage() for r in caplog.records)
 
 
 class TestConfigSymbolIdMap:
