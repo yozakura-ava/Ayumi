@@ -549,6 +549,57 @@ def _canonical_credential_store() -> CredentialStore:
     return CredentialStore(root / ".env", root / "data" / ".credentials")
 
 
+class SuccessfulEmptyPositions:
+    """Card d27e80e2 (council-bound): TYPED successful-empty IPC result.
+
+    A distinct successful-empty value at the positions-IPC boundary —
+    NOT ``None``, NOT ``[]`` (which a disconnected feed also replies),
+    NOT an exception. Only this sentinel proves the broker ANSWERED a
+    sanctioned read with ZERO open positions. Identity-checked with
+    ``is EMPTY_POSITIONS``; never compared by value.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover - trivial
+        return "EMPTY_POSITIONS(successful-empty)"
+
+
+EMPTY_POSITIONS = SuccessfulEmptyPositions()
+
+
+class _EmptyReadGate:
+    """Card d27e80e2 (council-bound) two-consecutive-read state machine.
+
+    ``allow_zero_book_reconcile`` becomes True only after TWO CONSECUTIVE
+    typed successful-empty observations. Any non-success observation
+    (``None`` — error/disconnect/exception-derived — or a non-empty row
+    list) RESETS the streak: a transient single empty read, an error, or
+    a disconnect reply keeps tracked ladder entries FAIL-CLOSED (kept).
+    """
+
+    def __init__(self) -> None:
+        self._streak = 0
+
+    @property
+    def streak(self) -> int:
+        return self._streak
+
+    @property
+    def allow_zero_book_reconcile(self) -> bool:
+        return self._streak >= 2
+
+    def observe(self, result: object) -> bool:
+        """Feed one classified read result; returns the updated verdict."""
+        if result is EMPTY_POSITIONS:
+            self._streak += 1
+        else:
+            # Non-empty rows, None (error/disconnect), or anything else:
+            # the empty streak is broken — fail-closed reset.
+            self._streak = 0
+        return self.allow_zero_book_reconcile
+
+
 class ForwardTestEngine:
     # INVARIANT: Strategy evaluation only occurs on CLOSED bars.
     # - self._bars contains finalized bars only
@@ -743,6 +794,11 @@ class ForwardTestEngine:
         self._current_spread: float = 0.0
         self._current_bid: float = 0.0
         self._current_ask: float = 0.0
+        # Card d27e80e2 (council-bound): two-consecutive-successful-empty
+        # read state machine guarding the zero-open-positions ladder drop
+        # path. Persists across preflights so error-then-empty NEVER drops
+        # (a non-success observation resets the streak, fail-closed).
+        self._empty_read_gate = _EmptyReadGate()
 
         # Kill switch — global safety system
         self._kill_switch = KillSwitchManager()
@@ -936,6 +992,42 @@ class ForwardTestEngine:
             for p in positions
         ]
 
+    def _classify_positions_read(
+        self, feed, rows: list
+    ) -> object:
+        """Card d27e80e2 (council-bound): classify a SUCCESSFUL (non-raising)
+        positions read into EMPTY_POSITIONS (typed successful-empty) or the
+        row list. An empty list from a feed whose IPC client is disconnected
+        (BrokerSpotFeed replies [] when ``_client`` is None) is a DISCONNECT
+        reply, not a successful read — classified ``None`` (fail-closed:
+        keeps every tracked ladder entry)."""
+        if rows:
+            return rows
+        if hasattr(feed, "_client") and getattr(feed, "_client", None) is None:
+            return None
+        return EMPTY_POSITIONS
+
+    def _read_positions_typed(self, feed) -> object:
+        """Card d27e80e2 (council-bound) typed positions read for the
+        empty-read confirmation pass. Returns EMPTY_POSITIONS, a row list,
+        or ``None`` (accessor absent, IPC raised, or a disconnect reply).
+        Never raises; never returns a bare ``[]``-as-success."""
+        fn = getattr(feed, "reconcile_positions", None)
+        use_timeout_s = True
+        if not callable(fn):
+            fn = getattr(feed, "reconcile", None)
+            use_timeout_s = False
+        if not callable(fn):
+            return None
+        try:
+            if use_timeout_s:
+                rows = list(fn(timeout_s=30.0) or [])
+            else:
+                rows = list(fn(timeout=30.0) or [])
+        except Exception:  # noqa: BLE001 — a failed read is never a success
+            return None
+        return self._classify_positions_read(feed, rows)
+
     def start(self) -> bool:
         if self._running:
             logger.warning("ForwardTestEngine already running")
@@ -1020,6 +1112,11 @@ class ForwardTestEngine:
                 except Exception as exc:
                     logger.warning("Preflight reconcile failed: %s", exc)
                     positions = []
+                    # Card d27e80e2: the seed crash zeroed ``positions``
+                    # dishonestly — that is NOT a successful-empty read.
+                    # Reset the streak so the zero-book drop path can never
+                    # run off a crashed seed (fail-closed).
+                    self._empty_read_gate.observe(None)
             else:
                 # Card bd99ac11 loud path: a failed read must never silently
                 # pretend the book is empty. Continue startup, but say why
@@ -1036,26 +1133,83 @@ class ForwardTestEngine:
                 except Exception:  # noqa: BLE001 — health is best-effort
                     pass
                 positions = []
+                # Card d27e80e2: a failed read is a NON-SUCCESS observation —
+                # the empty-read streak resets (fail-closed; an error can
+                # never leave a stale streak behind for the next preflight).
+                self._empty_read_gate.observe(None)
             # Ladder restart reconciliation (phase 2d, safety-b): correct
             # provisionally-restored states against the LIVE broker volume
             # truth (closed-while-down positions are dropped, never
             # resurrected; fired rungs are never re-fired). Skipped entirely
             # when the preflight read failed (card bd99ac11 loud path).
-            if _preflight_error is None and self._ladder is not None and positions:
+            # Card d27e80e2 (council-bound): the zero-open-positions drop
+            # path requires a TYPED successful-empty result (EMPTY_POSITIONS,
+            # not None/error/exception) confirmed on TWO CONSECUTIVE
+            # successful reads. A transient single empty read, an error, or
+            # a disconnect reply keeps every tracked ladder entry
+            # FAIL-CLOSED (kept).
+            if _preflight_error is None and self._ladder is not None:
                 try:
-                    live_vols = {
-                        str(getattr(p, "position_id")): float(
-                            getattr(p, "volume", 0.0) or 0.0
+                    _classified = self._classify_positions_read(
+                        self._market_feed, positions
+                    )
+                    self._empty_read_gate.observe(_classified)
+                    if _classified is EMPTY_POSITIONS \
+                            and not self._empty_read_gate.allow_zero_book_reconcile:
+                        # Successful-empty read #1 (or a streak reset to 1):
+                        # run the council confirmation read before ANY drop.
+                        time.sleep(1.0)
+                        _confirm = self._read_positions_typed(self._market_feed)
+                        self._empty_read_gate.observe(_confirm)
+                        if isinstance(_confirm, list):
+                            # Book repopulated between reads — the newer
+                            # rows are the authoritative live book (same
+                            # dict→SimpleNamespace normalization as the
+                            # preflight fetch, for the Position-shaped
+                            # downstream consumers).
+                            positions = [
+                                p if not isinstance(p, dict)
+                                else SimpleNamespace(**p)
+                                for p in _confirm
+                            ]
+                            _classified = _confirm
+                    if self._empty_read_gate.allow_zero_book_reconcile \
+                            and _classified is EMPTY_POSITIONS:
+                        # TWO consecutive successful empties → the broker
+                        # book is verifiably zero-open: full-coverage empty
+                        # reconcile starts absence tracking (states drop
+                        # only past LADDER_ABSENT_DROP_BOUND_S — bounded,
+                        # never immediate).
+                        logger.info(
+                            "preflight ladder reconcile: TWO consecutive "
+                            "successful empty reads — zero-open book "
+                            "confirmed, full-coverage empty reconcile"
                         )
-                        for p in (positions or [])
-                        if getattr(p, "position_id", None) is not None
-                    }
-                    # Card 1bd53508 R1(a): this is a FULL-COVERAGE read
-                    # (the complete open-positions list, preflight-OK) —
-                    # an absent pid is genuinely closed once past the
-                    # bounded absence window; the controller still keeps
-                    # state for the first LADDER_ABSENT_DROP_BOUND_S.
-                    self._ladder.reconcile_volumes(live_vols, full_coverage=True)
+                        self._ladder.reconcile_volumes({}, full_coverage=True)
+                    elif _classified is EMPTY_POSITIONS or _classified is None:
+                        logger.info(
+                            "preflight ladder reconcile: empty/unconfirmed "
+                            "read (streak=%d, classified=%s) — fail-closed, "
+                            "ladder states KEPT",
+                            self._empty_read_gate.streak,
+                            type(_classified).__name__,
+                        )
+                    else:
+                        live_vols = {
+                            str(getattr(p, "position_id")): float(
+                                getattr(p, "volume", 0.0) or 0.0
+                            )
+                            for p in (positions or [])
+                            if getattr(p, "position_id", None) is not None
+                        }
+                        # Card 1bd53508 R1(a): this is a FULL-COVERAGE read
+                        # (the complete open-positions list, preflight-OK) —
+                        # an absent pid is genuinely closed once past the
+                        # bounded absence window; the controller still keeps
+                        # state for the first LADDER_ABSENT_DROP_BOUND_S.
+                        self._ladder.reconcile_volumes(
+                            live_vols, full_coverage=True
+                        )
                 except Exception:  # noqa: BLE001 — reconcile must not kill startup
                     logger.exception("ladder reconcile_volumes failed (non-fatal)")
 
@@ -1879,7 +2033,14 @@ class ForwardTestEngine:
                     return float(getattr(row, "volume", 0.0) or 0.0)
                 except (TypeError, ValueError):
                     return None
-            return None
+            # RCA 2026-12-03 (slice-verification failure, acct 46877902):
+            # a SUCCESSFUL reconcile read that lacks the pid is broker
+            # truth — the position is CLOSED broker-side (volume 0.0),
+            # not "truth unavailable". Returning None here stranded
+            # confirmed-closed positions in needs_verification forever
+            # (fail-closed on a fact we demonstrably hold). Exceptions
+            # above still return None (feed down ⇒ fail-closed).
+            return 0.0
 
         self._ladder = LadderController(
             ladder_config,
