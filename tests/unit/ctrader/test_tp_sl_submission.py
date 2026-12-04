@@ -154,6 +154,10 @@ def _make_engine(paper_trader):
         from types import SimpleNamespace
 
         engine._config = SimpleNamespace(late_fill_attach_sl_tp=True)
+        # 2026-12-04 CI closeout: card 5ffe2472/8244b118 far-TP paths read
+        # _ladder directly on the new-entry registration seam; scaffolds
+        # bypass __init__, so provide the inert default (no controller).
+        engine._ladder = None
         # Card 51f6e373 D4: post-fill SL verifier state, normally built in
         # __init__ — tests bypass __init__, so wire the minimum here.
         import threading

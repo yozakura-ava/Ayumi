@@ -169,7 +169,9 @@ def _build_live_engine(tmp_path, monkeypatch):
     engine = ForwardTestEngine(config=cfg, strategies=[])
     closes: list[tuple[str, float | None]] = []
     engine._blend_runner = SimpleNamespace(
-        close_position=lambda pid, pnl, exit_price=None: closes.append((str(pid), pnl)),  # card ea7a2d6b: engine seam now passes the wire close price through (real runner contract)
+        # card ea7a2d6b: engine seam now passes the wire close price through
+        # (real runner contract); card 8244b118 far-TP adds ladder_rung.
+        close_position=lambda pid, pnl, exit_price=None, ladder_rung=None: closes.append((str(pid), pnl)),
     )
     import data.trading_db as trading_db
     monkeypatch.setattr(trading_db, "insert_closed_trade", lambda **kw: True)
@@ -447,7 +449,7 @@ def test_close_seam_passes_wire_close_price_as_exit_price(tmp_path, monkeypatch)
     engine, feed, _closes = _build_live_engine(tmp_path, monkeypatch)
     exit_prices: list[float | None] = []
     engine._blend_runner = SimpleNamespace(
-        close_position=lambda pid, pnl, exit_price=None: exit_prices.append(exit_price),
+        close_position=lambda pid, pnl, exit_price=None, ladder_rung=None: exit_prices.append(exit_price),
     )
     _open_and_fill(feed, position_id=555001)
     feed._dispatch_order_event({

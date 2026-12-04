@@ -115,16 +115,23 @@ class TestDirectStackSkippedUnderBrokerMode:
         assert "intentionally absent" in caplog.text
 
     def test_direct_mode_still_constructs_stack(self, tmp_path):
-        """Regression guard: without broker_feed the live branch is unchanged."""
+        """Regression guard: without broker_feed the live branch is unchanged.
+
+        2026-12-04 CI closeout: the patch must stay active across the
+        ``_build_components()`` call. Previously it was released first, so
+        on any host whose canonical data/.credentials store loads, the
+        method returned real credentials and the T5 fail-loud never fired
+        (DID NOT RAISE). Hermetic now: credentials are mocked to None for
+        both construction and the unit under test.
+        """
         with (
             patch.object(ForwardTestEngine, "_build_live_credentials", return_value=None),
             patch.object(ForwardTestEngine, "_enforce_remediation_gate", return_value=None),
         ):
             cfg = ForwardTestConfig(live_mode=True, starting_balance=10000.0)
             engine = ForwardTestEngine(config=cfg, strategies=[])
-
-        with pytest.raises(RuntimeError, match="credentials are missing or invalid"):
-            engine._build_components()
+            with pytest.raises(RuntimeError, match="credentials are missing or invalid"):
+                engine._build_components()
 
 
 class TestBrokerFeedReplacesDirectFeed:

@@ -52,6 +52,11 @@ class TestLateFillPositionIdValidation:
             engine._post_fill_sl_verified = set()
             engine._config = MagicMock()
             engine._config.late_fill_attach_sl_tp = True
+            # 2026-12-04 CI closeout: MagicMock auto-attrs make
+            # ladder_variant truthy, which routes new entries into the
+            # far-TP ladder seam. Pin the inert config + no controller.
+            engine._config.ladder_variant = None
+            engine._ladder = None
             engine._blend_runner = None
 
         return engine
