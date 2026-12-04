@@ -702,6 +702,25 @@ def _run(args: argparse.Namespace) -> int:
         print("FATAL: no enabled staged candidates", flush=True)
         return 2
 
+    # Card d3bf8456 (Ava council 2026-12-03 22:42Z): an enforcing roster
+    # MUST declare an ABSOLUTE per-roster kill-switch state dir — a
+    # relative/missing dir would fall back to the shared default and let
+    # two rosters cross-kill via one global.state. Fail-loud at startup.
+    _ks_enforce = False
+    _ks_state_dir = None
+    if args.config:
+        _ks_enforce = bool(roster_cfg.get("kill_switch_enforce", False))
+        _ks_state_dir = str(roster_cfg.get("kill_switch_state_dir") or "").strip() or None
+    if _ks_enforce and (not _ks_state_dir or not os.path.isabs(_ks_state_dir)):
+        print(
+            "FATAL: kill_switch_enforce=true requires an ABSOLUTE "
+            "kill_switch_state_dir in the roster yaml (got: "
+            f"{_ks_state_dir!r}) — relative dirs risk two rosters sharing "
+            "global.state (card d3bf8456)",
+            flush=True,
+        )
+        return 2
+
     config = ForwardTestConfig(
         symbol=symbols[0],
         symbols=symbols,
@@ -733,6 +752,14 @@ def _run(args: argparse.Namespace) -> int:
         # variant (L1/L2); optional ladder_rungs/ladder_far_tp_r override the
         # variant's rungs/tail (validated fail-loud in the engine).
         ladder_variant=str(roster_cfg.get("ladder_variant") or "").strip() or None,
+        # Card d3bf8456 (owner ruling 2026-12-03): per-roster kill switch
+        # arming, default false = current behavior. Enforcing rosters MUST
+        # carry an ABSOLUTE per-roster state dir (fail-loud below) so two
+        # rosters cannot share global.state and cross-kill.
+        kill_switch_enforce=bool(roster_cfg.get("kill_switch_enforce", False)),
+        kill_switch_state_dir=(
+            str(roster_cfg.get("kill_switch_state_dir") or "").strip() or None
+        ),
         ladder_rungs=roster_cfg.get("ladder_rungs") or None,
         ladder_far_tp_r=(
             float(roster_cfg["ladder_far_tp_r"])

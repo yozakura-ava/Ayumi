@@ -65,7 +65,7 @@ from signal_engine.signal_stats import SignalRecord, SignalStatsRecorder
 from .api_client import cTraderAPIClient  # noqa: E402
 from .connection_state import ConnectionState
 from .credential_store import CredentialStore
-from .kill_switch import KillSwitchManager
+from .kill_switch import DEFAULT_STATE_DIR, KillSwitchManager
 from .market_data_feed import Tick
 from .models import (
     CTraderTradeSignal,
@@ -281,6 +281,18 @@ class ForwardTestConfig:
     # executors wire at certification time; without them the controller
     # classifies + logs only (no live behavior change, AC3).
     ladder_variant: Optional[str] = None
+    # ── Kill switch enforcement (card d3bf8456, owner ruling 2026-12-03) ─
+    # Per-roster kill switch arming. Default False preserves today's
+    # behavior EXACTLY (all activations suppressed — Owner directive
+    # Jun 27 class default). Only rosters that set ``kill_switch_enforce:
+    # true`` arm FTMO trip enforcement (slot B; slot A stays disabled).
+    kill_switch_enforce: bool = False
+    # REQUIRED (fail-loud in run_wave5_paper_demo) when
+    # ``kill_switch_enforce`` is true: an ABSOLUTE per-roster state dir so
+    # two rosters can never share global.state and cross-kill (Ava council
+    # 2026-12-03 22:42Z; DEFAULT_STATE_DIR is relative today). None keeps
+    # the legacy default dir for non-enforcing rosters.
+    kill_switch_state_dir: Optional[str] = None
     # Card 42c968e7 arm (owner ruling 2026-12-01 14:10Z): optional per-cell
     # rung override from the roster yaml. ``ladder_rungs`` is a list of
     # {trigger_r, close_pct, sl_r} dicts replacing the selected variant's
@@ -800,8 +812,27 @@ class ForwardTestEngine:
         # (a non-success observation resets the streak, fail-closed).
         self._empty_read_gate = _EmptyReadGate()
 
-        # Kill switch — global safety system
-        self._kill_switch = KillSwitchManager()
+        # Kill switch — global safety system (card d3bf8456: per-roster
+        # arming + per-roster state dir; default keeps today's behavior —
+        # disabled, legacy relative state dir).
+        _ks_state_dir = self._config.kill_switch_state_dir or DEFAULT_STATE_DIR
+        _ks_disabled = not self._config.kill_switch_enforce
+        self._kill_switch = KillSwitchManager(
+            state_dir=_ks_state_dir,
+            disabled=_ks_disabled,
+        )
+        if self._config.kill_switch_enforce:
+            logger.info(
+                "STARTUP: Kill switch ARMED (roster kill_switch_enforce=true, "
+                "state_dir=%s)",
+                _ks_state_dir,
+            )
+        else:
+            logger.info(
+                "STARTUP: Kill switch SUPPRESSED "
+                "(roster kill_switch_enforce unset/false — activations are "
+                "suppressed no-ops)"
+            )
         if self._kill_switch.is_globally_killed():
             logger.warning(
                 "STARTUP: Kill switch ACTIVE (%s) — orders will be BLOCKED",
@@ -1729,6 +1760,11 @@ class ForwardTestEngine:
             logger.info("OpenApiSpotFeed + cTraderAPIClient constructed for live_mode")
 
         self._paper_trader = PaperTrader(
+            # Card d3bf8456: carry the roster kill-switch decision into the
+            # paper trader + risk guard so ALL three construction sites are
+            # consistent (Ava council 2026-12-03 22:42Z).
+            kill_switch_enforce=self._config.kill_switch_enforce,
+            kill_switch_state_dir=self._config.kill_switch_state_dir,
             ftmo_config=ftmo,
             position_config=pos_cfg,
             starting_balance=cfg.starting_balance,

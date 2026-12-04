@@ -165,6 +165,12 @@ class RiskGuard:
         *,
         symbol_max_spreads: dict[str, float] | None = None,
         default_max_spread: float = 2.0,
+        # Card d3bf8456 (owner ruling 2026-12-03): kill switch decision
+        # used ONLY by the fallback construction below (when no manager
+        # has been injected via set_kill_switch). Default False = today's
+        # behavior (class default disabled).
+        kill_switch_enforce: bool = False,
+        kill_switch_state_dir: str | None = None,
     ):
         self._config = ftmo_config or FTMOConfig()
         self._starting_balance = starting_balance
@@ -181,6 +187,11 @@ class RiskGuard:
         self._circuit_breaker_triggered = False
         self._per_strategy_pnl: dict[str, float] = {}
         self._state_path = state_path
+        # Card d3bf8456: carried so the fallback KillSwitchManager honors
+        # the roster decision instead of constructing a default-disabled
+        # manager (Ava council 2026-12-03 22:42Z).
+        self._kill_switch_enforce = kill_switch_enforce
+        self._kill_switch_state_dir = kill_switch_state_dir
         # When True, update_balance() is a no-op — only sync_live_balance()
         # can change _current_balance.  Activated by sync_live_balance()
         # once the cTrader live feed provides an authoritative balance.
@@ -590,9 +601,12 @@ class RiskGuard:
         try:
             ks = getattr(self, "_kill_switch", None)
             if ks is None:
-                from .kill_switch import KillSwitchManager
+                from .kill_switch import DEFAULT_STATE_DIR, KillSwitchManager
 
-                ks = KillSwitchManager()
+                ks = KillSwitchManager(
+                    state_dir=self._kill_switch_state_dir or DEFAULT_STATE_DIR,
+                    disabled=not self._kill_switch_enforce,
+                )
             if limit_type == RiskLimitType.DAILY_LOSS:
                 ks.activate_global_kill("ftmo_daily_loss_limit", "risk_guard", close_positions=True)
             elif limit_type == RiskLimitType.TOTAL_DRAWDOWN:
