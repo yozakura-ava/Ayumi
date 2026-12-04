@@ -1,0 +1,20 @@
+{
+  "card_id": "8244b118-283d-40bc-8003-0ed895e96f1b",
+  "title": "Far-TP gate C: per-session pre-arm smoke, ladder variant disabled loud on unmet conditions",
+  "branch": "tsubaki/far-tp-gate-c",
+  "base": "main 50057bac",
+  "allowed_files": [
+    "src/forex_bot/run_wave5_paper_demo.py",
+    "src/forex_bot/adapters/ctrader/forward_test_engine.py",
+    "tests/unit/**",
+    "data/bqes2/8244b118-283d-40bc-8003-0ed895e96f1b/**"
+  ],
+  "checks": [
+    {"id": "AC1", "desc": "Pre-arm smoke condition 1: reconcile_positions read must succeed (non-error; disconnect reply is NOT success) via existing IPC only"},
+    {"id": "AC2", "desc": "Pre-arm smoke condition 2: at least one tracked position seeded at startup"},
+    {"id": "AC3", "desc": "Pre-arm smoke condition 3: 'ladder entry TP relocated' wire evidence covers ALL current-session variant-lane dispatches"},
+    {"id": "AC4", "desc": "ANY failed condition: loud startup line naming the failed condition(s); session runs with ladder variant DISABLED (never silently manage); read-only — no broker writes, no config mutation"},
+    {"id": "AC5", "desc": "Gate A interplay: gate C failing disables the whole variant for the session; gate A per-trade E1+E2+E3 governance untouched when C passes"}
+  ],
+  "tests": "tests/unit/adapters/ctrader/test_far_tp_prearm_gate_8244b118.py (R1 matrix through the REAL BrokerSpotFeed with recorded IPC shapes) + regression check tests/unit/adapters/ctrader/test_far_tp_gate_1e954c2e.py, via scripts/run_test_scope.sh under cpu_guard"
+}

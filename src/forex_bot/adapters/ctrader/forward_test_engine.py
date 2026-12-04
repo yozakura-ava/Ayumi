@@ -1299,6 +1299,16 @@ class ForwardTestEngine:
             except Exception:  # noqa: BLE001 — health is best-effort
                 pass
 
+        # Card 8244b118 (far-TP gate C): per-session pre-arm smoke — coarse
+        # circuit breaker BEFORE the ladder variant is enabled for the session.
+        # Read-only: reuses the sanctioned reconcile_positions IPC accessor and
+        # startup-seeded position count; no broker writes, no config mutation.
+        # Any unmet condition runs the session with the variant DISABLED, loud.
+        # Gate C failing disables the whole variant for the session; gate A
+        # (per-trade E1+E2+E3) still governs individual positions when C passes.
+        if self._config.ladder_variant is not None:
+            self._run_ladder_prearm_smoke()
+
         # Sync live balance from cTrader after feed connects (two-balance model)
         if isinstance(self._market_feed, OpenApiSpotFeed):
             self._sync_live_balance()
@@ -2258,6 +2268,81 @@ class ForwardTestEngine:
                 side, volume,
             )
 
+    @staticmethod
+    def evaluate_ladder_prearm(
+        *, reconcile_ok, seeded_count, dispatch_count, relocation_count
+    ):
+        """Card 8244b118 (far-TP gate C): evaluate pre-arm conditions.
+
+        ALL must hold for the ladder variant to run this session:
+          1. reconcile_positions read succeeded (non-error; a disconnect
+             reply or IPC exception is NOT a success — card d27e80e2).
+          2. at least one tracked position seeded at startup.
+          3. 'ladder entry TP relocated' wire evidence exists for ALL
+             current-session variant-lane dispatches (a resumed/re-started
+             session that dispatched without relocation evidence must not
+             arm the ladder).
+        Returns the list of failed-condition descriptions (empty = PASS).
+        """
+        failed = []
+        if not reconcile_ok:
+            failed.append(
+                "reconcile_positions read failed (error/disconnect reply)"
+            )
+        if seeded_count < 1:
+            failed.append(
+                "no tracked positions seeded at startup"
+            )
+        if relocation_count < dispatch_count or (
+            dispatch_count > 0 and relocation_count == 0
+        ):
+            failed.append(
+                "missing 'ladder entry TP relocated' wire evidence for "
+                f"current-session dispatches "
+                f"({relocation_count}/{dispatch_count})"
+            )
+        return failed
+
+    def _run_ladder_prearm_smoke(self):
+        """Card 8244b118 (far-TP gate C): startup pre-arm smoke (R3).
+
+        Read-only: one typed reconcile_positions read through the REAL feed
+        accessor (existing IPC only), the startup seed count recorded by
+        _seed_existing_positions, and the per-session wire-evidence
+        counters. ANY failed condition tears down the just-built ladder
+        controller (still before _running=True, so no tick has observed
+        it) and logs a LOUD startup line naming the failed conditions;
+        the session then runs with the ladder variant disabled (_ladder is
+        None → _live_entry_tp falls back to take_profit_1, no rung/slice/
+        SL-amend machinery is ever registered). Never silently manage.
+        Gate A interplay: with C passing, nothing changes for the per-trade
+        gate; with C failing, the variant is absent entirely, so gate A has
+        nothing to govern — the disable is strictly more conservative.
+        """
+        read = self._read_positions_typed(self._market_feed)
+        failed = self.evaluate_ladder_prearm(
+            reconcile_ok=read is not None,
+            seeded_count=getattr(self._health, "seeded_positions", 0),
+            dispatch_count=getattr(self, "_ladder_session_dispatches", 0),
+            relocation_count=getattr(self, "_ladder_session_relocations", 0),
+        )
+        if failed:
+            self._ladder_session_disabled = True
+            self._ladder = None
+            logger.error(
+                "FAR-TP GATE C: ladder variant %s DISABLED for this session — "
+                "pre-arm smoke FAILED: %s",
+                self._config.ladder_variant,
+                "; ".join(failed),
+            )
+        else:
+            self._ladder_session_disabled = False
+            logger.info(
+                "far-TP gate C: pre-arm smoke PASSED — ladder variant %s "
+                "enabled for this session",
+                self._config.ladder_variant,
+            )
+
     def _live_entry_tp(self, signal):
         """Card 5ffe2472 C3: entry inline TP level (NEW entries only).
 
@@ -2278,6 +2363,14 @@ class ForwardTestEngine:
         tp1 = signal.take_profit_1 if signal.take_profit_1 else None
         if getattr(self._config, "ladder_variant", None) is None:
             return tp1
+        # Card 8244b118 (far-TP gate C): per-session wire-evidence counters.
+        # Every variant-lane dispatch increments the dispatch counter; each
+        # successful relocation log line increments the relocation counter.
+        # The pre-arm smoke (start seam) requires relocation evidence for ALL
+        # current-session dispatches before the variant stays enabled.
+        self._ladder_session_dispatches = (
+            getattr(self, "_ladder_session_dispatches", 0) + 1
+        )
         controller = getattr(self, "_ladder", None)
         if controller is None:
             return tp1
@@ -2294,6 +2387,12 @@ class ForwardTestEngine:
             if side not in ("long", "short"):
                 return tp1
             far_tp = price_at_r(entry, risk_dist, side, controller.config.far_tp_r)
+            # Card 8244b118 (far-TP gate C): wire-evidence counter — this log
+            # line IS the 'ladder entry TP relocated' evidence the pre-arm
+            # smoke checks for current-session dispatches.
+            self._ladder_session_relocations = (
+                getattr(self, "_ladder_session_relocations", 0) + 1
+            )
             logger.info(
                 "ladder entry TP relocated: tp1=%.5f -> far_tp=%.5f (far_tp_r=%s)",
                 float(tp1) if tp1 is not None else 0.0,
