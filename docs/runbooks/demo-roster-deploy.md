@@ -99,6 +99,31 @@ systemctl --user enable --now ayumi-demo-roster
   "demo.ctraderapi.com"` and `_load_roster_config` fails closed on any
   other `openapi_host`. Outbound: `demo.ctraderapi.com:5035` only.
 
+## Restart preflight (REQUIRED before any stop/restart — card ff44d3b8)
+
+Before any `systemctl --user stop/restart` of an `ayumi-demo-roster*.service`
+unit, run the preflight guard. A FAIL exits non-zero and the `&&` chain never
+stops a healthy roster (2026-12-04 incident: slot A was stopped, the restart
+then failed closed on a missing `data/.credentials` — ~6 min downtime):
+
+```bash
+scripts/roster_restart_preflight.py \
+  && systemctl --user restart ayumi-demo-roster.service
+```
+
+* The config path is read from the unit's `ExecStart --config` (slot A
+  resolves to `config/engines/slot-a/demo-roster.yaml` in the live tree);
+  override with `--config PATH` or point `--live-tree PATH` at a different
+  tree. `--unit` selects a different roster unit.
+* Checks (read-only, HR55: never prints credential values or key names
+  beyond the four public field names): `data/.credentials` exists/regular,
+  parses (version 1), has non-empty client_id/client_secret/access_token/
+  account_id; no legacy non-empty `CTRADER_OPENAPI_*` in `.env` (engine
+  RULE #2 gate); roster config exists + parses; unit state reported
+  (inactive ⇒ a start is a recovery, not a restart).
+* Exit `0` PASS only; `1` FAIL (failed check names printed); `2` systemd
+  query error. Tests: `tests/unit/test_roster_restart_preflight.py`.
+
 ## Transport flip (at the CB1 cutover window — OWNER step)
 
 Edit `config/engines/slot-a/demo-roster.yaml`:
