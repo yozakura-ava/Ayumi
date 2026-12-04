@@ -89,7 +89,7 @@ def _engine_with_runner(runner: BlendForwardTestRunner):
     engine._trade_logger = None
     engine._stats_retry_max = 1
     engine._stats_fail_count = 0
-    engine._last_known_good_confidence = signal_confidence_default = 0.5
+    engine._last_known_good_confidence = 0.5
     engine._post_fill_sl_verified = set()
     engine._post_fill_sl_lock = threading.Lock()
     # ladder_variant set → _live_entry_tp relocates to far_tp (3R below
