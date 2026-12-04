@@ -19,7 +19,6 @@ All fakes — no network, no Twisted reactor, no live broker IPC.
 
 from __future__ import annotations
 
-import inspect
 import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -129,18 +128,58 @@ def drive(owner: BrokerSessionOwner, seconds: float) -> None:
 
 
 class TestProductionWiring:
-    def test_build_components_wires_get_open_positions(self):
+    def test_build_components_wires_get_open_positions(self, tmp_path, monkeypatch):
         """Production composition must inject the catalog-resolving
         reconcile adapter (per-symbol lotSize + real names) as the
         positions seam — the f6f22701 read-path root cause was wiring a
-        scaling-unaware callable here."""
+        scaling-unaware callable here. Functional assertion: build the
+        production components and inspect the LIVE positions_fn binding
+        (card a1407a58 r3 — replaces the inspect.getsource substring
+        tripwire, which broke when the r1 partial-bind reformatted the
+        source; Rin f6f22701 LOW-1 predicted exactly this coupling)."""
+        import functools
+        import json
+
         import ctrader_broker.service as service
 
-        source = inspect.getsource(service.build_components)
-        assert "positions_fn=get_open_positions" in source
-        # And the injected callable is THE adapter that resolves the
-        # per-symbol catalog + loud fallback (d6f9384d / f6f22701):
-        assert get_open_positions.__module__ == "adapters.ctrader.account_state"
+        (tmp_path / "data").mkdir()
+        creds = {
+            "version": 1,
+            "client_id": "cid-synthetic",
+            "client_secret": "sec-synthetic",
+            "access_token": "access-synthetic",
+            "refresh_token": "refresh-synthetic",
+            "account_id": ACCT_SLOT_A,
+            "trader_login": ACCT_SLOT_A,
+        }
+        cred_path = tmp_path / "data" / ".credentials"
+        cred_path.write_text(json.dumps(creds))
+        config = BrokerConfig(
+            root=tmp_path,
+            watch_interval_s=3600.0,
+            token_check_interval_s=3600.0,
+        )
+
+        # Without the a1407a58 env hook: the seam is THE adapter itself.
+        monkeypatch.delenv("AYUMI_SYMBOL_ID_MAP", raising=False)
+        comps = service.build_components(config)
+        assert comps.positions_fn is get_open_positions
+        assert comps.positions_fn.__name__ == "get_open_positions"
+        assert comps.positions_fn.__module__ == "adapters.ctrader.account_state"
+
+        # With the hook: a partial of THE adapter carrying the parsed
+        # symbol_id_map plumbing (r1 design — applied only after catalog
+        # + bounded retry miss, loud-logged in the adapter).
+        monkeypatch.setenv("AYUMI_SYMBOL_ID_MAP", "12345:EURUSD:1")
+        comps = service.build_components(config)
+        assert isinstance(comps.positions_fn, functools.partial)
+        assert comps.positions_fn.func is get_open_positions
+        assert comps.positions_fn.func.__module__ == (
+            "adapters.ctrader.account_state"
+        )
+        assert comps.positions_fn.keywords["symbol_id_map"] == {
+            12345: ("EURUSD", 1),
+        }
 
 
 class TestSnapshotScaling:
