@@ -75,6 +75,15 @@ LADDER_PENDING_RESEND_SPAN_S = 30.0
 #     tick_ts_fn (stale/absent feed → fall back to the timer alone);
 #   - non-price refusals keep the existing fail-loud behavior.
 AMEND_REFUSED_BACKOFF_S = 60.0
+
+# Card df80b01b: the broker service refuses an amend whose new SL/TP is on
+# the losing side of the CURRENT reference price. Sending anyway produced a
+# per-tick untyped-rejection ERROR storm (17k+ lines live, 2026-12-04) and
+# starved the tick callbacks (backpressure drops): each send blocks the
+# callback for a synchronous IPC round trip. Gate BEFORE sending, and
+# surrender after N consecutive broker rejections — a refusal never moved
+# protection, so surrendering keeps the last accepted SL/TP in force.
+AMEND_REJECT_SURRENDER_N = 3
 #: A tick older than this is STALE for the permitted-side check — a stale
 #: feed must not authorize a retry off a possibly-moved price; the timer
 #: path governs instead.
@@ -422,6 +431,8 @@ class LadderController:
         self._time_fn = time_fn or time.time
         self._slice_closer = slice_closer
         self._sl_amender = sl_amender
+        # Card df80b01b: INFO-once bookkeeping for the pre-send amend gate.
+        self._amend_gate_logged: set[tuple[str, float]] = set()
         # Card 68254338 (Phase 5a, council-bound): read-only volume-truth
         # accessor, ``position_id -> live volume | None``. ``None`` return
         # (or a raise) means "feed not operational / reconcile unavailable"
@@ -534,6 +545,50 @@ class LadderController:
                 return False
         ref = bid if state.side == "long" else ask
         return ref <= sl if state.side == "short" else ref >= sl
+
+    def _amend_prices_valid(
+        self, state: "LadderState", sl: float, tp: float | None,
+        bid: float, ask: float,
+    ) -> bool:
+        """Card df80b01b: exact mirror of the broker-side protective-side
+        gate (broker_order_state._protective): buy → SL < ref, TP > ref;
+        sell → SL > ref, TP < ref; ref = bid for long, ask for short (the
+        same conservative side BrokerSpotFeed.amend_sl_tp resolves).
+        A ``None`` price is skipped (the adapter sends only present sides).
+        NOTE: the engine has no symbol minimum-stop-distance input; the
+        broker's own distance refusal (if any) is absorbed by the
+        surrender cap below, never a per-tick retry."""
+        ref = bid if state.side == "long" else ask
+        if not ref or ref <= 0.0:
+            return False
+        ok_sl = sl < ref if state.side == "long" else sl > ref
+        if not ok_sl:
+            return False
+        if tp is not None:
+            ok_tp = tp > ref if state.side == "long" else tp < ref
+            if not ok_tp:
+                return False
+        return True
+
+    def _log_amend_gate_hold(self, state: "LadderState", amend: dict) -> None:
+        """Card df80b01b: INFO once per position+sl (rung) while the gate
+        holds the amend; DEBUG afterwards. NO broker send, NO refusal."""
+        sl = float(amend["sl"])
+        key = (state.position_id, sl)
+        if key in self._amend_gate_logged:
+            logger.debug(
+                "ladder %s: amend gated — new SL/TP invalid vs current ref "
+                "price (sl=%.5f) — holding (no send)",
+                state.position_id, sl,
+            )
+            return
+        self._amend_gate_logged.add(key)
+        logger.info(
+            "ladder %s: amend gated — new SL/TP invalid vs current ref "
+            "price (sl=%.5f, side=%s) — holding until price permits "
+            "(no send, no broker refusal)",
+            state.position_id, sl, state.side,
+        )
 
     def _log_amend_backoff(self, state: "LadderState", amend: dict, now: float) -> None:
         """Card 0afb8779: INFO at most ONCE per back-off window."""
@@ -1138,6 +1193,16 @@ class LadderController:
         if state.pending_amend is not None:
             amend = state.pending_amend
             now = self._time_fn()
+            # Card df80b01b: PRE-SEND validity gate. Never send an amend the
+            # broker must refuse: a refusal crosses IPC untyped (no
+            # E_WRONG_SIDE error_code), logs ERROR per attempt, and the
+            # synchronous send blocks this tick callback (backpressure
+            # drops). INFO once per position+rung; DEBUG after.
+            if not self._amend_prices_valid(
+                state, float(amend["sl"]), amend.get("tp"), bid, ask
+            ):
+                self._log_amend_gate_hold(state, amend)
+                return None
             # Card 0afb8779: wrong-side back-off gate. pending_amend stays
             # ARMED through a refusal; the retry resumes when a FRESH ref
             # price crosses to the permitted side of the SL level or the
@@ -1158,8 +1223,10 @@ class LadderController:
                     ))
             except WrongSideSLRefused as exc:
                 # PRICE-SIDE refusal (typed, structured — never free-text
-                # sniffing): back off, keep the amend armed.
+                # sniffing): back off, keep the amend armed. Card df80b01b:
+                # also count it toward the surrender cap.
                 amend["last_amend_refused_ts"] = now
+                amend["reject_count"] = int(amend.get("reject_count") or 0) + 1
                 self._persist()
                 self._log_amend_backoff(state, amend, now)
                 self._telemetry({
@@ -1173,11 +1240,48 @@ class LadderController:
             if amend_ok:
                 state.sl_r = amend["sl_r"]
                 state.pending_amend = None
+                self._amend_gate_logged.discard(
+                    (state.position_id, float(amend["sl"]))
+                )
                 self._persist()
                 self._telemetry({
                     "event": "sl_amend_ok", "position_id": state.position_id,
                     "sl": amend["sl"], "tp": amend["tp"],
                 })
+            elif self._sl_amender is not None:
+                # Card df80b01b: untyped broker rejection (no E_WRONG_SIDE
+                # on the wire — the live 2026-12-04 storm shape). Engage
+                # the same back-off and count it; after
+                # AMEND_REJECT_SURRENDER_N consecutive rejections surrender
+                # the armed amend: a refusal NEVER moved protection, so the
+                # last accepted SL/TP simply stay in force. This also stops
+                # amends to positions already closed broker-side whose
+                # close event has not surfaced yet (reconcile-absent gap).
+                amend["last_amend_refused_ts"] = now
+                amend["reject_count"] = int(amend.get("reject_count") or 0) + 1
+                self._persist()
+                if amend["reject_count"] >= AMEND_REJECT_SURRENDER_N:
+                    state.pending_amend = None
+                    self._amend_gate_logged.discard(
+                        (state.position_id, float(amend["sl"]))
+                    )
+                    self._persist()
+                    logger.critical(
+                        "ladder %s: surrendering armed amend after %d "
+                        "consecutive broker rejections (sl=%.5f tp=%s) — "
+                        "protection remains at the last accepted level "
+                        "(refusals never moved it)",
+                        state.position_id, amend["reject_count"],
+                        float(amend["sl"]), amend.get("tp"),
+                    )
+                    self._telemetry({
+                        "event": "sl_amend_surrendered",
+                        "position_id": state.position_id,
+                        "sl": amend["sl"], "tp": amend["tp"],
+                        "rejects": amend["reject_count"],
+                    })
+                else:
+                    self._log_amend_backoff(state, amend, now)
             return None
 
         order = evaluate_rung(self.config, state, bid, ask)

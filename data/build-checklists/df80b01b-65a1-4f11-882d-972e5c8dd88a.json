@@ -1,0 +1,19 @@
+{
+  "card_id": "df80b01b-65a1-4f11-882d-972e5c8dd88a",
+  "title": "Ladder amend refusal storm fix (gate + backoff + surrender)",
+  "branch": "build/df80b01b-amend-gate",
+  "base": "origin/main 9deefa15",
+  "allowed_files": [
+    "src/forex_bot/adapters/ctrader/ladder.py",
+    "tests/unit/adapters/ctrader/test_ladder_amend_gate_df80b01b.py",
+    "data/build-checklists/df80b01b-65a1-4f11-882d-972e5c8dd88a.json"
+  ],
+  "checks": [
+    {"id": "AC1", "desc": "Pre-send gate: no amend sent when new SL/TP invalid vs current ref price; INFO once per position+rung"},
+    {"id": "AC2", "desc": "Untyped False refusal engages 60s backoff; surrender after 3 consecutive rejects (CRITICAL, protection unchanged)"},
+    {"id": "AC3", "desc": "Wrong-side guard NOT loosened; typed WrongSideSLRefused path unchanged"},
+    {"id": "AC4", "desc": "Terminal close stops amends (state pop + surrender bounds reconcile window)"},
+    {"id": "AC5", "desc": "Harness measurement: wrong-side series sends 0 amends post-gate (vs per-tick pre-gate)"}
+  ],
+  "tests": "tests/unit/adapters/ctrader/test_ladder_amend_gate_df80b01b.py + existing backoff/state tests, via scripts/run_test_scope.sh under cpu_guard"
+}
