@@ -390,14 +390,35 @@ class TestPersistenceAndCloseAttribution:
         assert ctrl2.restore(snap) == 1
         assert ctrl2.state("424242").ladder_managed is False
 
-    def test_pre_gate_snapshot_defaults_managed(self):
-        ctrl = LadderController(L2_DEFAULT_CONFIG, None, None)
-        ctrl.restore([{
-            "position_id": "1", "entry_price": ENTRY, "risk_dist": RISK,
-            "side": "long", "original_volume": 0.10,
-            "remaining_volume": 0.10,
-        }])
-        assert ctrl.state("1").ladder_managed is True
+    def test_legacy_snapshot_restores_deferred_and_self_heals(self):
+        """Card 1e954c2e R2 (Rin F1 regression): a pre-gate snapshot with
+        NO gate flag restores DEFERRED (fail-closed), never reaches the
+        rung/SL machinery before GRANTED, and the amortized E2 recheck
+        promotes it after two consecutive clean broker-truth reads."""
+        feed = make_feed([[_row()], [_row()], [_row()]])
+        clock = _TimeClock()
+        sent: list = []
+        ctrl = make_controller(feed, clock, sent)
+        legacy_snap = [{
+            "position_id": "424242", "entry_price": ENTRY,
+            "risk_dist": RISK, "side": "long",
+            "original_volume": 0.10, "remaining_volume": 0.10,
+            # deliberately no ladder_managed / gate_e2_clean_reads
+        }]
+        assert ctrl.restore(legacy_snap) == 1
+        st = ctrl.state("424242")
+        assert st.ladder_managed is False
+        assert st.gate_e2_clean_reads == 0
+        # fail-closed at a deep-profit price: no slice, no executor call
+        bid = ENTRY + 2.0 * RISK
+        assert ctrl.on_tick({"424242": (bid, bid)}) == []   # clean read 1
+        assert sent == []
+        clock.advance(6.0)
+        orders = ctrl.on_tick({"424242": (bid, bid)})       # clean 2 → grant
+        assert ctrl.state("424242").ladder_managed is True
+        # promoted THIS tick: rung machinery drives immediately after
+        assert len(orders) == 1 and orders[0].rung_index == 0
+        assert sent and sent[0][0] == "424242"
 
     def test_terminal_close_carries_gate_granted_flag(self):
         """L1 certification counter (card 5845f164) linkage: managed

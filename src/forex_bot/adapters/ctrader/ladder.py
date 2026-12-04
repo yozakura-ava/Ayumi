@@ -876,9 +876,15 @@ class LadderController:
                         re_send_rungs=set(
                             int(i) for i in snap.get("re_send_rungs", [])
                         ),
-                        # Card 1e954c2e: pre-gate snapshots carry neither
-                        # key → managed=True, streak 0 (backward compat).
-                        ladder_managed=bool(snap.get("ladder_managed", True)),
+                        # Card 1e954c2e R2 (Rin F1): a PRE-GATE (legacy)
+                        # snapshot missing the flag must restore DEFERRED,
+                        # not GRANTED — defaulting True put deploy-transition
+                        # positions into the machinery without any gate
+                        # verdict (the only non-GRANTED bypass path). The
+                        # amortized E2 recheck self-heals them to GRANTED
+                        # after two consecutive clean broker-truth reads
+                        # (the snapshot already carries entry/risk_dist).
+                        ladder_managed=bool(snap.get("ladder_managed", False)),
                         gate_e2_clean_reads=int(
                             snap.get("gate_e2_clean_reads", 0) or 0
                         ),
