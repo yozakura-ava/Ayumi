@@ -874,6 +874,41 @@ class LadderController:
         except (TypeError, ValueError):
             return None
 
+    def _drop_externally_closed_locked(
+        self, state: LadderState, *, source: str
+    ) -> None:
+        """Broker truth: position gone (live=0) while only a PARTIAL slice
+        was pending — an external full close. Clear the pending leg, drop
+        the state, and surface telemetry; never mark a rung fired and never
+        arm an SL amend (RCA 2026-12-03, per-tick external-close guard).
+        Caller holds ``self._lock`` (persist re-entry is safe by design)."""
+        pending = state.pending_slice
+        state.pending_slice = None  # the leg can never fill: position gone
+        self._states.pop(state.position_id, None)
+        self._persist()
+        self._telemetry({
+            "event": "external_full_close_volume_truth",
+            "position_id": state.position_id,
+            "live_volume": 0.0,
+            "pending_slice_volume": (
+                float(pending["volume"]) if pending else None
+            ),
+            "pending_rung": (
+                pending["rung_index"] + 1 if pending else None
+            ),
+            "remaining_volume": state.remaining_volume,
+            "source": source,
+        })
+        logger.critical(
+            "ladder %s: live volume 0.0000 with PARTIAL pending rung %s "
+            "slice (%.4f of %.4f remaining) — position closed broker-side "
+            "externally; NO rung fired, NO amend armed, ladder state dropped",
+            state.position_id,
+            (pending["rung_index"] + 1) if pending else "?",
+            float(pending["volume"]) if pending else 0.0,
+            state.remaining_volume,
+        )
+
     def _confirm_pending_slice(
         self, state: LadderState, live_vol: float | None, *, source: str
     ) -> str:
@@ -1010,6 +1045,19 @@ class LadderController:
             slice_vol = float(pending["volume"])
             live = self._read_live_volume(state)
             if live is not None:
+                if live <= 1e-9 and slice_vol + 1e-9 < state.remaining_volume:
+                    # RCA 2026-12-03 22:07Z (acct 46877902, demo slot A):
+                    # live=0 with a PARTIAL pending slice is an external
+                    # FULL close (SL/TP/stop-out/manual), NOT our slice.
+                    # The old unconditional confirm marked rungs fired that
+                    # never executed and armed SL amends for dead positions
+                    # (four stale slices "confirmed" on USDJPY positions
+                    # the broker had closed hours earlier). Fail closed:
+                    # drop the leg and the state, no rung, no amend.
+                    self._drop_externally_closed_locked(
+                        state, source="per_tick_reconcile"
+                    )
+                    return None
                 if live <= 1e-9 or live <= state.remaining_volume - slice_vol + 1e-9:
                     # Volume truth proves the slice left the position —
                     # confirm the close (rung fired, amend armed) exactly
