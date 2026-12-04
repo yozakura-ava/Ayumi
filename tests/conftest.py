@@ -173,6 +173,57 @@ def _pin_trading_db_path(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Blend position-context store isolation (card c921e1d8)
+# ---------------------------------------------------------------------------
+# Card 54a2457e gave BlendForwardTestRunner a durable position_id → entry-
+# context JSONL store. Its resolution order is config['position_context_path']
+# → env BLEND_POSITION_CONTEXT_PATH → the repo-relative default
+# ``data/blend_position_context.jsonl``. Tests that build a runner WITHOUT a
+# configured path (e.g. tests/unit/rsi_v2/test_blend_runner_close_seam.py's
+# _build_runner) therefore fall through to the repo file — which is
+# gitignored, persists across runs, and accumulates stale position records.
+# Observed failure shapes (all order/run-history dependent):
+#   * close classification flips (exit_reason 'broker' instead of 'manual')
+#     when a stale record for the same position id is found in the store;
+#   * the conftest data-guard flags 'modified: data/blend_position_context.jsonl'
+#     at teardown of the very tests the stale store corrupts.
+# Fixture-level fix, mirroring the ``_pin_trading_db_path`` pattern: point the
+# env var at each test's tmp_path in setup and at a session scratch path in
+# teardown, so the live environment NEVER carries the repo default between
+# or after tests (background threads can outlive a test). Instances resolve
+# the path at __init__ time, so per-test env pinning covers every runner
+# constructed inside the test. Tests that pass an explicit config path are
+# unaffected (their config wins).
+_SESSION_BLEND_CTX_SCRATCH = os.path.join(
+    _SESSION_SCRATCH_DIR, "blend_position_context.jsonl"
+)
+os.environ["BLEND_POSITION_CONTEXT_PATH"] = os.environ.get(
+    "BLEND_POSITION_CONTEXT_PATH"
+) or _SESSION_BLEND_CTX_SCRATCH
+
+
+@pytest.fixture(autouse=True)
+def _pin_blend_position_context_path(tmp_path):
+    """Card c921e1d8: no unit test may read or write the repo
+    data/blend_position_context.jsonl store.
+
+    Set the env var to this test's tmp_path AND keep the session default on
+    the conftest-import-time session scratch (never the repo path), so stale
+    records from earlier runs/tests can never re-classify a close or trip
+    the data-guard teardown. Deliberately NOT monkeypatch-based: teardown
+    must leave the SESSION scratch in place (like ``_pin_trading_db_path``),
+    not restore the repo default.
+    """
+    ctx_path = tmp_path / "blend_position_context.jsonl"
+    old_env = os.environ.get("BLEND_POSITION_CONTEXT_PATH")
+    os.environ["BLEND_POSITION_CONTEXT_PATH"] = str(ctx_path)
+    try:
+        yield
+    finally:
+        os.environ["BLEND_POSITION_CONTEXT_PATH"] = _SESSION_BLEND_CTX_SCRATCH
+
+
+# ---------------------------------------------------------------------------
 # External writer exemption (card 22fb282b, followup4)
 # ---------------------------------------------------------------------------
 # The live forward-test engine (scripts/launch_blend_forward_test.py) writes

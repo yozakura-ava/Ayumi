@@ -102,7 +102,8 @@ def test_close_row_emitted_once_with_outcome_r(tmp_path):
     runner = _build_runner(tmp_path, live_dir=tmp_path / "live")
     _signal_id, risk_amount, live_dir = _open_mapped_position(runner, tmp_path)
 
-    runner.close_position("pos-df83", pnl=25.0)
+    # Card 4efc2be8: the roster explicitly requested this close → hint it
+    runner.close_position("pos-df83", pnl=25.0, exit_reason_hint="manual")
 
     close_rows = _rows(live_dir, event="close")
     assert len(close_rows) == 1, f"expected ONE close row, got {len(close_rows)}"
@@ -113,8 +114,8 @@ def test_close_row_emitted_once_with_outcome_r(tmp_path):
     assert close["position_id"] == "pos-df83"
     assert close["outcome_r"] == pytest.approx(25.0 / risk_amount)
     assert close["outcome_r_gross"] == pytest.approx(25.0 / risk_amount)
-    # Card eb8063b8: a close the roster itself requested is a MANUAL exit —
-    # the pnl-sign tp_hit/sl_hit heuristic is superseded for requested closes.
+    # Card eb8063b8 (as merged by 4efc2be8): a close the roster itself
+    # requested is a MANUAL exit — pass the request hint explicitly.
     assert close["exit_reason"] == "manual"
     assert "requested" in close["exit_ledger"]["exit_reason_basis"]
     assert close["risk_amount"] == pytest.approx(risk_amount)
@@ -152,7 +153,8 @@ def test_unmapped_close_emits_degraded_row_without_risk_corruption(tmp_path):
     baseline = runner._sizer.open_risk
     live_dir = tmp_path / "live"
 
-    runner.close_position("pos-ghost", pnl=None)  # no mapping, unknown pnl
+    runner.close_position("pos-ghost", pnl=None,
+                          exit_reason_hint="manual")  # no mapping, unknown pnl
 
     close_rows = _rows(live_dir, event="close")
     assert len(close_rows) == 1, "unmapped close must still land once"
@@ -162,8 +164,9 @@ def test_unmapped_close_emits_degraded_row_without_risk_corruption(tmp_path):
     assert close["verdict_source"] == "live"
     assert close["position_id"] == "pos-ghost"
     assert close["outcome_r"] is None  # honest: no pnl, no risk denominator
-    # Card eb8063b8: the roster requested this close → manual, even though
-    # the realized pnl is unknown (outcome honesty untouched).
+    # Card eb8063b8 (as merged by 4efc2be8): the roster requested this
+    # close → manual, even though the realized pnl is unknown (outcome
+    # honesty untouched).
     assert close["exit_reason"] == "manual"
     missing = [f for f in REQUIRED_TRADE_FIELDS if f not in close]
     assert missing == []
@@ -184,7 +187,8 @@ def test_mapped_close_unknown_pnl_stays_outcome_less(tmp_path):
     runner = _build_runner(tmp_path, live_dir=tmp_path / "live")
     _signal_id, risk_amount, live_dir = _open_mapped_position(runner, tmp_path)
 
-    runner.close_position("pos-df83", pnl=None)
+    runner.close_position("pos-df83", pnl=None,
+                          exit_reason_hint="manual")
 
     close_rows = _rows(live_dir, event="close")
     assert len(close_rows) == 1
@@ -192,7 +196,7 @@ def test_mapped_close_unknown_pnl_stays_outcome_less(tmp_path):
     assert close["row_key"] == "close:pos-df83"
     assert close["risk_amount"] == pytest.approx(risk_amount)
     assert close["outcome_r"] is None  # pnl unknown → never a fabricated 0.0-R
-    assert close["exit_reason"] == "manual"  # card eb8063b8: requested close
+    assert close["exit_reason"] == "manual"  # roster-requested close (4efc2be8)
     validate_row(close, strict_features=False)
     # slot still releases (the AC3 point) despite the unknown pnl
     assert runner._sizer.open_risk == pytest.approx(0.0)

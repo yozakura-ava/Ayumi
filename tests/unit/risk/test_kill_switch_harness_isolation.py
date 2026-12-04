@@ -60,6 +60,24 @@ def isolated_state_dir(tmp_path):
     return d
 
 
+@pytest.fixture
+def non_tmp_root():
+    """A unique, writable NON-tmp root dir for production-path simulation.
+
+    Card c921e1d8: the previous /opt-based fixtures hit root-owned /opt on
+    build hosts (PermissionError on mkdir). ``/var/tmp`` is writable by the
+    test user and deliberately NOT in ``_is_production_state_dir``'s
+    tmp-prefix list, so it still resolves as a production path under the
+    guard. mkdtemp gives per-test uniqueness (parallel/xdist safe) and the
+    fixture tears the tree down so nothing leaks on the host.
+    """
+    import shutil
+
+    d = Path(tempfile.mkdtemp(prefix="ayumi_test_non_tmp_", dir="/var/tmp"))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # Helper-function tests (pure unit, no harness env needed)
 # ---------------------------------------------------------------------------
@@ -140,7 +158,7 @@ class TestInitGuard:
     """``__init__`` refuses harness + production state_dir at construction."""
 
     def test_harness_with_production_state_dir_raises(
-        self, harness_env, tmp_path
+        self, harness_env, non_tmp_root
     ):
         """Regression: harness run with production state_dir must fail loud.
 
@@ -151,18 +169,11 @@ class TestInitGuard:
         """
         # Anchor tmp_path under a non-tmp prefix so _is_production_state_dir
         # returns True. Use a path outside tmp/ that still exists locally.
-        production_path = Path("$AYUMI_ROOT/data/kill_switches")
-        # Don't require the path to exist — the guard must catch this
-        # BEFORE any filesystem operation, so a missing dir is fine.
-        # If it doesn't exist on this machine, fall back to a symlink-free
-        # non-tmp path we can create.
-        if not production_path.exists():
-            # Use /var/tmp if present, otherwise an explicit non-tmp local
-            # dir under /opt or /srv. /opt exists on most test images.
-            fallback = Path("/opt") / "ayumi_test_production_state"
-            fallback.mkdir(parents=True, exist_ok=True)
-            production_path = fallback / "kill_switches"
-            production_path.mkdir(exist_ok=True)
+        # Card c921e1d8: /var/tmp (via the ``non_tmp_root`` fixture) instead
+        # of the previous root-owned-/opt fallback, which raised
+        # PermissionError on build hosts before the guard could be exercised.
+        production_path = non_tmp_root / "kill_switches"
+        production_path.mkdir(parents=True, exist_ok=True)
 
         with pytest.raises(RuntimeError) as excinfo:
             KillSwitchManager(state_dir=str(production_path))
@@ -210,7 +221,7 @@ class TestRuntimeGuard:
     """Persistence methods re-check the guard on every call (belt-and-suspenders)."""
 
     def test_append_history_refuses_in_harness_with_production_dir(
-        self, harness_env, monkeypatch, tmp_path
+        self, harness_env, monkeypatch, tmp_path, non_tmp_root
     ):
         """Even if the object was constructed without the guard firing
         (e.g. env var was set AFTER __init__), ``_append_history`` must
@@ -230,16 +241,9 @@ class TestRuntimeGuard:
 
         # Move state_dir to a production path AFTER init to simulate the
         # ``_HarnessIsolatedKS`` subclass reassignment edge case.
-        # We use a path under /opt or /srv that exists; fall back to /tmp.
-        non_tmp = Path("/opt")
-        if non_tmp.exists():
-            fake_production = non_tmp / "ayumi_test_runtime_production" / "kill_switches"
-            fake_production.mkdir(parents=True, exist_ok=True)
-        else:
-            # On unusual images without /opt, this branch documents the
-            # intent but the test will be skipped — the init-time guard
-            # already covers the standard regression path.
-            pytest.skip("requires /opt for non-tmp production path simulation")
+        # Card c921e1d8: /var/tmp (writable, non-tmp-prefix) instead of /opt.
+        fake_production = non_tmp_root / "kill_switches"
+        fake_production.mkdir(parents=True, exist_ok=True)
         mgr._state_dir = fake_production
 
         with pytest.raises(RuntimeError) as excinfo:
@@ -248,7 +252,7 @@ class TestRuntimeGuard:
         assert "_append_history" in str(excinfo.value)
 
     def test_save_state_refuses_in_harness_with_production_dir(
-        self, harness_env, monkeypatch, tmp_path
+        self, harness_env, monkeypatch, tmp_path, non_tmp_root
     ):
         """``_save_state`` re-checks the guard on every call."""
         monkeypatch.delenv("AYUMI_HARNESS", raising=False)
@@ -257,12 +261,9 @@ class TestRuntimeGuard:
         mgr = KillSwitchManager(state_dir=str(ks_dir), disabled=False)
         monkeypatch.setenv("AYUMI_HARNESS", "1")
 
-        non_tmp = Path("/opt")
-        if non_tmp.exists():
-            fake_production = non_tmp / "ayumi_test_runtime_production_state" / "kill_switches"
-            fake_production.mkdir(parents=True, exist_ok=True)
-        else:
-            pytest.skip("requires /opt for non-tmp production path simulation")
+        # Card c921e1d8: /var/tmp (writable, non-tmp-prefix) instead of /opt.
+        fake_production = non_tmp_root / "kill_switches"
+        fake_production.mkdir(parents=True, exist_ok=True)
         mgr._state_dir = fake_production
 
         with pytest.raises(RuntimeError) as excinfo:
@@ -270,7 +271,7 @@ class TestRuntimeGuard:
         assert "_save_state" in str(excinfo.value)
 
     def test_save_strategy_states_refuses_in_harness_with_production_dir(
-        self, harness_env, monkeypatch, tmp_path
+        self, harness_env, monkeypatch, tmp_path, non_tmp_root
     ):
         """``_save_strategy_states`` re-checks the guard on every call."""
         monkeypatch.delenv("AYUMI_HARNESS", raising=False)
@@ -279,14 +280,9 @@ class TestRuntimeGuard:
         mgr = KillSwitchManager(state_dir=str(ks_dir), disabled=False)
         monkeypatch.setenv("AYUMI_HARNESS", "1")
 
-        non_tmp = Path("/opt")
-        if non_tmp.exists():
-            fake_production = (
-                non_tmp / "ayumi_test_runtime_production_strategies" / "kill_switches"
-            )
-            fake_production.mkdir(parents=True, exist_ok=True)
-        else:
-            pytest.skip("requires /opt for non-tmp production path simulation")
+        # Card c921e1d8: /var/tmp (writable, non-tmp-prefix) instead of /opt.
+        fake_production = non_tmp_root / "kill_switches"
+        fake_production.mkdir(parents=True, exist_ok=True)
         mgr._state_dir = fake_production
 
         with pytest.raises(RuntimeError) as excinfo:
@@ -303,21 +299,16 @@ class TestEndToEndIsolation:
     """Full flow: harness env + production state_dir = blocked everywhere."""
 
     def test_harness_activation_blocked_at_every_persistence_site(
-        self, harness_env, tmp_path
+        self, harness_env, non_tmp_root
     ):
         """A harness run that tries to construct with a production path
         fails at __init__ before any persistence call. This pins the
         boundary so any future entry path that forgets the redirect
         fails loudly at startup.
         """
-        non_tmp = Path("/opt")
-        if non_tmp.exists():
-            fake_production = (
-                non_tmp / "ayumi_test_e2e_production" / "kill_switches"
-            )
-            fake_production.mkdir(parents=True, exist_ok=True)
-        else:
-            pytest.skip("requires /opt for non-tmp production path simulation")
+        # Card c921e1d8: /var/tmp (writable, non-tmp-prefix) instead of /opt.
+        fake_production = non_tmp_root / "kill_switches"
+        fake_production.mkdir(parents=True, exist_ok=True)
 
         # 1. __init__ refuses.
         with pytest.raises(RuntimeError):
