@@ -55,6 +55,16 @@ def parse_iso(s: str) -> datetime:
 
 def pull_window(acct: int, a: datetime, b: datetime, tmp: str):
     """One exporter call; returns row list, or None when the response is clipped."""
+    try:
+        return _pull_window_inner(acct, a, b, tmp)
+    except PullError:
+        raise
+    except Exception as e:  # timeouts, malformed lines, missing files: loud, classified
+        raise PullFailure(f"pull failed acct={acct} {a:%Y-%m-%dT%H:%M}Z->{b:%H:%M}Z: "
+                          f"{type(e).__name__}: {e}")
+
+
+def _pull_window_inner(acct: int, a: datetime, b: datetime, tmp: str):
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(
         [os.path.join(REPO, "src", "forex_bot"), os.path.join(REPO, "src")]))
     r = subprocess.run(
@@ -65,14 +75,18 @@ def pull_window(acct: int, a: datetime, b: datetime, tmp: str):
     files = sorted((os.path.join(tmp, f) for f in os.listdir(tmp) if f.endswith(".jsonl")),
                    key=os.path.getmtime)
     if r.returncode != 0 or not files:
-        raise PullError(f"pull failed acct={acct} {a:%Y-%m-%dT%H:%M}Z->{b:%H:%M}Z "
-                        f"rc={r.returncode} stderr={r.stderr[-300:]}")
+        raise PullFailure(f"pull failed acct={acct} {a:%Y-%m-%dT%H:%M}Z->{b:%H:%M}Z "
+                          f"rc={r.returncode} stderr={r.stderr[-300:]}")
     rows = []
     with open(files[-1]) as fh:
         for i, line in enumerate(fh):
             d = json.loads(line)
             if i == 0:
+                # a response AT the per-response cap (~101) is assumed clipped;
+                # a genuinely full window just costs one idempotent re-pull
                 if int(d.get("count", 0)) >= CLIP:
+                    for f in os.listdir(tmp):
+                        os.remove(os.path.join(tmp, f))
                     return None  # clipped -> caller splits
             else:
                 rows.append(d)
@@ -85,12 +99,24 @@ class PullError(RuntimeError):
     pass
 
 
+class ClipError(PullError):
+    """Window still answers the per-response cap at max split depth."""
+
+    exit_code = 4
+
+
+class PullFailure(PullError):
+    """Exporter call failed (non-zero exit, malformed output, timeout)."""
+
+    exit_code = 3
+
+
 def window(acct: int, a: datetime, b: datetime, tmp: str, depth: int = 0):
     """Narrow-window pull with automatic halving on a clipped response."""
     rows = pull_window(acct, a, b, tmp)
     if rows is None:
         if depth >= MAX_DEPTH:
-            raise PullError(f"window still clipped at split depth {depth}: "
+            raise ClipError(f"window still clipped at split depth {depth}: "
                             f"acct={acct} {a:%Y-%m-%dT%H:%M}Z -> {b:%Y-%m-%dT%H:%M}Z")
         m = a + (b - a) / 2
         return window(acct, a, m, tmp, depth + 1) + window(acct, m, b, tmp, depth + 1)
@@ -114,7 +140,8 @@ def seed_file(path: str) -> list:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--accounts", default="46877902,49738376")
+    p.add_argument("--accounts", default="",
+                   help="comma-separated account ids; empty when only seeding")
     p.add_argument("--window-hours", type=float, default=12.0)
     p.add_argument("--lookback-hours", type=float, default=24.0,
                    help="pull from watermark minus this overlap (re-pulls are free: dedupe by deal_id)")
@@ -167,7 +194,7 @@ def main(argv=None) -> int:
                 rows = window(acct, start, end, tmp)
             except PullError as e:
                 print(f"FAIL acct={acct}: {e}", file=sys.stderr)
-                rc = 3
+                rc = getattr(e, "exit_code", 3)  # 3 pull error, 4 clipped-at-depth
                 continue
         if not rows:
             if ns.allow_empty:
@@ -180,6 +207,10 @@ def main(argv=None) -> int:
             continue
         n = store.append_deals(acct, rows)
         total = len(store.load_deals(acct))
+        if any("executed_ms" not in r for r in rows):
+            print(f"FAIL acct={acct}: pulled rows missing executed_ms", file=sys.stderr)
+            rc = 3
+            continue
         last_ms = max(r["executed_ms"] for r in rows)
         if last_ms > store.get_watermark(acct):
             store.set_watermark(acct, last_ms, total)

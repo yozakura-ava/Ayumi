@@ -233,18 +233,20 @@ class DealStore:
         """Position-level summaries (net incl. swap), linked to ledger trades."""
         by_pos: Dict[Any, List[dict]] = defaultdict(list)
         for row in self.rehydrated_deals(account):
-            if since_ms and row["created_ms"] < since_ms:
-                continue
             if link_status and row.get("link_status") != link_status:
                 continue
             by_pos[(account, row["position_id"])].append(row)
         out = []
         for (acct, pid), rows in sorted(by_pos.items(), key=lambda kv: str(kv[0])):
+            if since_ms and min(r["created_ms"] for r in rows) < since_ms:
+                continue  # filter on position FIRST deal, never partial money sums
             led = rows[0].get("ledger") or {}
+            symbols = [r.get("symbol") for r in rows if r.get("symbol") not in (None, UNKNOWN_SYMBOL)]
+            sym = symbols[0] if symbols else UNKNOWN_SYMBOL
             out.append({
                 "account": acct,
                 "position_id": str(pid),
-                "symbol": rows[0].get("symbol"),
+                "symbol": sym,
                 "link_status": rows[0].get("link_status"),
                 "strategy": led.get("strategy"),
                 "cell_id": led.get("cell_id"),

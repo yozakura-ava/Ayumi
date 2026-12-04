@@ -152,5 +152,62 @@ def test_clipped_window_splits_then_fails_loud(tmp_path, monkeypatch):
     assert len(rows) == 2  # halved window recovered the deals
 
     monkeypatch.setattr(mod, "pull_window", lambda *a_: None)  # always clipped
-    with pytest.raises(mod.PullError, match="clipped"):
+    with pytest.raises(mod.ClipError) as ei:
         mod.window(46877902, a, b, str(tmp_path))
+    assert ei.value.exit_code == 4  # clip-at-depth is exit 4, not 3
+
+
+def test_pull_error_vs_clip_exit_codes(tmp_path, monkeypatch):
+    import importlib.util
+    from datetime import datetime, timezone
+    spec = importlib.util.spec_from_file_location(
+        "export_deals_daily", os.path.join(REPO, "scripts", "ops", "export_deals_daily.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def boom(*a_):
+        raise mod.PullFailure("exporter rc=1")
+
+    monkeypatch.setattr(mod, "pull_window", boom)
+    a = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    b = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    with pytest.raises(mod.PullFailure) as ei:
+        mod.window(46877902, a, b, str(tmp_path))
+    assert ei.value.exit_code == 3
+
+
+def test_subprocess_timeout_classified_as_pull_failure(tmp_path, monkeypatch):
+    import importlib.util
+    from datetime import datetime, timezone
+    spec = importlib.util.spec_from_file_location(
+        "export_deals_daily", os.path.join(REPO, "scripts", "ops", "export_deals_daily.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def slow(acct, a, b, tmp):
+        raise TimeoutError("120s elapsed")
+
+    monkeypatch.setattr(mod, "_pull_window_inner", slow)
+    with pytest.raises(mod.PullFailure, match="TimeoutError"):
+        mod.pull_window(46877902, datetime(2026, 12, 1, tzinfo=timezone.utc),
+                        datetime(2026, 12, 2, tzinfo=timezone.utc), str(tmp_path))
+
+
+def test_since_filters_whole_positions_not_partial_money(tmp_path, ledger):
+    store = DealStore(str(tmp_path / "deals"), ledger_path=ledger)
+    t_open = 1796000000000 - 86_400_000  # opened a day BEFORE since
+    store.append_deals(46877902, [deal(1, 555, created=t_open, cpd=CLOSE)])
+    since = 1796000000000
+    # no partial half-trade rows: position excluded entirely (first deal < since)
+    assert store.positions(46877902, since_ms=since) == []
+    assert len(store.positions(46877902)) == 1
+
+
+def test_position_symbol_prefers_resolved_over_unknown(tmp_path):
+    store = DealStore(str(tmp_path / "deals"), ledger_path=None)
+    store.append_deals(46877902, [
+        deal(1, 777, sid=99, created=1796000000000),              # unresolved -> unknown
+        deal(2, 777, sid=4, created=1796000001000, cpd=CLOSE),    # closing deal resolves USDJPY
+    ])
+    p = store.positions(46877902)[0]
+    assert p["symbol"] == "USDJPY"
