@@ -52,10 +52,25 @@ logger = logging.getLogger("ayumi.broker.broker_feed_adapter")
 _ORDER_TIMEOUT_SEC = 30.0
 # Card 3ebc5f12 (boot race, fold cbab32c7): bounded subscribe retry — the
 # second roster may reach start() before the broker socket is serving.
-# Total bound ≈ 6 × 5 s = 30 s, then fail loud (one-shot fail was the
-# cbab32c7 outage shape).
-_SUBSCRIBE_ATTEMPTS = 6
-_SUBSCRIBE_RETRY_DELAY_S = 5.0
+# Total bound ≈ 8 attempts with exponential backoff 5→10→20→40→60→60→60 s
+# ≈ 255 s of sleep budget (~4 min), then fail loud (one-shot fail was the
+# cbab32c7 outage shape). Card dae76d21: exponential backoff replaces the
+# flat 6 × 5 s schedule (broker cold-start can exceed 30 s).
+_SUBSCRIBE_ATTEMPTS = 8
+_SUBSCRIBE_RETRY_BASE_DELAY_S = 5.0
+_SUBSCRIBE_RETRY_MAX_DELAY_S = 60.0
+
+
+def _subscribe_retry_delay_s(attempt: int) -> float:
+    """Exponential backoff after failed subscribe ``attempt`` (1-based).
+
+    5 s → 10 s → 20 s → 40 s → 60 s (capped). Card dae76d21.
+    """
+    return min(
+        _SUBSCRIBE_RETRY_MAX_DELAY_S,
+        _SUBSCRIBE_RETRY_BASE_DELAY_S * (2 ** max(0, attempt - 1)),
+    )
+
 _INDETERMINATE_REASON = "indeterminate_awaiting_event"
 _TIMEOUT_ESCALATION_THRESHOLD = 3
 # Card 05b0d356: terminal verdicts that win over a stale tracker timeout.
@@ -222,7 +237,11 @@ class BrokerSpotFeed:
         status_client_factory: Callable[[], Any] | None = None,
         reconcile_interval_s: float = 30.0,
         account_id: int | str | None = None,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
+        # Card dae76d21: test-injectable sleep seam for the bounded
+        # subscribe backoff; production default is time.sleep.
+        self._sleep = sleep or time.sleep
         # Card 3ebc5f12: per-account routing — the roster's configured
         # account id binds subscribe-feed AND every order/position route
         # on THE single shared broker connection (RULE #1). None = legacy
@@ -447,13 +466,15 @@ class BrokerSpotFeed:
             except (BrokerError, OSError) as exc:
                 last_exc = exc
                 if attempt < _SUBSCRIBE_ATTEMPTS:
+                    _delay_s = _subscribe_retry_delay_s(attempt)
                     logger.warning(
                         "BrokerSpotFeed: subscribe attempt %d/%d failed (%s: %s) "
-                        "— retrying in %ss (bounded, card 3ebc5f12)",
+                        "— retrying in %ss (bounded exponential backoff, "
+                        "cards 3ebc5f12/dae76d21)",
                         attempt, _SUBSCRIBE_ATTEMPTS, type(exc).__name__, exc,
-                        _SUBSCRIBE_RETRY_DELAY_S,
+                        _delay_s,
                     )
-                    time.sleep(_SUBSCRIBE_RETRY_DELAY_S)
+                    self._sleep(_delay_s)
         if last_exc is not None:
             logger.critical(
                 "BrokerSpotFeed: broker refused subscription after %d attempts "
