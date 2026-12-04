@@ -33,7 +33,6 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_PROJECT_ROOT / "src" / "forex_bot"))
 sys.path.insert(0, str(_PROJECT_ROOT / "scripts"))
 
-import launch_blend_forward_test as _launcher  # noqa: E402
 from adapters.ctrader.broker_feed_adapter import (  # noqa: E402
     BrokerSpotFeed,
 )
@@ -46,6 +45,7 @@ from adapters.ctrader.ladder import (  # noqa: E402
     L2_DEFAULT_CONFIG,
     LadderController,
 )
+import launch_blend_forward_test as _launcher  # noqa: E402
 
 
 # ── Recorded IPC wire shapes (session_owner `_position_to_dict`: ALL
