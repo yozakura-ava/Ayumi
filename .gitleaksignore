@@ -585,3 +585,48 @@ tests/unit/adapters/ctrader/test_ladder_live_registration.py:ayumi-account-bare-
 tests/unit/adapters/ctrader/test_ladder_live_registration.py:ayumi-account-bare-digits:227
 tests/unit/ctrader_broker/test_ladder_slice_fill_confirmation.py:ayumi-account-bare-digits:1
 tests/unit/ctrader_broker/test_ladder_slice_fill_confirmation.py:ayumi-account-bare-digits:284
+
+# --- card a85b53ae-d116-4730-8720-02f73dfeb1a6 (2026-12-04, RECURRENCE 2) ---
+# The deal-store lane (card 95fb2ff9; commits aab8d58a and its Rin-review fix
+# 3e11dda8) added three tracked files whose arguments carry the DEMO account
+# id literals, plus one synthetic closed-volume constant in a test fixture.
+# Same reviewed class as the block above (published demo account identifiers
+# + a synthetic fixture constant) - no credential, token, password or live
+# secret is involved; the flagged values are demo-account identifiers and a
+# synthetic volume. Reviewed 2026-12-04 against the CI secret-scan report on
+# main 1baff36 (33 findings -> 31 unique file:rule:line fingerprints; two
+# lines carried two findings each). Commit-independent file:rule:line form so
+# the entries survive history rewrites and also cover the merge commit that
+# carried these files onto main. Literal values are deliberately NOT restated
+# here - restating them would create new findings inside this file.
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:41
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:63
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:65
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:67
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:73
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:74
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:79
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:84
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:85
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:102
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:103
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:104
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:105
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:108
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:112
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:113
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:151
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:156
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:175
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:192
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:199
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:202
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:203
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:208
+tests/unit/ctrader_broker/test_deal_store.py:ayumi-account-bare-digits:212
+scripts/ops/export_deals_daily.py:ayumi-account-bare-digits:22
+scripts/ops/export_deals_daily.py:ayumi-account-bare-digits:26
+scripts/ops/export_deals_daily.py:ayumi-account-bare-digits:27
+scripts/ops/export_deals_daily.py:ayumi-account-bare-digits:117
+src/forex_bot/adapters/ctrader/deal_store.py:ayumi-account-bare-digits:289
+src/forex_bot/adapters/ctrader/deal_store.py:ayumi-account-labeled:289
