@@ -36,6 +36,7 @@ import logging
 import os
 import sys
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -115,6 +116,10 @@ def _make_engine():
         engine = ForwardTestEngine.__new__(ForwardTestEngine)
         engine._lock = MagicMock()
         engine._kill_switch = None  # P5A permission gate will pass
+        # 2026-12-04 CI closeout: card 5ffe2472 C3 (_live_entry_tp) reads
+        # self._config.ladder_variant on the new-entry dispatch path;
+        # scaffolds bypass __init__, so pin the inert variant config.
+        engine._config = SimpleNamespace(ladder_variant=None)
 
         # Health object so signal-handler stats code paths don't blow up
         engine._health = MagicMock()

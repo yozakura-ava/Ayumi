@@ -476,7 +476,16 @@ def _isolate_signal_stats(monkeypatch, tmp_path):
     _patch_optional_target(
         monkeypatch,
         "adapters.ctrader.paper_trader.PaperTrader.__init__.__defaults__",
-        (None, None, 100000.0, None, None, fake_log),
+        # 2026-12-04 (CI closeout, cards c4c2fbd0/7a3cc001 lane): card
+        # d3bf8456 added kill_switch_enforce + kill_switch_state_dir to
+        # PaperTrader.__init__, growing positional defaults from 6 to 8.
+        # pytest right-aligns a short __defaults__ tuple, which shifted
+        # state_path onto the 100000.0 balance literal (Path(100000.0)
+        # TypeError in RiskGuard._restore_state) and made ftmo_config/
+        # position_config required (PaperTrader() TypeError). The tuple
+        # below is the full 8-default signature; fake_log stays aligned
+        # with stats_log_path (param index 5).
+        (None, None, 100000.0, None, None, fake_log, None, None),
     )
     yield
 
