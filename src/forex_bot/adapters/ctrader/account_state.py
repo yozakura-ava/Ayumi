@@ -802,6 +802,21 @@ def _parse_one_position(
     if catalog_entry is not None and catalog_entry[0]:
         symbol_name = catalog_entry[0]
     else:
+        if symbol_catalog is not None:
+            # Card f6f22701: the catalog PROVED a symbol table for this
+            # account but cannot prove THIS symbolId — degrade LOUDLY,
+            # never silently. Downstream consumers (close_broker_position
+            # volume_matches guard, demo_roster_status, position-SL
+            # watchdog) must be able to tell a real read from a fallback
+            # read (card a1407a58 builds its catalog-retry fix on this).
+            logger.warning(
+                "Reconcile: symbolId=%s missing from symbol catalog "
+                "(account=%d) — falling back to SYMBOL_<id> placeholder "
+                "name and legacy /%d volume scale for this position",
+                raw_symbol_id,
+                ctid_trader_account_id,
+                _CONTRACT_SIZE,
+            )
         symbol_name = _symbol_id_to_name(raw_symbol_id, account_id=ctid_trader_account_id)
 
     side_value = getattr(td, "tradeSide", None)
