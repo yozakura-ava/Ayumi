@@ -87,6 +87,11 @@ def _engine(runner: BlendForwardTestRunner, *, attach_flag: bool = False):
     engine._post_fill_sl_lock = threading.Lock()
     engine._post_fill_sl_verified = set()
     engine._verify_position_sl_post_fill = MagicMock()
+    # Ladder controller is optional in the engine's live paths; real __init__
+    # leaves it None until a broker feed wires it. Stale __new__-based
+    # scaffolds must mirror that or the late-fill path raises AttributeError.
+    engine._ladder = None
+    engine._ladder_amend_executor = None
     # REAL config so the attach flag is honestly default-OFF (AC5).
     config = ForwardTestConfig()
     config.late_fill_attach_sl_tp = attach_flag
@@ -207,8 +212,11 @@ def test_id_dropped_late_fill_maps_emits_and_closes(tmp_path):
     assert close_row["row_key"] == f"close:{POSITION_ID}"
     assert close_row["position_id"] == str(POSITION_ID)
     assert close_row["outcome_r"] == pytest.approx(25.0 / risk_amount)
-    # Card eb8063b8: a roster-requested close (close_position) is a MANUAL exit.
-    assert close_row["exit_reason"] == "manual"
+    # Card eb8063b8 called roster-requested closes MANUAL; card 4efc2be8
+    # (post-dating, on main) now honors only an explicit
+    # exit_reason_hint="manual" — an un-hinted close_position call lands
+    # "broker" (never a silent manual).
+    assert close_row["exit_reason"] == "broker"
     assert runner._sizer.open_risk == pytest.approx(0.0), (
         "sizer risk slot must release when a late-fill position closes")
 
