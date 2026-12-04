@@ -305,7 +305,11 @@ class TestReleaseLateWiring:
             engine._post_fill_sl_verified = set()  # carry-in: post-fill SL verify
             engine._post_fill_sl_lock = __import__("threading").Lock()
             helper_calls = []
-            engine._register_blend_position_mapping = lambda sig, pid: helper_calls.append((sig, pid))
+
+            def capture_mapping(sig, pid, wire_sl=None, wire_tp=None):
+                helper_calls.append((sig, pid, wire_sl, wire_tp))
+
+            engine._register_blend_position_mapping = capture_mapping
 
             blend_runner = MagicMock()
             engine._blend_runner = blend_runner
@@ -331,8 +335,12 @@ class TestReleaseLateWiring:
             feed.register_callback.side_effect = capture_callback
             engine._market_feed = feed
 
-            # Register the late-fill callbacks (mimics _execute_signal_live).
-            engine._register_late_fill_callbacks(order, signal, "test_strategy")
+            # Register the late-fill callbacks (mimics _execute_signal_live,
+            # incl. card 87a0d80a wire SL/TP passthrough).
+            engine._register_late_fill_callbacks(
+                order, signal, "test_strategy",
+                wire_sl=1.09806, wire_tp=1.10005,
+            )
 
             assert "on_order_filled" in registered_callbacks
 
@@ -349,12 +357,15 @@ class TestReleaseLateWiring:
 
             registered_callbacks["on_order_filled"](cb_order, message)
 
-            # The helper MUST have been called with the signal and the
-            # extracted int positionId.  This locks the audit §5.4 fix.
+            # The helper MUST have been called with the signal, the
+            # extracted int positionId AND the wire SL/TP (card 87a0d80a
+            # wiring lock for the late-fill path).
             assert len(helper_calls) == 1, f"Expected 1 helper call, got {len(helper_calls)}: {helper_calls}"
-            called_signal, called_position_id = helper_calls[0]
+            called_signal, called_position_id, called_wire_sl, called_wire_tp = helper_calls[0]
             assert called_signal is signal
             assert called_position_id == 424242
+            assert called_wire_sl == pytest.approx(1.09806)
+            assert called_wire_tp == pytest.approx(1.10005)
 
 
 # ---------------------------------------------------------------------------
