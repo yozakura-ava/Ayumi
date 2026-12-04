@@ -94,8 +94,11 @@ def _arm_pending_amend(clock, amender, side="long"):
     return c, sl_target, wrong, permitted
 
 
-def test_wrong_side_refusal_backs_off_until_timer():
-    """Exactly one amender call per refusal window; retry after back-off."""
+def test_refusal_backs_off_until_timer():
+    """Card df80b01b rebase: a refusal (typed, at a permitted-side price —
+    e.g. a stale-price race) keeps exactly one amender call per window;
+    WRONG-side ticks are held by the pre-send gate and never send; the
+    retry resumes only on a permitted-side price after the back-off."""
     clock = _Clock()
     calls = []
 
@@ -103,27 +106,33 @@ def test_wrong_side_refusal_backs_off_until_timer():
         calls.append((pid, sl, tp))
         raise WrongSideSLRefused("wrong-side sl refused (side=long)")
 
-    c, sl_target, wrong, _ = _arm_pending_amend(clock, amender)
+    c, sl_target, wrong, permitted = _arm_pending_amend(clock, amender)
 
-    c.on_tick({"1001": wrong})
+    c.on_tick({"1001": permitted})
     assert len(calls) == 1
     ts = c.state("1001").pending_amend["last_amend_refused_ts"]
     assert ts == pytest.approx(clock.now)
     # Still armed (never cleared on refusal).
     assert c.state("1001").pending_amend is not None
 
-    # Multiple ticks inside the back-off window: NO further retries.
+    # Multiple ticks inside the back-off window: NO further retries
+    # (wrong-side: the df80b01b gate holds; no send at all).
     clock.now += 10.0
     c.on_tick({"1001": wrong})
     clock.now += 10.0
     c.on_tick({"1001": wrong})
     assert len(calls) == 1, "no retry until the back-off timer elapses"
 
-    # Timer elapses (stale feed ⇒ timer path governs) → retry resumes.
+    # Card df80b01b: timer elapsed but the price is STILL on the wrong
+    # side — the gate holds; a known-refused amend is never sent.
     clock.now += AMEND_REFUSED_BACKOFF_S
     c.on_tick({"1001": wrong})
+    assert len(calls) == 1
+
+    # Timer elapses AND price permits → retry resumes; ts refreshed.
+    clock.now += AMEND_REFUSED_BACKOFF_S
+    c.on_tick({"1001": permitted})
     assert len(calls) == 2
-    # The refusal ts refreshed for the next window.
     assert c.state("1001").pending_amend["last_amend_refused_ts"] == pytest.approx(clock.now)
 
 
@@ -135,13 +144,13 @@ def test_backoff_info_logged_once_per_window(caplog):
         calls.append(1)
         raise WrongSideSLRefused("wrong-side sl refused (side=long)")
 
-    c, _, wrong, _ = _arm_pending_amend(clock, amender)
+    c, _, wrong, permitted = _arm_pending_amend(clock, amender)
     with caplog.at_level(logging.INFO, logger="forex_bot.adapters.ctrader.ladder"):
-        c.on_tick({"1001": wrong})   # refusal → INFO once
+        c.on_tick({"1001": permitted})  # gate passes; typed refusal → INFO once
         clock.now += 1.0
-        c.on_tick({"1001": wrong})   # holding (debug only)
+        c.on_tick({"1001": wrong})      # gate holds (debug only, no send)
         clock.now += 1.0
-        c.on_tick({"1001": wrong})   # holding (debug only)
+        c.on_tick({"1001": wrong})      # gate holds (debug only, no send)
     infos = [r for r in caplog.records
              if r.levelno == logging.INFO and "wrong-side refusal" in r.message]
     assert len(infos) == 1, "exactly one INFO per back-off window"
@@ -162,7 +171,7 @@ def test_fresh_ref_crossing_fires_amend_immediately():
     c, sl_target, wrong, permitted = _arm_pending_amend(clock, amender)
     amend_sl_r = c.state("1001").pending_amend["sl_r"]
     clock.tick_ts = clock.now  # fresh tick
-    c.on_tick({"1001": wrong})          # refused, back-off armed
+    c.on_tick({"1001": permitted})      # gate passes; refused, back-off armed
     assert len(calls) == 1
 
     # Second call succeeds (price now permits) — success path unchanged.
@@ -191,13 +200,15 @@ def test_stale_tick_does_not_authorize_permitted_side():
 
     c, _, wrong, permitted = _arm_pending_amend(clock, amender)
     clock.tick_ts = clock.now
-    c.on_tick({"1001": wrong})
+    c.on_tick({"1001": permitted})      # gate passes; typed refusal
     assert len(calls) == 1
 
     clock.now += 5.0
     clock.tick_ts = clock.now - 30.0    # STALE (> AMEND_REFUSED_TICK_FRESH_S)
-    c.on_tick({"1001": permitted})      # price permits but tick is stale
-    assert len(calls) == 1, "stale feed falls back to the timer"
+    # Card df80b01b: the pre-send gate holds a WRONG-side price regardless
+    # of tick freshness — a known-refused amend is never sent.
+    c.on_tick({"1001": wrong})
+    assert len(calls) == 1, "gate holds the wrong-side amend (stale or not)"
 
 
 def test_non_price_refusal_fails_loud():
@@ -209,9 +220,9 @@ def test_non_price_refusal_fails_loud():
         calls.append(1)
         raise RuntimeError("session exploded")
 
-    c, _, wrong, _ = _arm_pending_amend(clock, amender)
+    c, _, wrong, permitted = _arm_pending_amend(clock, amender)
     with pytest.raises(RuntimeError):
-        c.on_tick({"1001": wrong})
+        c.on_tick({"1001": permitted})  # gate passes; non-price refusal fails loud
     assert len(calls) == 1
     pending = c.state("1001").pending_amend
     assert pending is not None
@@ -258,7 +269,7 @@ def test_restart_fresh_refusal_ts_honors_backoff():
     c, calls = _restore_with_pending_amend(clock, refused_ts=clock.now, amender=None)
     assert calls == [], "restored fresh refusal ts must not retry immediately"
     clock.now += AMEND_REFUSED_BACKOFF_S
-    c.on_tick({"1001": (99.95, 100.0)})
+    c.on_tick({"1001": (100.05, 100.1)})  # permitted side → gate passes
     assert len(calls) == 1, "retry resumes once the back-off elapses"
 
 
@@ -266,7 +277,7 @@ def test_restart_old_refusal_ts_retries():
     clock = _Clock()
     c, calls = _restore_with_pending_amend(
         clock, refused_ts=clock.now - 3600.0, amender=None)
-    c.on_tick({"1001": (99.95, 100.0)})
+    c.on_tick({"1001": (100.05, 100.1)})  # permitted side → gate passes
     assert len(calls) == 1, "old refusal ts is outside the back-off window"
 
 
@@ -296,6 +307,35 @@ def test_adapter_retypes_wire_wrong_side(monkeypatch):
     with pytest.raises(WrongSideSLRefused):
         feed.amend_sl_tp(308275571, 160.7855, 162.0,
                          symbol="EURUSD", direction="short")
+
+
+def test_adapter_retypes_free_text_wrong_side_no_error_code():
+    """Card df80b01b: the broker SERVICE's refusal crosses IPC as a
+    free-text BrokerProtocolError with NO E_WRONG_SIDE error_code — the
+    exact live 2026-12-04 storm shape. It must re-type to
+    WrongSideSLRefused so the ladder back-off engages."""
+    feed = _feed_with_wire(
+        "E_PROTOCOL",  # live shape: default/untyped error_code
+        "wrong-side sl refused for position 308349595 (side=sell, "
+        "sl=160.9125, ref_price=161.029) — placing it would move "
+        "protection to the LOSING side; fail-closed, NOTHING sent "
+        "(card 51f6e373)")
+    with pytest.raises(WrongSideSLRefused):
+        feed.amend_sl_tp(308349595, 160.9125, 160.5,
+                         symbol="EURUSD", direction="short")
+
+
+def test_adapter_free_text_non_price_stays_error_false(caplog):
+    """A free-text error that is NOT a protective-side refusal keeps the
+    fail-loud ERROR + False contract (no over-matching)."""
+    feed = _feed_with_wire(
+        "E_PROTOCOL",
+        "wrong-side of the moon refused — protection unclear")
+    with caplog.at_level(logging.ERROR, logger="forex_bot.adapters.ctrader.broker_feed_adapter"):
+        ok = feed.amend_sl_tp(1, 160.7855, 162.0,
+                              symbol="EURUSD", direction="short")
+    assert ok is False
+    assert any(r.levelno == logging.ERROR for r in caplog.records)
 
 
 def test_adapter_other_wire_error_stays_fail_loud_false(caplog):
@@ -363,10 +403,10 @@ def test_engine_wrapper_lets_wrong_side_refusal_arm_ladder_backoff(
         return real_request(method, params, **kw)
 
     feed._client.request = wrong_side_request
-    # Fresh local tick so the adapter's protective-side gate resolves;
-    # volume truth reports the full remaining volume (the fake close is
-    # accepted but never filled — resolve_close classifies it partial).
-    feed.get_tick = lambda _sym: _NS(bid=99.95, ask=100.0)
+    # Fresh local tick ON THE PERMITTED SIDE so the adapter send goes out
+    # (df80b01b: a wrong-side price is gated pre-send and the wire path
+    # would never be exercised); the broker still refuses E_WRONG_SIDE.
+    feed.get_tick = lambda _sym: _NS(bid=100.05, ask=100.1)
     feed.reconcile_positions = lambda timeout_s=30.0: [
         {"position_id": position_id, "symbol": "EURUSD", "volume": 1.0},
     ]
@@ -378,9 +418,10 @@ def test_engine_wrapper_lets_wrong_side_refusal_arm_ladder_backoff(
     sl_target = ctl.state(str(position_id)).pending_amend["sl"]
     assert sl_target == pytest.approx(entry)
 
-    # Wrong-side tick: the engine wrapper must NOT swallow — the ladder
-    # sees WrongSideSLRefused and arms the back-off.
-    ctl.on_tick({str(position_id): (99.95, 100.0)})
+    # Permitted-side tick: the gate passes, the wire E_WRONG_SIDE refusal
+    # crosses, the engine wrapper must NOT swallow — the ladder sees
+    # WrongSideSLRefused and arms the back-off.
+    ctl.on_tick({str(position_id): (100.05, 100.1)})
     pending = ctl.state(str(position_id)).pending_amend
     assert pending is not None, "amend must stay armed after refusal"
     assert "last_amend_refused_ts" in pending, (

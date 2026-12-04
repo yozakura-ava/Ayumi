@@ -1123,13 +1123,23 @@ class BrokerSpotFeed:
             except WrongSideSLRefused:
                 raise  # card 0afb8779: typed, never swallowed
             except BrokerProtocolError as exc:
-                # card 0afb8779: a wrong-side refusal crosses the wire as
-                # E_WRONG_SIDE — re-typed HERE (structured error_code,
-                # never message sniffing) so the ladder can classify the
-                # refusal as PRICE-SIDE and back off. Everything else
-                # keeps the fail-loud log + False contract.
-                if str(getattr(exc, "error_code", "") or "") == "E_WRONG_SIDE":
-                    raise WrongSideSLRefused(str(exc)) from exc
+                # card 0afb8779 + df80b01b: a wrong-side refusal is
+                # re-typed HERE so the ladder can classify the refusal as
+                # PRICE-SIDE and back off. Two wire shapes match:
+                #   - structured error_code == "E_WRONG_SIDE"; and
+                #   - the broker SERVICE's free-text refusal (no
+                #     error_code on the envelope — the live 2026-12-04
+                #     storm): "wrong-side sl/tp refused ... would move
+                #     protection to the LOSING side". Match its stable
+                #     tokens, not the variable position/sl/ref fields.
+                # Everything else keeps the fail-loud log + False contract.
+                _msg = str(exc)
+                if (
+                    str(getattr(exc, "error_code", "") or "") == "E_WRONG_SIDE"
+                    or ("wrong-side" in _msg and "refused" in _msg
+                        and "protection to the" in _msg)
+                ):
+                    raise WrongSideSLRefused(_msg) from exc
                 logger.error(
                     "BrokerSpotFeed.amend_sl_tp failed for %s: %r",
                     position_id, exc,
