@@ -72,6 +72,10 @@ def _engine_with_runner(runner: BlendForwardTestRunner):
     engine._trade_logger = None
     engine._config = MagicMock()
     engine._blend_runner = runner
+    # Ladder controller is optional in live paths (real __init__ leaves it
+    # None); __new__-based scaffolds must mirror that.
+    engine._ladder = None
+    engine._ladder_amend_executor = None
     return engine
 
 
@@ -202,9 +206,11 @@ def test_late_fill_with_position_id_emits_row_and_close_row(tmp_path):
     assert close_row["row_key"] == f"close:{POSITION_ID}"
     assert close_row["position_id"] == str(POSITION_ID)
     assert close_row["outcome_r"] == pytest.approx(25.0 / risk_amount)
-    # Card eb8063b8: a close the roster requested via close_position is a
-    # MANUAL exit (supersedes the pnl-sign tp_hit heuristic for requested closes).
-    assert close_row["exit_reason"] == "manual"
+    # Card eb8063b8 made roster-requested closes MANUAL, but card 4efc2be8
+    # (post-dating, on main) reclassified the taxonomy: only an explicit
+    # exit_reason_hint="manual" is honored; an un-hinted close_position call
+    # is ambiguous and lands "broker" — never a silent manual.
+    assert close_row["exit_reason"] == "broker"
 
 
 def test_late_fill_without_position_id_emits_order_keyed_row(tmp_path):

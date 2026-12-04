@@ -424,6 +424,8 @@ def test_primary_shape_yaml_numeric_account_engine_to_feed_start(tmp_path):
     engine._market_feed = None
     engine._kill_switch = None          # set_kill_switch(None) is a no-op
     engine._position_monitor = None     # guarded: monitor rewire skipped
+    engine._ladder = None               # guarded: ladder controller optional
+    engine._ladder_amend_executor = None
     try:
         assert engine._resolve_broker_account_id() == ACCT_SECOND
         assert engine._start_broker_feed() is True
