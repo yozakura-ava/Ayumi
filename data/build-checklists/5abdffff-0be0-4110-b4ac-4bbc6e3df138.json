@@ -1,0 +1,20 @@
+{
+  "card_id": "5abdffff-0be0-4110-b4ac-4bbc6e3df138",
+  "title": "[DEBT][AYUMI][LIVE] check_ladder_close_attribution.py stale arm time",
+  "branch": "tsubaki/gate-armts-5abdffff",
+  "base": "main 49d8def5",
+  "allowed_files": [
+    "scripts/check_ladder_close_attribution.py",
+    "tests/unit/**",
+    "data/bqes2/5abdffff-0be0-4110-b4ac-4bbc6e3df138/**",
+    "data/build-checklists/5abdffff-0be0-4110-b4ac-4bbc6e3df138.json"
+  ],
+  "checks": [
+    {"id": "AC1", "desc": "Arm time resolves --arm-ts > AYUMI_LADDER_ARM_TS env > newest 'Logging initialized' engine-log line (naive ts = UTC)"},
+    {"id": "AC2", "desc": "ALL close rows after arm time counted (no first-3 truncation); pre-arm closes ignored"},
+    {"id": "AC3", "desc": "Exit contract: exit 0 when >=3 closes all attributed or <3 closes (PENDING_CLOSES); exit 2 on any unattributed close (ATTRIBUTION_ABSENT/PARTIAL)"},
+    {"id": "AC4", "desc": "Header-documented exit-code contract preserved; no ayumi-engine tree writes; script-only change, no deploy/restart"}
+  ],
+  "tests": "tests/unit/test_ladder_close_attribution.py (12 passed) via TEST_SCOPE_PY_PYTEST=Ayumi venv pytest + cpu_guard scripts/run_test_scope.sh; plus REAL script run against a copy of the live ledger (arm_ts_source=log, closes=7 attributed=4 -> PARTIAL exit 2)",
+  "bqes_tier": "LIGHT (footer bqes_check refused on workspace tooling bug: ContractVerdict missing .ok in cc.evaluate path — [DEBT] for workspace, not this card; fallback per card instructions)"
+}

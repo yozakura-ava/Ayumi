@@ -1,0 +1,2 @@
+sp_estimate: 0.5
+card: 5abdffff-0be0-4110-b4ac-4bbc6e3df138 [DEBT][AYUMI][LIVE] check_ladder_close_attribution.py stale arm time
