@@ -471,9 +471,13 @@ Before ANY broker restart (dual bring-up OR rollback):
    account: a restart tears down the SECONDARY session exactly like the
    primary, so an open position on either account would be dropped
    mid-flight (rin r1 L2).
-2. Open positions must be drained (approved) first:
-   `scripts/close_all_demo_positions.py` is the drain tool (per-position:
-   `scripts/close_broker_position.py`).
+2. Open positions must be drained (approved) first, per position, via the
+   IPC-only script `scripts/close_broker_position.py` — it closes through
+   the daemon's broker IPC (the same read path as `positions`, so volumes
+   and symbols it sees are the snapshot's).
+   NOT the drain tool: `scripts/close_all_demo_positions.py` opens a DIRECT
+   cTrader session (bypasses the daemon's IPC) — never use it for this
+   procedure; it is legacy/demo tooling only.
 3. Only then restart, and re-verify: positions served again, both accounts
    `connected` (dual) / primary connected (rollback).
 
