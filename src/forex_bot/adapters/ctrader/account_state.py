@@ -79,6 +79,17 @@ _DEFAULT_TIMEOUT_SEC = 10.0
 #: Matches ``PositionTracker`` and ``PaperTrader``.
 _CONTRACT_SIZE = 100_000
 
+# Card a1407a58: bounded per-symbol repair state. Cache is per ACCOUNT
+# (isolated per account id) and lives for the process session lifetime;
+# each unresolved symbolId gets at most _SYMBOL_REPAIR_MAX_ATTEMPTS wire
+# round-trips PER SESSION (across ALL get_open_positions queries) before
+# falling through to the loud fallback: exhaustion is negatively cached
+# in _SYMBOL_REPAIR_EXHAUSTED so later positions/queries with the same
+# id reuse the resolution without new wire load (review r1, MEDIUM-1).
+_SYMBOL_REPAIR_CACHE: dict[int, dict[int, tuple[str, int]]] = {}
+_SYMBOL_REPAIR_EXHAUSTED: dict[int, set[int]] = {}
+_SYMBOL_REPAIR_MAX_ATTEMPTS = 2
+
 #: cTrader trade-side enum values (ProtoOATradeSide.BUY=1, SELL=2).
 _TRADE_SIDE_BUY = 1
 _TRADE_SIDE_SELL = 2
@@ -263,6 +274,7 @@ def get_open_positions(
     ctid_trader_account_id: int,
     *,
     timeout: float = _DEFAULT_TIMEOUT_SEC,
+    symbol_id_map: dict[int, tuple[str, int]] | None = None,
 ) -> list[Position]:
     """Query open positions via ``ProtoOAReconcileReq``.
 
@@ -327,11 +339,27 @@ def get_open_positions(
         )
         symbol_catalog = None
 
+    # Card a1407a58: bounded per-symbol repair. When the catalog cannot
+    # prove a symbolId (lotSize omitted by the demo server even on the
+    # details round-trip), _parse_one_position invokes this closure: a
+    # per-id ProtoOASymbolByIdReq with a per-account cache and bounded
+    # retry count; on persistent miss the OPTIONAL config symbol map
+    # (symbol_id_map, applied ONLY here — after catalog + retry miss)
+    # is consulted, loud-logged when used; only then does the legacy
+    # loud placeholder warning fire. No new silent fallback.
+    symbol_repair = _make_symbol_repair_fn(
+        client,
+        ctid_trader_account_id,
+        timeout=timeout,
+        symbol_id_map=symbol_id_map,
+    )
+
     return _parse_reconcile_response(
         response,
         Protobuf=Protobuf,
         ctid_trader_account_id=ctid_trader_account_id,
         symbol_catalog=symbol_catalog,
+        symbol_repair=symbol_repair,
     )
 
 
@@ -720,6 +748,7 @@ def _parse_reconcile_response(
     ctid_trader_account_id: int,
     lot_size_lookup: Callable[[int], int] | None = None,
     symbol_catalog: dict[int, tuple[str, int]] | None = None,
+    symbol_repair: Callable[[int], tuple[str, int] | None] | None = None,
 ) -> list[Position]:
     """Extract open positions from a ``ProtoOAReconcileRes`` response.
 
@@ -745,6 +774,7 @@ def _parse_reconcile_response(
                 ctid_trader_account_id=ctid_trader_account_id,
                 lot_size_lookup=lot_size_lookup,
                 symbol_catalog=symbol_catalog,
+                symbol_repair=symbol_repair,
             )
         except Exception as exc:
             logger.warning(
@@ -765,6 +795,7 @@ def _parse_one_position(
     ctid_trader_account_id: int,
     lot_size_lookup: Callable[[int], int] | None = None,
     symbol_catalog: dict[int, tuple[str, int]] | None = None,
+    symbol_repair: Callable[[int], tuple[str, int] | None] | None = None,
 ) -> Position | None:
     """Convert one ``ProtoOAPosition`` to a :class:`Position`.
 
@@ -802,22 +833,37 @@ def _parse_one_position(
     if catalog_entry is not None and catalog_entry[0]:
         symbol_name = catalog_entry[0]
     else:
-        if symbol_catalog is not None:
-            # Card f6f22701: the catalog PROVED a symbol table for this
-            # account but cannot prove THIS symbolId — degrade LOUDLY,
-            # never silently. Downstream consumers (close_broker_position
-            # volume_matches guard, demo_roster_status, position-SL
-            # watchdog) must be able to tell a real read from a fallback
-            # read (card a1407a58 builds its catalog-retry fix on this).
-            logger.warning(
-                "Reconcile: symbolId=%s missing from symbol catalog "
-                "(account=%d) — falling back to SYMBOL_<id> placeholder "
-                "name and legacy /%d volume scale for this position",
-                raw_symbol_id,
-                ctid_trader_account_id,
-                _CONTRACT_SIZE,
-            )
-        symbol_name = _symbol_id_to_name(raw_symbol_id, account_id=ctid_trader_account_id)
+        # Card a1407a58: bounded per-symbol repair BEFORE the loud
+        # fallback — a per-id ProtoOASymbolByIdReq retry with a
+        # per-account cache, then the OPTIONAL config symbol map
+        # (applied only after catalog + retry miss, loud-logged there).
+        # A successful repair fills BOTH name and lotSize; no warning.
+        repaired = (
+            symbol_repair(int(raw_symbol_id))
+            if symbol_repair is not None and raw_symbol_id is not None
+            else None
+        )
+        if repaired is not None and repaired[0]:
+            symbol_name = repaired[0]
+            if repaired[1]:
+                catalog_entry = repaired
+        else:
+            if symbol_catalog is not None:
+                # Card f6f22701: the catalog PROVED a symbol table for this
+                # account but cannot prove THIS symbolId — degrade LOUDLY,
+                # never silently. Downstream consumers (close_broker_position
+                # volume_matches guard, demo_roster_status, position-SL
+                # watchdog) must be able to tell a real read from a fallback
+                # read (card a1407a58 builds its catalog-retry fix on this).
+                logger.warning(
+                    "Reconcile: symbolId=%s missing from symbol catalog "
+                    "(account=%d) — falling back to SYMBOL_<id> placeholder "
+                    "name and legacy /%d volume scale for this position",
+                    raw_symbol_id,
+                    ctid_trader_account_id,
+                    _CONTRACT_SIZE,
+                )
+            symbol_name = _symbol_id_to_name(raw_symbol_id, account_id=ctid_trader_account_id)
 
     side_value = getattr(td, "tradeSide", None)
     side: Literal["BUY", "SELL"]
@@ -1042,6 +1088,157 @@ def _fetch_symbol_catalog(
                 catalog[sid] = (name, lot)
 
     return catalog
+
+
+def _make_symbol_repair_fn(
+    client: _SendingClient,
+    ctid_trader_account_id: int,
+    *,
+    timeout: float = _DEFAULT_TIMEOUT_SEC,
+    symbol_id_map: dict[int, tuple[str, int]] | None = None,
+) -> Callable[[int], tuple[str, int] | None]:
+    """Build the per-symbol repair closure (card a1407a58).
+
+    Lookup order for one unresolved symbolId:
+    1. Per-account session cache — a previously repaired id is served
+       without another wire round-trip.
+    2. Bounded single-id ``ProtoOASymbolByIdReq`` retry (at most
+       ``_SYMBOL_REPAIR_MAX_ATTEMPTS`` wire attempts per id PER
+       SESSION, across all queries — exhaustion is negatively cached
+       for the session lifetime).
+    3. OPTIONAL config ``symbol_id_map`` (id -> (name, lot_size)) —
+       consulted ONLY after catalog + retry miss; its use is
+       loud-logged. Map absent (default) = current behavior.
+
+    Returns ``None`` on persistent miss; the caller keeps its existing
+    loud placeholder warning. Failures are loud at every layer. The
+    exhaustion WARNING itself is emitted once per id per session
+    (negative-cache dedupe); the per-position fallback warning from
+    the caller stays loud every time (card f6f22701).
+    """
+    cache = _SYMBOL_REPAIR_CACHE.setdefault(ctid_trader_account_id, {})
+    exhausted = _SYMBOL_REPAIR_EXHAUSTED.setdefault(ctid_trader_account_id, set())
+
+    def repair(symbol_id: int) -> tuple[str, int] | None:
+        try:
+            sid = int(symbol_id)
+        except (TypeError, ValueError):
+            return None
+        cached = cache.get(sid)
+        if cached is not None:
+            return cached
+        if sid in exhausted:
+            # Negative-cache hit: the per-session wire budget for this
+            # id was already spent in an earlier query (review r1,
+            # MEDIUM-1). No new wire load, no repeated exhaustion
+            # WARNING; the caller's per-position fallback warning stays
+            # loud (card f6f22701).
+            return None
+        # Bounded wire retry for THIS symbolId (per account, per SESSION).
+        sent = 0
+        while sent < _SYMBOL_REPAIR_MAX_ATTEMPTS:
+            sent += 1
+            try:
+                repaired = _repair_symbol_by_id(
+                    client, ctid_trader_account_id, sid, timeout=timeout
+                )
+            except Exception as exc:
+                # Per-attempt wire failures are DEBUG (bounded, per-id);
+                # the exhaustion WARNING below + the existing per-position
+                # warning keep the miss LOUD (card a1407a58).
+                logger.debug(
+                    "symbol repair: ProtoOASymbolByIdReq failed for "
+                    "symbolId=%d (account=%d, attempt %d/%d): %s",
+                    sid,
+                    ctid_trader_account_id,
+                    sent,
+                    _SYMBOL_REPAIR_MAX_ATTEMPTS,
+                    exc,
+                )
+                repaired = None
+            if repaired is not None:
+                cache[sid] = repaired
+                return repaired
+        # Config map — only after catalog + bounded retry miss.
+        if symbol_id_map is not None:
+            mapped = symbol_id_map.get(sid)
+            if mapped is not None and mapped[0]:
+                logger.warning(
+                    "symbol repair: config symbol_id_map override applied "
+                    "for symbolId=%d -> %r (account=%d) after catalog and "
+                    "retry miss (card a1407a58)",
+                    sid,
+                    mapped,
+                    ctid_trader_account_id,
+                )
+                cache[sid] = (str(mapped[0]).strip().upper(), int(mapped[1] or 0))
+                return cache[sid]
+        exhausted.add(sid)
+        logger.warning(
+            "symbol repair: exhausted for symbolId=%d (account=%d) after "
+            "%d attempt(s) — symbol catalog could not prove this id; "
+            "falling through to legacy placeholder path",
+            sid,
+            ctid_trader_account_id,
+            sent,
+        )
+        return None
+
+    return repair
+
+
+def _repair_symbol_by_id(
+    client: _SendingClient,
+    ctid_trader_account_id: int,
+    symbol_id: int,
+    *,
+    timeout: float = _DEFAULT_TIMEOUT_SEC,
+) -> tuple[str, int] | None:
+    """ONE single-id ``ProtoOASymbolByIdReq`` details round-trip.
+
+    Returns ``(name, lotSize)`` only when BOTH are usable; ``None``
+    otherwise (so the bounded retry loop can decide). Raises on wire
+    trouble / timeouts (caller logs loud).
+    """
+    from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+        ProtoOASymbolByIdReq,
+    )
+    from ctrader_open_api.protobuf import Protobuf
+
+    req = ProtoOASymbolByIdReq()
+    req.ctidTraderAccountId = ctid_trader_account_id
+    req.symbolId.append(symbol_id)
+    res = _safe_send(client, req, prefix="symbol_repair_by_id", timeout=timeout)
+    if res is None:
+        raise PositionsQueryError("symbol repair: ProtoOASymbolByIdReq timed out")
+    payload = res
+    if hasattr(res, "DESCRIPTOR") and not hasattr(res, "symbol"):
+        try:
+            payload = Protobuf.extract(res)
+        except Exception:
+            payload = res
+    if payload is None or not hasattr(payload, "symbol"):
+        raise PositionsQueryError("symbol repair: ProtoOASymbolByIdRes unusable")
+    for sym in payload.symbol:
+        try:
+            sid = int(sym.symbolId)
+        except (TypeError, ValueError):
+            continue
+        if sid != symbol_id:
+            continue
+        name = str(getattr(sym, "symbolName", "") or "").strip().upper()
+        lot = int(getattr(sym, "lotSize", 0) or 0)
+        if name and lot:
+            return (name, lot)
+        logger.debug(
+            "symbol repair: ProtoOASymbolByIdRes entry for symbolId=%d "
+            "incomplete (name=%r lotSize=%d) from server (account=%d)",
+            sid,
+            name,
+            lot,
+            ctid_trader_account_id,
+        )
+    return None
 
 
 def _symbol_id_to_name(symbol_id: Any, *, account_id: int) -> str:
