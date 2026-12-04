@@ -3301,7 +3301,9 @@ class ForwardTestEngine:
             # Phase 1A audit §5.4 fix: wire cTrader positionId → blend
             # signal_id in live mode (paper_trader on_trade_executed never
             # fires here, so _on_trade_executed can't do it).
-            self._register_blend_position_mapping(signal, position_id)
+            self._register_blend_position_mapping(
+                signal, position_id, wire_sl=inline_sl, wire_tp=inline_tp
+            )
             # Card 562710ed: ladder registration for live fills (paper trader
             # is bypassed in live mode, so _on_trade_executed never fires).
             self._register_ladder_position_live(
@@ -3437,7 +3439,8 @@ class ForwardTestEngine:
             # would log SENT and then never update its state — the most likely
             # silent failure mode after the fix.
             self._register_late_fill_callbacks(
-                order, signal, strategy_id, dispatched_monotonic=dispatched_monotonic
+                order, signal, strategy_id, dispatched_monotonic=dispatched_monotonic,
+                wire_sl=inline_sl, wire_tp=inline_tp,
             )
         elif outcome.status == LiveExecutionStatus.REJECTED:
             logger.warning(
@@ -3476,7 +3479,8 @@ class ForwardTestEngine:
             # registration happens ~wait_s AFTER dispatch, so the threaded
             # value is the only honest latency baseline.
             self._register_late_fill_callbacks(
-                order, signal, strategy_id, dispatched_monotonic=dispatched_monotonic
+                order, signal, strategy_id, dispatched_monotonic=dispatched_monotonic,
+                wire_sl=inline_sl, wire_tp=inline_tp,
             )
         elif outcome.status == LiveExecutionStatus.NOT_CONNECTED:
             logger.warning(
@@ -3983,6 +3987,8 @@ class ForwardTestEngine:
         signal: CTraderTradeSignal,
         strategy_id: str,
         dispatched_monotonic: Optional[float] = None,
+        wire_sl: Optional[float] = None,
+        wire_tp: Optional[float] = None,
     ) -> None:
         """Register one-shot callbacks so a late execution event upgrades SENT
         or TIMEOUT outcomes to a definitive terminal state.
@@ -4202,8 +4208,25 @@ class ForwardTestEngine:
                                 strategy=str(getattr(signal, "strategy_id", "") or ""),
                                 position_id=ctrader_position_id,
                                 entry_price=getattr(signal, "entry_price", None),
-                                sl_price=getattr(signal, "stop_loss", None),
-                                tp_price=getattr(signal, "take_profit_1", None),
+                                # Card 87a0d80a: the ledger fill row must record
+                                # the WIRE SL/TP the broker actually received
+                                # (inline values, incl. ladder far-TP relocation),
+                                # not the strategy target. Falls back to the
+                                # signal values only for legacy seams that call
+                                # this method without the threaded wire values.
+                                sl_price=(
+                                    wire_sl if wire_sl is not None
+                                    else getattr(signal, "stop_loss", None)
+                                ),
+                                tp_price=(
+                                    wire_tp if wire_tp is not None
+                                    else getattr(signal, "take_profit_1", None)
+                                ),
+                                # Card 87a0d80a r2: the row also records the
+                                # pre-relocation STRATEGY targets so ops can
+                                # see both wire and intent on one row.
+                                strategy_sl_price=getattr(signal, "stop_loss", None),
+                                strategy_tp_price=getattr(signal, "take_profit_1", None),
                                 risk_amount=getattr(signal, "risk_amount", None),
                                 lots=getattr(signal, "volume", None),
                             )
@@ -4217,7 +4240,10 @@ class ForwardTestEngine:
                     # positionId → blend signal_id mapping so the close
                     # path can release sizer risk. Without this, the
                     # first live close would leak a sizer risk slot.
-                    self._register_blend_position_mapping(signal, ctrader_position_id)
+                    self._register_blend_position_mapping(
+                        signal, ctrader_position_id,
+                        wire_sl=wire_sl, wire_tp=wire_tp,
+                    )
                     # Card 562710ed: ladder registration for late-arriving
                     # live fills (same seam as the synchronous FILLED path).
                     self._register_ladder_position_live(
@@ -5760,7 +5786,10 @@ class ForwardTestEngine:
             )
         return success
 
-    def _register_blend_position_mapping(self, signal: "CTraderTradeSignal", ctrader_position_id) -> None:
+    def _register_blend_position_mapping(
+        self, signal: "CTraderTradeSignal", ctrader_position_id,
+        wire_sl: Optional[float] = None, wire_tp: Optional[float] = None,
+    ) -> None:
         """Wire a live-mode cTrader ``positionId`` to the blend_runner's
         canonical ``signal_id``.
 
@@ -5797,7 +5826,13 @@ class ForwardTestEngine:
             )
             return
         try:
-            blend_runner.register_position_mapping(str(ctrader_position_id), signal_id)
+            blend_runner.register_position_mapping(
+                str(ctrader_position_id), signal_id,
+                # Card 87a0d80a r2: sync-FILLED fill rows record the WIRE
+                # SL/TP new_order received (ladder relocation included);
+                # None → row falls back to the signal values.
+                wire_sl_price=wire_sl, wire_tp_price=wire_tp,
+            )
         except Exception as exc:
             # Defensive — never let a mapping failure break the trade path.
             logger.warning(

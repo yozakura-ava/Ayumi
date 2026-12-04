@@ -592,6 +592,7 @@ class BlendForwardTestRunner:
     def notify_late_fill(self, *, order_id: str, symbol: str, direction=None,
                          entry_ts=None, strategy=None, position_id=None,
                          entry_price=None, sl_price=None, tp_price=None,
+                         strategy_sl_price=None, strategy_tp_price=None,
                          risk_amount=None, lots=None, timeframe="unknown") -> bool:
         """Emission-only fill row for LATE fills (card 568cdccf).
 
@@ -648,6 +649,11 @@ class BlendForwardTestRunner:
                 sl_price=sl_price,
                 tp_price=tp_price,
                 strategy=strategy,
+                # Card 87a0d80a r2: pre-relocation STRATEGY targets ride
+                # alongside the wire values on the fill row (None when the
+                # caller has no signal context — legacy seams stay valid).
+                strategy_sl_price=strategy_sl_price,
+                strategy_tp_price=strategy_tp_price,
                 timeframe=timeframe,
                 risk_amount=risk_amount,
                 lots=lots,
@@ -1555,15 +1561,24 @@ class BlendForwardTestRunner:
         position_id: str,
         signal_id: str,
         paper_trader=None,
+        wire_sl_price: float | None = None,
+        wire_tp_price: float | None = None,
     ) -> None:
         """Map an execution position to its canonical blend signal ID.
 
         The callback may supply a synthetic/default identity (for example, a
         paper ``CTraderTradeSignal`` timestamp created after the blend signal).
         In that case, resolve the oldest still-open accepted blend order before
-        recording the position mapping.  A bound PaperTrader is used only to
-        restore a missing order-manager Position; existing fills are never
-        overwritten.
+        recording the position mapping.  ``paper_trader`` is used only to restore a missing order-manager
+        Position; existing fills are never overwritten.
+
+        ``wire_sl_price``/``wire_tp_price`` (card 87a0d80a r2): the inline
+        SL/TP the broker actually received from ``new_order`` (incl. the
+        ladder far-TP relocation). When threaded, the emitted fill row
+        records ``sl_price``/``tp_price`` = wire and
+        ``strategy_sl_price``/``strategy_tp_price`` = the signal's
+        pre-relocation targets; without them the row falls back to the
+        signal values (legacy seams).
         """
         if paper_trader is not None:
             self.bind_paper_trader(paper_trader)
@@ -1611,8 +1626,25 @@ class BlendForwardTestRunner:
                         direction=str(_sig.direction),
                         entry_ts=getattr(_sig, "timestamp", None),
                         entry_price=float(getattr(_sig, "entry_price", 0.0) or 0.0),
-                        sl_price=float(getattr(_sig, "stop_loss", 0.0) or 0.0),
-                        tp_price=float(getattr(_sig, "take_profit", 0.0) or 0.0),
+                        # Card 87a0d80a r2: the row records the WIRE SL/TP
+                        # when threaded (fallback: signal values — note the
+                        # old ``take_profit`` attr never existed on
+                        # CTraderTradeSignal, so the legacy tp fallback was
+                        # a silent 0.0; use take_profit_1 explicitly).
+                        sl_price=(
+                            float(wire_sl_price) if wire_sl_price is not None
+                            else float(getattr(_sig, "stop_loss", 0.0) or 0.0)
+                        ),
+                        tp_price=(
+                            float(wire_tp_price) if wire_tp_price is not None
+                            else float(getattr(_sig, "take_profit_1", 0.0) or 0.0)
+                        ),
+                        strategy_sl_price=float(
+                            getattr(_sig, "stop_loss", 0.0) or 0.0
+                        ),
+                        strategy_tp_price=float(
+                            getattr(_sig, "take_profit_1", 0.0) or 0.0
+                        ),
                         strategy=str(getattr(_sig, "strategy_id", None)),
                         timeframe=(
                             str(_sig.metadata.get("timeframe", "unknown"))
