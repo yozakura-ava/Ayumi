@@ -6,6 +6,7 @@ BQ-37e1f69e have been superseded by the autouse ``_isolate_backtest_stub``
 fixture and the ``pytest_pycollect_makemodule`` hook below.
 """
 
+import threading
 import sys
 from pathlib import Path
 
@@ -659,3 +660,26 @@ def mock_kill_switch(tmp_state_dir):
 
     mgr = KillSwitchManager(state_dir=tmp_state_dir)
     return mgr
+
+
+# Card c4c2fbd0 safety net: after the session, name any still-alive broker
+# worker threads (broker-reconcile / broker-order-submit / broker-order-events)
+# and dump their stacks instead of letting parked daemons hang or wedge the
+# run silently. No-op for runs that never started broker threads (a plain
+# threading.enumerate scan; no import-time side effects, no ordering).
+def pytest_sessionfinish(session, exitstatus):
+    alive = [
+        t for t in threading.enumerate()
+        if t.name.startswith("broker-") and t.is_alive()
+    ]
+    if not alive:
+        return
+    import faulthandler
+
+    print(
+        f"\nWARNING: {len(alive)} broker thread(s) still alive at session "
+        "finish (parked daemon leak — card c4c2fbd0 signature): "
+        + ", ".join(sorted(t.name for t in alive)),
+        flush=True,
+    )
+    faulthandler.dump_traceback()
