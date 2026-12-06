@@ -14,6 +14,8 @@ Pure-Python and deterministic; no broker calls.
 
 from __future__ import annotations
 
+import io
+import tokenize
 from pathlib import Path
 
 import pytest
@@ -25,11 +27,27 @@ from core.pip import PipCalculator
 # card 06cfc9e4. Any price-heuristic pattern reappearing here is a
 # regression. (runner.py / fill_model.py / walk_forward_runner.py /
 # vaps_engine.py are KNOWN follow-ups — do not add them here until fixed.)
+#
+# Card 58e49730: the follow-ups are FIXED (steps A 69d44a16 / merged
+# 6bf2710b and B 21d36232 / merged 6cb15a3e routed them through
+# ``PipCalculator.pip_size`` / ``pip_value_for_symbol``), so the A/B
+# family is now guarded too.
 _GUARDED_FILES = [
     "backtest/types.py",
     "backtest/simple_engine.py",
     "backtest/enhanced_engine.py",
     "adapters/ctrader/forward_test_engine.py",
+    # --- card 69d44a16 (step A) family ---
+    "backtest/walk_forward_runner.py",
+    "engine/base.py",
+    "engine/mixins.py",
+    "core/types.py",
+    "factory/validation_runner.py",
+    # --- card 21d36232 (step B) family ---
+    "backtest/multi_strategy_engine.py",
+    "backtest/runner.py",
+    "backtest/fill_model.py",
+    "backtest/vaps_engine.py",
 ]
 
 _HEURISTIC_PATTERNS = [
@@ -47,6 +65,39 @@ def _src_dir() -> Path:
     here = Path(__file__).resolve()
     # src/forex_bot/tests/... -> src/forex_bot
     return here.parents[1]
+
+
+def _code_only_text(path: Path) -> str:
+    """Source text with COMMENT/STRING spans blanked (spacing preserved).
+
+    Card 58e49730: the guard scans raw text, but some A/B files *document*
+    the legacy fallback in docstrings (e.g. fill_model._pip_size_for_price
+    quotes "price >= 50" in prose). Blank string/comment token spans so the
+    guard fires on real CODE heuristics only, while preserving the exact
+    original spacing of the remaining code (so patterns like ``price>50``
+    still match).
+    """
+    src = path.read_text(encoding="utf-8")
+    lines = [list(line) for line in src.splitlines(keepends=True)]
+    skip_types = {tokenize.COMMENT, tokenize.STRING}
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type in skip_types or tokenize.tok_name[tok.type].startswith("FSTRING"):
+                (srow, scol) = tok.start
+                (erow, ecol) = tok.end
+                if srow == erow:
+                    row = lines[srow - 1]
+                    row[scol:ecol] = [" "] * (ecol - scol)
+                else:
+                    lines[srow - 1][scol:] = [" "] * (len(lines[srow - 1]) - scol)
+                    for r in range(srow, erow - 1):
+                        lines[r] = [" "] * len(lines[r])
+                    lines[erow - 1][:ecol] = [" "] * ecol
+    except tokenize.TokenError:
+        # Malformed token stream: fall back to the raw text so the guard
+        # never silently weakens on a file it cannot tokenize.
+        return src
+    return "".join("".join(line) for line in lines)
 
 
 # ---------------------------------------------------------------------------
@@ -133,10 +184,27 @@ def test_forward_fallback_defaults_from_symbol_metadata() -> None:
 
 @pytest.mark.parametrize("rel_path", _GUARDED_FILES)
 def test_no_hardcoded_price_heuristic(rel_path: str) -> None:
-    src = (_src_dir() / rel_path).read_text(encoding="utf-8")
+    src = _code_only_text(_src_dir() / rel_path)
     for pattern in _HEURISTIC_PATTERNS:
         assert pattern not in src, (
             f"hardcoded pip heuristic {pattern!r} reappeared in {rel_path} "
             f"— route through core.pip.PipCalculator.pip_size / "
             f"utils.pip_value.pip_value_for_symbol instead (card 06cfc9e4)"
         )
+
+
+def test_code_only_text_blanks_strings_and_comments() -> None:
+    # Card 58e49730: the blanking helper must neutralize prose mentions of
+    # the heuristic (docstrings/comments) while keeping real code matches.
+    prose = 'def f():\n    """price >= 50 -> 0.01 (legacy fallback)"""\n    return 0.0001\n'
+    code = 'def g(price):\n    return 0.0001 if price >= 50 else 0.01\n'
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "prose.py"
+        p.write_text(prose, encoding="utf-8")
+        assert "price >= 50" not in _code_only_text(p)
+        c = Path(td) / "code.py"
+        c.write_text(code, encoding="utf-8")
+        assert "price >= 50" in _code_only_text(c)
+        assert "0.0001 if" in _code_only_text(c)
