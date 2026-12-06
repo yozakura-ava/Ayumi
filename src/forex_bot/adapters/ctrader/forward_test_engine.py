@@ -2856,10 +2856,34 @@ class ForwardTestEngine:
             amended, at_target, deferred,
         )
 
+    @staticmethod
+    def _ladder_symbol_key(symbol) -> str:
+        """Canonical comparison key for a symbol name.
+
+        Case / separator insensitive so the tick symbol ('USDJPY',
+        'EUR/USD', 'XAU_USD') and the REGISTERED position symbol compare
+        equal regardless of the broker's naming style. Returns '' for an
+        unknown symbol (never a match).
+        """
+        return "".join(ch for ch in str(symbol or "").upper() if ch.isalnum())
+
     def _ladder_on_tick(self, symbol_name: str, tick):
         """Per-tick ladder drive (sibling of PositionMonitor.check_tp_levels).
         Positions on symbols without a fresh quote are skipped (stale-fire
-        guard, same contract as check_tp_levels)."""
+        guard, same contract as check_tp_levels).
+
+        Card ae0fe149 — SYMBOL-SCOPED QUOTE ROUTING. The tick's bid/ask
+        belong to ONE symbol and are only valid for positions registered
+        on that symbol. The previous routing handed the same quote to
+        EVERY ladder-managed position, so a USDJPY tick was priced onto a
+        GBPUSD position: the rung trigger compared a foreign price
+        against the position's own entry/SL and computed R against the
+        wrong quote (implied fills near 3750.87 for USDJPY, 3655.25 for
+        GBPUSD — r_multiple 34808..365099 instead of the real -0.2..+0.5).
+        Only the matching symbol's positions receive the quote; a position
+        whose registered symbol is UNKNOWN is skipped fail-closed (never
+        priced off a foreign quote) and logged loudly, once per position.
+        """
         controller = self._ladder
         if controller is None:
             return
@@ -2867,8 +2891,31 @@ class ForwardTestEngine:
         ask = getattr(tick, "ask", 0.0) or 0.0
         if bid <= 0 or ask <= 0:
             return
+        tick_key = self._ladder_symbol_key(symbol_name)
         quotes = {}
         for pid in controller.managed_ids():
+            state = controller.state(pid)
+            pos_symbol = getattr(state, "symbol", None) if state is not None else None
+            pos_key = self._ladder_symbol_key(pos_symbol)
+            if not pos_key:
+                # Unknown registered symbol: NO quote may be attributed
+                # (fail-closed). Loud, once per position — never silent.
+                logged = getattr(self, "_ladder_unknown_symbol_logged", None)
+                if logged is None:
+                    logged = set()
+                    self._ladder_unknown_symbol_logged = logged
+                if pid not in logged:
+                    logged.add(pid)
+                    logger.warning(
+                        "ladder: position %s has NO registered symbol — its "
+                        "rungs are NOT driven by any tick (fail-closed: a "
+                        "foreign-symbol quote must never price this "
+                        "position)",
+                        pid,
+                    )
+                continue
+            if pos_key != tick_key:
+                continue  # foreign symbol — never priced off this quote
             quotes[pid] = (bid, ask)
         if quotes:
             controller.on_tick(quotes)
@@ -3788,11 +3835,18 @@ class ForwardTestEngine:
         # amend path below for strategies without protection.
         if outcome.status == LiveExecutionStatus.FILLED and inline_sl and inline_tp:
             position_id = getattr(order, "position_id", None) or getattr(order, "order_id", None)
+            # Card ae0fe149: the LEDGER-facing mapping must never receive a
+            # substituted ORDER id. Keep the fallback id for amend/ladder
+            # (they need a usable broker handle), but register the blend
+            # position mapping ONLY with a real cTrader positionId; the
+            # mapping helper fail-closes on None so no order id lands in
+            # the ledger's position_id column.
+            broker_position_id = getattr(order, "position_id", None)
             # Phase 1A audit §5.4 fix: wire cTrader positionId → blend
             # signal_id in live mode (paper_trader on_trade_executed never
             # fires here, so _on_trade_executed can't do it).
             self._register_blend_position_mapping(
-                signal, position_id, wire_sl=inline_sl, wire_tp=inline_tp
+                signal, broker_position_id, wire_sl=inline_sl, wire_tp=inline_tp
             )
             # Card 562710ed: ladder registration for live fills (paper trader
             # is bypassed in live mode, so _on_trade_executed never fires).
@@ -3836,8 +3890,12 @@ class ForwardTestEngine:
         elif outcome.status == LiveExecutionStatus.FILLED and signal.stop_loss and signal.take_profit_1:
             # Fallback: strategies without inline SL/TP require amend
             position_id = getattr(order, "position_id", None) or getattr(order, "order_id", None)
+            # Card ae0fe149: same ledger-namespace guard as the inline
+            # branch — blend mapping gets the true positionId or nothing,
+            # never the order-id fallback.
+            broker_position_id = getattr(order, "position_id", None)
             # Phase 1A audit §5.4 fix: same wiring as the inline-SL/TP branch.
-            self._register_blend_position_mapping(signal, position_id)
+            self._register_blend_position_mapping(signal, broker_position_id)
             # Card 562710ed: same ladder registration as the inline branch.
             # Card 1e954c2e: inline_tp is None on this no-inline-TP fallback
             # branch (relocation did not reach the wire synchronously) —
