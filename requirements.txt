@@ -35,7 +35,7 @@ duckdb==2.0.0
 # PROVENANCE.md). Replace with an upstream release once upstream metadata is
 # bar-clean.
 ./src/forex_bot/adapters/ctrader/vendor/ctrader_open_api-0.9.2.post1-py3-none-any.whl
-pyyaml>=6.0.3
+pyyaml>=6.0.4
 pytest-memray>=1.9.0
 pytz>=2026.6
 hmmlearn>=0.3.1
