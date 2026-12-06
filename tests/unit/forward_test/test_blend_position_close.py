@@ -459,6 +459,12 @@ def _build_live_seam(tmp_path, monkeypatch, close_rows, ledger_rows):
     monkeypatch.setattr(engine, "_wire_callbacks", lambda: None)
     assert engine._start_broker_feed() is True
     feed = engine._market_feed
+    # Card a30e15de: register on the shared registry so the autouse
+    # _bounded_broker_feed_teardown in tests/conftest.py closes this feed
+    # even when the test fails before its inline close path.
+    from tests.conftest import track_broker_feed
+
+    track_broker_feed(feed)
     assert getattr(feed, "broker_routed", False)
     return engine, feed, runner, canonical_id
 

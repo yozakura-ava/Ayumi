@@ -7,6 +7,7 @@ fixture and the ``pytest_pycollect_makemodule`` hook below.
 """
 
 import threading
+import weakref
 import sys
 from pathlib import Path
 
@@ -683,3 +684,51 @@ def pytest_sessionfinish(session, exitstatus):
         flush=True,
     )
     faulthandler.dump_traceback()
+
+
+# Card a30e15de: shared broker-feed registry + bounded close teardown.
+# Hoisted from tests/unit/adapters/ctrader/test_broker_feed_reader_dispatch.py
+# (card c4c2fbd0) so every feed-building test inherits the same bounded
+# teardown. Feeds created by ANY test register themselves via
+# ``track_broker_feed(feed)``; the autouse fixture below closes them even
+# when an assertion fails mid-test (un-stopped feeds leak the
+# broker-reconcile thread parked on _reconcile_stop.wait at
+# broker_feed_adapter.py:1498 plus idle broker-order-submit executor
+# workers). Weakrefs so already-closed feeds drop out naturally.
+_LIVE_FEEDS: list[weakref.ReferenceType] = []
+
+
+def track_broker_feed(feed) -> None:
+    """Register a live BrokerSpotFeed for the autouse bounded teardown."""
+    _LIVE_FEEDS.append(weakref.ref(feed))
+
+
+@pytest.fixture(autouse=True)
+def _bounded_broker_feed_teardown():
+    """Card a30e15de: close every registered feed this test created,
+    even when the test fails before its inline feed.stop()/close().
+
+    close() is bounded by construction (reconcile join timeout=3s,
+    executor shutdown with cancel_futures), so this teardown can never
+    reproduce the original unbounded hang. If a reconcile thread is
+    STILL alive after close, dump all thread stacks and fail loudly
+    instead of leaving a parked daemon behind for the next test.
+    """
+    yield
+    while _LIVE_FEEDS:
+        ref = _LIVE_FEEDS.pop()
+        feed = ref()
+        if feed is None:
+            continue
+        feed.close()
+        thread = feed._reconcile_thread
+        if thread is not None and thread.is_alive():
+            import faulthandler
+            import sys
+
+            faulthandler.dump_traceback(file=sys.stderr)
+            raise AssertionError(
+                f"broker-reconcile thread {thread.name!r} still alive after "
+                "bounded feed.close() — leaked sweep thread would park the "
+                "suite on _reconcile_stop.wait (broker_feed_adapter.py:1498)"
+            )
