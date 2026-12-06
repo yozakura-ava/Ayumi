@@ -293,7 +293,11 @@ class MultiStrategyBacktestEngine(EngineCore, ProgressiveSLMixin):
         if risk == 0:
             return None
 
-        pip_value = PipCalculator.pip_value(signal.entry_price)
+        # Card 21d36232: canonical symbol-aware pip sizing. The engine-level
+        # symbol (from config, plumbed by card 69d44a16) decides the pip size
+        # via pip_value_for_symbol instead of the legacy price heuristic that
+        # mis-classifies XAUUSD/crypto.
+        pip_value = PipCalculator.pip_size(signal.entry_price, self.symbol)
         stop_pips = risk / pip_value
 
         vol_multiplier = 0.5 if signal.is_volatile else 1.0
@@ -356,6 +360,10 @@ class MultiStrategyBacktestEngine(EngineCore, ProgressiveSLMixin):
             confidence_score=signal.confidence,
             confluence_count=1,
             rationale=signal.rationale,
+            # Card 21d36232: carry the instrument symbol (engine-level, from
+            # config) so downstream P&L/fill-model paths resolve the pip size
+            # via the canonical lookup instead of the price heuristic.
+            symbol=self.symbol,
         )
 
     # ── Kelly-aware trade checking ──────────────────────────────────

@@ -144,7 +144,15 @@ def _apply_fill_model_to_trade(trade: Any, config: BacktestConfig) -> tuple[floa
         trade_lots=max(float(lot_size), 1e-9),
     )
     fill_pips = compute_slippage_pips(fill_cfg, context)
-    adjusted = float(trade.profit_loss) - fill_pips * _pip_size_for_price(float(entry_price)) * float(lot_size)
+    # Card 21d36232: canonical symbol-aware pip size for the fill-model
+    # deduction. The trade-level symbol (set at open time, card 69d44a16)
+    # wins; the engine-config symbol (``pair`` fallback) is next; without
+    # either the documented legacy heuristic applies.
+    pip_symbol = getattr(trade, "symbol", None) or config.symbol
+    adjusted = (
+        float(trade.profit_loss)
+        - fill_pips * _pip_size_for_price(float(entry_price), pip_symbol) * float(lot_size)
+    )
     return adjusted, True
 
 
