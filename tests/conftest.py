@@ -13,6 +13,62 @@ from pathlib import Path
 
 import pytest
 
+# ---------------------------------------------------------------------------
+# Hermetic collector seam (card 14fea817, child A)
+# ---------------------------------------------------------------------------
+# The live collector daemon (AYUMI_COLLECTOR=1) runs on the build host, so
+# the /proc scan inside ``data.backfill.ensure_no_live_collector`` always sees
+# it. Two cooperating pieces:
+#
+#   * source seam  — ``AYUMI_TEST_HERMETIC=1`` relaxes ONLY the other-uid
+#     live-process detection inside ``ensure_no_live_collector``. The
+#     in-process check (AYUMI_COLLECTOR=1 in THIS process) still raises, and
+#     with the flag unset the guard stays fully fail-closed.
+#   * test seam    — ``skip_if_live_collector_present()`` below turns a
+#     host-dependent precondition into an explicit pytest skip with a
+#     reason, instead of a failure or an unhandled CollectorLiveError.
+#
+# Both helpers are importable from test modules:
+#     from tests.conftest import skip_if_live_collector_present
+HERMETIC_ENV_FLAG = "AYUMI_TEST_HERMETIC"
+
+
+def hermetic_mode_enabled() -> bool:
+    """True when the hermetic test seam (AYUMI_TEST_HERMETIC=1) is active."""
+    import os as _os_env
+
+    return _os_env.environ.get(HERMETIC_ENV_FLAG, "0") == "1"
+
+
+def live_collector_pids() -> list[int]:
+    """PIDs of other same-uid processes running with AYUMI_COLLECTOR=1.
+
+    Thin wrapper over the source seam so tests can monkeypatch either
+    ``tests.conftest.live_collector_pids`` or the source helper.
+    """
+    from data.backfill import live_collector_pids as _source_pids
+
+    return _source_pids()
+
+
+def skip_if_live_collector_present(reason: str = "") -> None:
+    """Skip the calling test when a live collector owns the shared feed.
+
+    Active only under the hermetic seam (AYUMI_TEST_HERMETIC=1). Without the
+    flag this is a no-op, so the default stays fail-closed: a live collector
+    makes the test fail loudly rather than silently skip.
+
+    The skip reason always names the offending PIDs so the skipped state is
+    self-explanatory in the pytest report.
+    """
+    if not hermetic_mode_enabled():
+        return
+    pids = live_collector_pids()
+    if not pids:
+        return
+    detail = f"live collector owns the shared feed on this host (pids={pids})"
+    pytest.skip(f"{detail}{': ' + reason if reason else ''}")
+
 # Card 751c5268 follow-up (PR #19 CI): before ANY test (or collection-time
 # import) can first-import ``data.trading_db``, point its module-level
 # ``_DB_PATH`` resolution at a session scratch file. The per-test autouse

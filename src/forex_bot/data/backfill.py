@@ -23,6 +23,19 @@ if TYPE_CHECKING:
 
 VALID_TIMEFRAMES = {"M1", "M5", "M15", "M30", "H1", "H4", "D1"}
 
+# Hermetic test seam (card 14fea817, child A).
+#
+# The live collector daemon runs on the build host, so the /proc scan in
+# ``ensure_no_live_collector`` always sees it. Unit tests that exercise the
+# backfill code paths therefore need a documented way to run on such a host.
+#
+# AYUMI_TEST_HERMETIC=1 relaxes ONLY the *other-process* live-collector
+# detection (the /proc scan). The in-process check (AYUMI_COLLECTOR=1 in
+# THIS process) stays fail-closed in every mode — a process that IS the
+# collector must never run the legacy backfill. With the flag unset the
+# default stays fully fail-closed, exactly as before.
+HERMETIC_ENV_FLAG = "AYUMI_TEST_HERMETIC"
+
 TIMEFRAME_SECONDS = {
     "M1": 60,
     "M5": 300,
@@ -38,23 +51,31 @@ class CollectorLiveError(RuntimeError):
     """Raised when legacy backfill would run alongside a live collector."""
 
 
-def ensure_no_live_collector() -> None:
-    """Refuse to run while a live collector owns the shared cTrader feed.
+def hermetic_mode_enabled() -> bool:
+    """True when the hermetic test seam (AYUMI_TEST_HERMETIC=1) is active.
 
-    Single-connection rule (card b9da7de3): the collector (AYUMI_COLLECTOR=1)
-    is the only cTrader connection owner. Detects an in-process collector via
-    the environment and other live same-uid processes via /proc environ scan
-    (best effort; self is excluded).
+    The seam exists so unit tests can run on a host where the live collector
+    daemon is running. It relaxes only the other-process detection in
+    ``ensure_no_live_collector``; the in-process guard stays fail-closed.
     """
-    if os.environ.get("AYUMI_COLLECTOR", "0") == "1":
-        raise CollectorLiveError(
-            "legacy backfill refused: AYUMI_COLLECTOR=1 in this process "
-            "(collector owns the shared cTrader feed)"
-        )
+    return os.environ.get(HERMETIC_ENV_FLAG, "0") == "1"
 
+
+def live_collector_pids() -> list[int]:
+    """PIDs of other same-uid processes running with AYUMI_COLLECTOR=1.
+
+    Best-effort /proc environ scan; this process is excluded. Extracted from
+    ``ensure_no_live_collector`` so tests can patch the detection instead of
+    depending on the host's live process table (hermetic seam).
+    """
     mypid = os.getpid()
+    found: list[int] = []
     proc = Path("/proc")
-    for entry in proc.iterdir():
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return found
+    for entry in entries:
         if not entry.name.isdigit():
             continue
         pid = int(entry.name)
@@ -65,10 +86,43 @@ def ensure_no_live_collector() -> None:
         except (OSError, PermissionError):
             continue
         if b"AYUMI_COLLECTOR=1" in env.split(b"\x00"):
-            raise CollectorLiveError(
-                f"legacy backfill refused: pid {pid} runs with AYUMI_COLLECTOR=1 "
-                "(live collector owns the shared cTrader feed)"
-            )
+            found.append(pid)
+    return found
+
+
+def ensure_no_live_collector() -> None:
+    """Refuse to run while a live collector owns the shared cTrader feed.
+
+    Single-connection rule (card b9da7de3): the collector (AYUMI_COLLECTOR=1)
+    is the only cTrader connection owner. Detects an in-process collector via
+    the environment and other live same-uid processes via /proc environ scan
+    (best effort; self is excluded).
+
+    Hermetic seam (card 14fea817 child A): with AYUMI_TEST_HERMETIC=1 the
+    other-process /proc scan is skipped so tests can run on a host that runs
+    the live collector daemon. The in-process check below is NOT relaxed —
+    a process that is itself the collector must always refuse.
+    """
+    if os.environ.get("AYUMI_COLLECTOR", "0") == "1":
+        raise CollectorLiveError(
+            "legacy backfill refused: AYUMI_COLLECTOR=1 in this process "
+            "(collector owns the shared cTrader feed)"
+        )
+
+    if hermetic_mode_enabled():
+        logger.info(
+            "hermetic seam active (%s=1): skipping other-process live-collector "
+            "detection (in-process guard still enforced)",
+            HERMETIC_ENV_FLAG,
+        )
+        return
+
+    pids = live_collector_pids()
+    if pids:
+        raise CollectorLiveError(
+            f"legacy backfill refused: pid {pids[0]} runs with AYUMI_COLLECTOR=1 "
+            "(live collector owns the shared cTrader feed)"
+        )
 
 
 class HistoricalDataBackfill:
