@@ -220,8 +220,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-dir",
                     default=str(_REPO_ROOT / "data/exports/market_bars_deep"))
     ap.add_argument("--live-db", default=None,
-                    help="override live DB path (default stageb LIVE_DB_DEFAULT "
-                    "or AYUMI_MARKET_DB)")
+                    help="override live DB path (default: AYUMI_MARKET_DB, "
+                    "else the repo-local data/ayumi_market.duckdb)")
     ap.add_argument("--snapshot-dir", default=None,
                     help="explicit snapshot dir (default per-run /tmp stamp)")
     ap.add_argument("--min-bars-h1", type=int, default=None,
@@ -245,7 +245,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"[snapshot] taking torn-guarded snapshot of the live DB "
           f"(live DB never opened; writer untouched)...", flush=True)
-    provenance = snapshot_market_db(snapshot_dir=args.snapshot_dir)
+    provenance = snapshot_market_db(live_db=args.live_db,
+                                    snapshot_dir=args.snapshot_dir)
     print(f"[snapshot] sha256={provenance['snapshot_sha256']} "
           f"bytes={provenance['snapshot_bytes']} "
           f"torn_guard={provenance['torn_snapshot_guard']}", flush=True)

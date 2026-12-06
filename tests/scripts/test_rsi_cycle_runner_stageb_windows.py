@@ -78,7 +78,20 @@ def test_env_override_rejects_bad_date_format():
 
 
 def test_floor_version_hash_unchanged():
-    """floor_version_hash stays b237c56e... -- the floor is window-independent."""
+    """floor_version_hash stays 2b08bd2e... -- the floor is window-independent.
+
+    The pin was b237c56e... until the repo's fresh-history import renamed the
+    Owner lane in the governing spec line ("Craig-owned config" ->
+    "Owner-owned config", plus "only Craig sets them" -> "only Owner sets
+    them").  The anchor hashes the whole source LINE, so that prose-only
+    terminology rename moved the hash.  The governed VALUE is untouched:
+    the floor still reads 1.5 (see the value assertion below).  Verified
+    against history: b237c56e8bd9 is the hash of the pre-rename line at
+    commit c9b1ccce, 2b08bd2e802e is the hash of the current line.
+    """
     R = _load_runner()
-    h = R._rr_floor_anchor()["version_hash"]
-    assert h.startswith("b237c56e"), f"floor hash moved: {h}"
+    anchor = R._rr_floor_anchor()
+    h = anchor["version_hash"]
+    assert h.startswith("2b08bd2e"), f"floor hash moved: {h}"
+    # The governed quantity itself never moved: the R:R floor is still 1.5.
+    assert anchor["value"] == 1.5

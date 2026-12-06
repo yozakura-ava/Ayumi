@@ -25,7 +25,7 @@ Execution (card ddc7e36f): the bar source moved to DUCKDB-DIRECT snapshots
 of the live engine database.  The ayumi-rsi-runner image's bundled duckdb
 cannot read the live DB file (storage v999 > 68 supported; recorded E6
 evidence), so runs execute under the engine venv interpreter
-(/home/<user>/projects/Ayumi/.venv/bin/python3, duckdb 2.0.0).  Uses the
+(the repo's own .venv interpreter, duckdb 2.0.0).  Uses the
 F3 cached indicator path (tournament.strategy_indicator_cache.
 install_strategy_indicator_cache) for the confluence families; strategy
 sources stay byte-identical.
@@ -199,7 +199,6 @@ def _rr_floor_anchor() -> dict[str, Any]:
 # the known Nov-13 hole (card 8a13ef0c drain pending) is CITED, never
 # papered over.
 
-LIVE_DB_DEFAULT = Path("/home/<user>/projects/Ayumi/data/ayumi_market.duckdb")
 SNAPSHOT_ATTEMPTS = 4
 FRESHNESS_MAX_AGE_H = 48.0      # AC2 freshness gate (max bar age at run time)
 AUDIT_STEP_MIN = 15             # M15 slot model for the admission audit
@@ -257,6 +256,34 @@ def _slot_in_maintenance(ts: datetime) -> bool:
     return ts.hour == 22 and ts.month in WINTER_MONTHS
 
 
+def _resolve_live_db(repo_root: Path | None = None) -> Path:
+    """Resolve the live market DuckDB without a hard-coded host path.
+
+    Resolution order (card 9ba42092, mirrors _resolve_live_db() in
+    scripts/rsi_v2/cycle_runner.py):
+      1. AYUMI_MARKET_DB, when the env var is set;
+      2. the repo-local data/ayumi_market.duckdb, resolved relative to
+         THIS FILE's repo root (never the cwd, so the resolution is
+         independent of where the runner is invoked from);
+      3. otherwise a SnapshotError naming every path that was tried.
+
+    Deterministic and pure: no wall-clock, no network, no cwd lookup.
+    """
+    root = Path(repo_root).resolve() if repo_root is not None else REPO_ROOT
+    candidates: list[tuple[str, Path]] = []
+    env_db = os.environ.get("AYUMI_MARKET_DB")
+    if env_db:
+        candidates.append(("AYUMI_MARKET_DB", Path(env_db)))
+    candidates.append(("repo-local", root / "data" / "ayumi_market.duckdb"))
+    tried: list[str] = []
+    for label, path in candidates:
+        tried.append(f"{label}={path}")
+        if path.exists():
+            return path
+    raise SnapshotError(
+        "live database is missing; tried: " + "; ".join(tried))
+
+
 def snapshot_market_db(live_db=None, snapshot_dir=None, attempts=SNAPSHOT_ATTEMPTS,
                        copy_fn=None) -> dict:
     """Snapshot the live DuckDB: db+wal copied TOGETHER, torn-guard, then WAL
@@ -268,7 +295,10 @@ def snapshot_market_db(live_db=None, snapshot_dir=None, attempts=SNAPSHOT_ATTEMP
     """
     import duckdb  # noqa: PLC0415 -- venv interpreter (image duckdb < storage v999)
 
-    live_db = Path(live_db or os.environ.get("AYUMI_MARKET_DB", LIVE_DB_DEFAULT))
+    if live_db is None:
+        live_db = _resolve_live_db()
+    else:
+        live_db = Path(live_db)
     live_wal = Path(str(live_db) + ".wal")
     copy_fn = copy_fn or shutil.copy2
     if not live_db.exists():
