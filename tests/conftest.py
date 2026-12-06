@@ -330,6 +330,29 @@ _EXTERNAL_WRITER_FILES: frozenset[str] = frozenset({
     "ayumi_market.lock",
 })
 
+# External writer for ``data/ci-watch/`` (card 14fea817 rework round 1,
+# 2026-12-06): the systemd user unit ``ayumi-ci-watcher.service`` runs
+# ``/usr/bin/python3 <engine-root>/scripts/ci/run_watcher.py`` on a ~5-minute
+# timer against the MAIN checkout, appending to ``data/ci-watch/last-run``,
+# ``watcher.log``, ``red-queue.jsonl`` and ``merge-queue.jsonl``. The teardown
+# diff intermittently attributed those live writes to whichever test happened
+# to be in flight (observed: 3 teardown errors on the post-merge retest batch
+# — test_blend_optimizer TestOptimizerIntegration x2 and sweep_runner
+# test_all_grid_points_produce_results — reproduced on main timed to the
+# watcher fire and in a clean worktree with a writer simulator). This is the
+# same false-positive class as the DuckDB WAL entry above; it is NOT a test
+# write: no code path in the affected test files touches ci-watch (grep is
+# zero across the card's allowed files).
+#
+# The exemption is scoped to the ``data/ci-watch/`` subdirectory (NOT
+# basename-wide: ``last-run``/``watcher.log`` are too generic to exempt by
+# basename anywhere under data/) and is CONDITIONAL on the writer process
+# actually running, so with the watcher down a genuine test write to
+# ci-watch still fails the guard (fail-closed, same contract as the engine
+# exemption).
+_CI_WATCH_DIR_NAME = "ci-watch"
+_CI_WATCH_WRITER_SIGNATURES: tuple[str, ...] = ("run_watcher",)
+
 # Process-commandline substrings that identify a live external writer for
 # the files above (card 3bc7ff40). The engine historically launched as
 # ``scripts/launch_blend_forward_test.py``; production has run
@@ -354,18 +377,15 @@ _ENGINE_CMDLINE_SIGNATURES: tuple[str, ...] = (
 )
 
 
-def _is_engine_running() -> bool:
-    """Return True iff a known engine process is running on this host.
+def _any_process_matches(signatures: tuple[str, ...]) -> bool:
+    """Return True iff any live process cmdline contains a signature.
 
     Implementation: scan ``/proc/<pid>/cmdline`` for any process whose
-    command line contains one of ``_ENGINE_CMDLINE_SIGNATURES`` (the
-    ``launch_blend_forward_test`` launcher script or the
-    ``run_wave5_paper_demo``/``run_paper_engine`` modules, cards 3bc7ff40
-    and 1ab53324). /proc is Linux-only;
-    the engine itself is Linux-only (it relies on Linux process control
-    and POSIX signals), so the platform assumption is consistent. This
-    avoids subprocess flakiness (PATH issues, pgrep exit-code variability,
-    race between check and fixture yield).
+    command line contains one of ``signatures``. /proc is Linux-only;
+    the external writers it detects are Linux-only (they rely on Linux
+    process control and POSIX signals), so the platform assumption is
+    consistent. This avoids subprocess flakiness (PATH issues, pgrep
+    exit-code variability, race between check and fixture yield).
     """
     proc_dir = Path("/proc")
     if not proc_dir.is_dir():
@@ -378,9 +398,32 @@ def _is_engine_running() -> bool:
         except (OSError, PermissionError):
             continue
         cmdline = cmdline_bytes.replace(b"\x00", b" ").decode("utf-8", errors="ignore")
-        if any(sig in cmdline for sig in _ENGINE_CMDLINE_SIGNATURES):
+        if any(sig in cmdline for sig in signatures):
             return True
     return False
+
+
+def _is_engine_running() -> bool:
+    """Return True iff a known engine process is running on this host.
+
+    Scans ``/proc`` for ``_ENGINE_CMDLINE_SIGNATURES`` via
+    ``_any_process_matches``. The engine historically launched as
+    ``scripts/launch_blend_forward_test.py``; production has run
+    ``python -m run_wave5_paper_demo`` (pre-rename, pid 34400) and now
+    ``python -m run_paper_engine`` (post-rename, card 1ab53324).
+    """
+    return _any_process_matches(_ENGINE_CMDLINE_SIGNATURES)
+
+
+def _is_ci_watch_writer_running() -> bool:
+    """Return True iff the live ci-watch merge watcher is running.
+
+    Matches ``run_watcher`` in any process cmdline (the
+    ``ayumi-ci-watcher.service`` ExecStart and any in-flight run of
+    ``scripts/ci/run_watcher.py``). No other process name engages the
+    ci-watch exemption.
+    """
+    return _any_process_matches(_CI_WATCH_WRITER_SIGNATURES)
 
 
 @pytest.fixture(autouse=True)
@@ -421,12 +464,29 @@ def _guard_repo_data_writes():
 
     engine_running = _is_engine_running()
     excluded_names = _EXTERNAL_WRITER_FILES if engine_running else frozenset()
+    ci_watch_writer_running = _is_ci_watch_writer_running()
+
+    def _is_exempt(path: Path) -> bool:
+        # Basename exemption: live-engine externally-written files (above).
+        if path.name in excluded_names:
+            return True
+        # Directory-scoped exemption: live ci-watch watcher output. Only
+        # files directly inside data/ci-watch/ are exempted, and only while
+        # the watcher process is live (fail-closed when it is down).
+        if ci_watch_writer_running:
+            try:
+                rel = path.relative_to(data_dir)
+            except ValueError:
+                return False
+            if len(rel.parts) == 2 and rel.parts[0] == _CI_WATCH_DIR_NAME:
+                return True
+        return False
 
     lock_fh = _data_guard_flock(fcntl.LOCK_EX)
     try:
         snapshot: dict[str, tuple[int, int, int]] = {}
         for path in data_dir.rglob("*"):
-            if path.is_file() and path.name not in excluded_names:
+            if path.is_file() and not _is_exempt(path):
                 st = path.stat()
                 snapshot[str(path.resolve())] = (st.st_mtime_ns, st.st_size, st.st_ino)
     finally:
@@ -440,7 +500,7 @@ def _guard_repo_data_writes():
         current_files: set[str] = set()
         if data_dir.is_dir():
             for path in data_dir.rglob("*"):
-                if path.is_file() and path.name not in excluded_names:
+                if path.is_file() and not _is_exempt(path):
                     key = str(path.resolve())
                     current_files.add(key)
                     if key in snapshot:
