@@ -496,3 +496,187 @@ class TestNewOrderTimeoutIndeterminate:
             "Expired late-fill_by_coid entry should have been popped by "
             "lazy cleanup"
         )
+
+
+# ── Card c133ccfa (sig-9059772a893c): BrokerSpotFeed terminal-event timeout ──
+#
+# A still-pending LIMIT entry at the wait boundary is a SLOW FILL, not a
+# missing terminal event (observed live: fill_latency 98.994s vs a 30s
+# threshold). Pre-fix, three such timeouts of the same intent fired the
+# missing-terminal 3-strike escalation even though every terminal event
+# arrived and matched. Post-fix:
+#   (a) still-pending LIMIT timeouts count toward a distinct slow-fill
+#       signal and NEVER increment _intent_timeout_counts;
+#   (b) a genuinely lost terminal event (MARKET order) still escalates
+#       through _intent_timeout_counts unchanged.
+
+
+class TestBrokerFeedTerminalTimeoutEscalation:
+    """BrokerSpotFeed _submit_and_await escalation-count regression (c133ccfa)."""
+
+    @staticmethod
+    def _make_broker_feed():
+        from unittest.mock import MagicMock
+
+        from adapters.ctrader.broker_feed_adapter import BrokerSpotFeed
+
+        feed = BrokerSpotFeed.__new__(BrokerSpotFeed)
+        feed._lock = threading.RLock()
+        feed._connection_failed = False
+        feed._connection_epoch = 0
+        feed._client = MagicMock()
+        feed._client.send_order.return_value = {
+            "order_id": "oid-x",
+            "accepted": True,
+        }
+        feed._pending = {}
+        feed._early = {}
+        feed._tracked_positions = {}
+        feed._intent_timeout_counts = {}
+        feed._intent_slow_fill_counts = {}
+        feed._callbacks = {
+            "on_order_filled": [],
+            "on_order_rejected": [],
+            "on_order_cancelled": [],
+        }
+        feed._order_callbacks = {}
+        feed._invoke_order_callback = lambda *a, **k: None
+        feed._inline_order_events = True
+        feed._order_event_dispatcher = MagicMock()
+        return feed
+
+    @staticmethod
+    def _make_order(order_type):
+        from adapters.ctrader.models import Order, OrderType, TradeDirection
+
+        return Order(
+            order_id="",
+            symbol="EURUSD",
+            direction=TradeDirection.LONG,
+            order_type=order_type,
+            volume=1.0,
+            price=1.1000 if order_type is OrderType.LIMIT else None,
+        )
+
+    @staticmethod
+    def _run_timeout(feed, order, intent_id, wait_s=0.1):
+        """Run _submit_and_await to its timeout boundary in a thread."""
+        event = threading.Event()
+        thread = threading.Thread(
+            target=feed._submit_and_await,
+            args=(order, event, "ph", {}, wait_s, intent_id, 0),
+        )
+        thread.start()
+        for _ in range(100):
+            if order.order_id:
+                break
+            time.sleep(0.01)
+        assert order.order_id, "wire order id never published"
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+
+    def test_slow_filling_limit_does_not_escalate_missing_terminal(self, caplog):
+        """AC (a): three slow-filling LIMIT entries of one intent NEVER
+        fire the missing-terminal escalation — even though each fill lands
+        after the wait boundary (sig-9059772a893c shape, compressed)."""
+        import logging as _logging
+
+        from adapters.ctrader.models import OrderStatus, OrderType
+
+        feed = self._make_broker_feed()
+        caplog.set_level(
+            _logging.ERROR, logger="adapters.ctrader.broker_feed_adapter"
+        )
+
+        for n in range(3):
+            feed._client.send_order.return_value = {
+                "order_id": f"oid-slow-{n}",
+                "accepted": True,
+            }
+            order = self._make_order(OrderType.LIMIT)
+            self._run_timeout(feed, order, "intent-slow")
+
+            # Still pending at the wait boundary — then the LATE fill
+            # lands (t > wait boundary), exactly as in sig-9059772a893c.
+            assert order.status is OrderStatus.PENDING
+            feed._dispatch_order_event({
+                "order_id": f"oid-slow-{n}",
+                "kind": "filled",
+                "filled_price": 1.1001,
+                "position_id": 4242 + n,
+            })
+            assert order.status is OrderStatus.FILLED
+            assert order.position_id == 4242 + n
+
+        # The missing-terminal counter was NEVER incremented.
+        assert feed._intent_timeout_counts == {}, (
+            f"missing-terminal counter must stay empty for slow-filling "
+            f"LIMIT entries; got {feed._intent_timeout_counts!r}"
+        )
+        # The distinct slow-fill signal counted them instead.
+        assert feed._intent_slow_fill_counts.get("intent-slow") == 3
+        assert not any(
+            "consecutive terminal-event timeouts" in rec.getMessage()
+            for rec in caplog.records
+        ), "false missing-terminal escalation fired for slow-filling LIMITs"
+        # Dedupe path preserved: the late event matched the single wire
+        # order (verdict applied to the keyed pair); no second submission
+        # ran for any of the three dispatches.
+        entry = feed._pending["oid-slow-2"]
+        assert entry[0].status is OrderStatus.FILLED
+
+    def test_genuinely_lost_terminal_event_still_escalates(self, caplog):
+        """AC (b): a MARKET order whose terminal event never arrives still
+        walks the 3-strike missing-terminal escalation unchanged."""
+        import logging as _logging
+
+        from adapters.ctrader.models import OrderStatus, OrderType
+
+        feed = self._make_broker_feed()
+        caplog.set_level(
+            _logging.ERROR, logger="adapters.ctrader.broker_feed_adapter"
+        )
+
+        for n in range(3):
+            feed._client.send_order.return_value = {
+                "order_id": f"oid-lost-{n}",
+                "accepted": True,
+            }
+            order = self._make_order(OrderType.MARKET)
+            self._run_timeout(feed, order, "intent-lost")
+            # No terminal event ever delivered: genuinely lost.
+            assert order.status is OrderStatus.PENDING
+            assert order.reason == "indeterminate_awaiting_event"
+
+        assert feed._intent_timeout_counts.get("intent-lost") == 3
+        assert any(
+            "consecutive terminal-event timeouts" in rec.getMessage()
+            for rec in caplog.records
+        ), "genuinely lost terminal event did NOT escalate"
+
+    def test_slow_fill_signal_escapes_at_threshold(self, caplog):
+        """The distinct slow-fill signal itself fires (as a WARNING, not
+        the missing-terminal ERROR) at 3 consecutive LIMIT timeouts."""
+        import logging as _logging
+
+        from adapters.ctrader.models import OrderType
+
+        feed = self._make_broker_feed()
+        caplog.set_level(
+            _logging.WARNING, logger="adapters.ctrader.broker_feed_adapter"
+        )
+
+        for n in range(3):
+            feed._client.send_order.return_value = {
+                "order_id": f"oid-sig-{n}",
+                "accepted": True,
+            }
+            order = self._make_order(OrderType.LIMIT)
+            self._run_timeout(feed, order, "intent-sig")
+
+        assert feed._intent_slow_fill_counts.get("intent-sig") == 3
+        slow_signals = [
+            rec for rec in caplog.records if "slow-fill signal" in rec.getMessage()
+        ]
+        assert slow_signals, "no distinct slow-fill signal logged at threshold"
+        assert all(rec.levelno == _logging.WARNING for rec in slow_signals)
