@@ -131,7 +131,7 @@ SERVICE_CWD_REL = Path("wt/36b7e91f-service")
 #: and TradeLogger writes ``logs/wave5_demo_paper`` relative to it. Kept
 #: behind the candidate-roots list in ``find_fills_dir`` so repo-local
 #: test runs (and other hosts) still resolve without it.
-SERVICES_ROOT = Path("/home/<user>/services/ayumi-engine")
+SERVICES_ROOT = Path.home() / "services" / "ayumi-engine"
 PROBE_JSONL_REL = Path("data/ops/ctrader_credential_health.jsonl")
 PROBE_LOG_REL = Path("data/ops/ctrader_credential_probe.log")
 RUNNER_REL = Path("src/forex_bot/run_wave5_paper_demo.py")

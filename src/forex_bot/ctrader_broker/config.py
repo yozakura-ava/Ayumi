@@ -25,7 +25,7 @@ from pathlib import Path
 
 #: Canonical checkout root fallback (this host; audit §4-6 path fix).
 #: Derived from the home dir — the fresh-history import sanitized the
-#: literal ``/home/<user>/`` placeholder into the default, which broke
+#: sanitized ``<user>``-style placeholder into the default, which broke
 #: every consumer that runs without AYUMI_BROKER_ROOT set.
 DEFAULT_BROKER_ROOT = str(Path.home() / "projects" / "Ayumi")
 

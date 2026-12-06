@@ -444,7 +444,9 @@ def main() -> int:
     ap.add_argument("--skip-reconcile", action="store_true")
     ap.add_argument(
         "--prior-report",
-        default="/home/<user>/projects/Ayumi/reports/srmr-wf-revalidation-2026-09-07/revalidation_detailed.json",
+        default=str(
+            PROJECT_ROOT / "reports" / "srmr-wf-revalidation-2026-09-07" / "revalidation_detailed.json"
+        ),
     )
     args = ap.parse_args()
 

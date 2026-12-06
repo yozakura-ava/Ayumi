@@ -140,7 +140,7 @@ PYTEST_BIN="$(resolve_pytest)"
 
 # Card ef52ae20: every pytest run here is fenced like the workspace siblings
 # (flock + cgroup scope). Fail loud rather than run unfenced.
-GUARD="${CPU_GUARD_SCRIPT:-/home/<user>/.openclaw/workspace/scripts/cpu_guard.sh}"
+GUARD="${CPU_GUARD_SCRIPT:-${HOME}/.openclaw/workspace/scripts/cpu_guard.sh}"
 if [[ ! -f "$GUARD" ]]; then
   echo "REFUSED: cpu_guard.sh not found at $GUARD (set CPU_GUARD_SCRIPT)." >&2
   exit 71

@@ -355,7 +355,7 @@ def _resolve_live_db() -> str | None:
     AYUMI_MARKET_DB wins; otherwise the repo-local live DuckDB is used
     when present. Returns None (stageb then raises its own loud
     SnapshotError, now durably recorded) rather than silently falling
-    back to the stageb /home/<user>/ placeholder path."""
+    back to the stageb's stale placeholder path."""
     env_db = os.environ.get("AYUMI_MARKET_DB")
     if env_db:
         return env_db
@@ -400,7 +400,7 @@ def execute_baseline_gate(*, baseline_gate_fn: Callable[[], dict[str, Any]]
             # Production path: the deterministic B1 replay machinery over
             # the 8 recorded anchor cells (lazy import: heavy replay deps).
             # Live-DB resolution (card 36dfebd0): the stageb runner's
-            # LIVE_DB_DEFAULT is a literal /home/<user>/ placeholder that
+            # LIVE_DB_DEFAULT was a hardcoded placeholder path that
             # only AYUMI_MARKET_DB overrides — cycles launched without
             # that env crashed the gate with SnapshotError BEFORE any
             # artifact was written (16 ledger rows, 2026-12-01..05). The

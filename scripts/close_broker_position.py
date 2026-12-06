@@ -53,7 +53,7 @@ EXIT_STILL_PRESENT = 6
 #: Environment override for the broker IPC socket (same env the broker
 #: itself honors — ctrader_broker.config.SOCKET_ENV).
 SOCKET_ENV = "AYUMI_CTRADER_BROKER_SOCKET"
-DEFAULT_SOCKET = "/home/<user>/projects/Ayumi/data/ctrader-broker.sock"
+DEFAULT_SOCKET = str(REPO / "data" / "ctrader-broker.sock")
 
 #: Positions poll cadence while waiting for the close to land.
 _POLL_INTERVAL_S = 0.5

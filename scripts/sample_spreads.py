@@ -64,7 +64,7 @@ DEFAULT_SAMPLES_DIR = PROJECT_ROOT / "data" / "spreads"
 OPS_ALERTS_FILE = PROJECT_ROOT / "data" / "ops" / "spread_sampler_alerts.jsonl"
 # .env is gitignored; linked/external worktrees fall back to the main checkout
 # (same creds, same broker account) — mirrors update_market_bars.py.
-FALLBACK_ENV_FILE = Path("/home/<user>/projects/Ayumi/.env")
+FALLBACK_ENV_FILE = Path.home() / "projects" / "Ayumi" / ".env"
 
 
 class SamplerError(RuntimeError):
@@ -310,7 +310,7 @@ def connect_and_sample(
     # Credentials come from the canonical store (RULE #2) — env vars are a
     # legacy bootstrap surface and are never read here (card a41a7329). The
     # store anchors to the canonical broker root (AYUMI_BROKER_ROOT override,
-    # else /home/<user>/projects/Ayumi) — the same store the broker reads.
+    # else $HOME/projects/Ayumi) — the same store the broker reads.
     # Missing/empty store fails loudly — no silent empty-value fallthrough.
     from adapters.ctrader.credential_store import CredentialStore  # noqa: PLC0415
     from adapters.ctrader.credentials import CredentialError  # noqa: PLC0415

@@ -38,7 +38,7 @@ def fetch_h1_bars(count: int = 100) -> list[dict]:
     # Credentials come from the canonical store (RULE #2) — env vars are a
     # legacy bootstrap surface and are never read here (card a41a7329). The
     # store anchors to the canonical broker root (AYUMI_BROKER_ROOT override,
-    # else /home/<user>/projects/Ayumi) — the same store the broker reads.
+    # else $HOME/projects/Ayumi) — the same store the broker reads.
     # Missing/empty store fails loudly — no silent empty-value fallthrough.
     try:
         creds = CredentialStore(env_path=str(default_root() / ".env")).get()

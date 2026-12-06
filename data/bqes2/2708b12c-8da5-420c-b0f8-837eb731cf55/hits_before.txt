@@ -1,0 +1,27 @@
+scripts/update_market_bars.py:161:    # else /home/<user>/projects/Ayumi) — the same store the broker reads.
+scripts/launch_forward_test_preloaded.py:41:    # else /home/<user>/projects/Ayumi) — the same store the broker reads.
+scripts/test_backfill_pagination.py:23:# else /home/<user>/projects/Ayumi) — the same store the broker reads.
+scripts/backfill_bars_to_timescaledb.py:442:    # else /home/<user>/projects/Ayumi) — the same store the broker reads.
+scripts/sample_spreads.py:67:FALLBACK_ENV_FILE = Path("/home/<user>/projects/Ayumi/.env")
+scripts/sample_spreads.py:313:    # else /home/<user>/projects/Ayumi) — the same store the broker reads.
+scripts/hopper_watchdog.sh:6:REPO=/home/<user>/projects/Ayumi
+scripts/live_test_fire.py:26:# else /home/<user>/projects/Ayumi) — the same store the broker reads.
+scripts/close_broker_position.py:56:DEFAULT_SOCKET = "/home/<user>/projects/Ayumi/data/ctrader-broker.sock"
+scripts/run_tournament_capped.sh:11:#   /home/<user>/projects/ayumi-tournament/ayumi      fresh clone of canonical main
+scripts/run_tournament_capped.sh:12:#   /home/<user>/projects/ayumi-tournament/venv-cpu   CPU venv (this wrapper's default interpreter)
+scripts/run_tournament_capped.sh:13:#   /home/<user>/projects/ayumi-tournament/data/…     tournament-local DuckDB (AYUMI_DUCKDB_PATH)
+scripts/run_tournament_capped.sh:54:BROKER_ROOT="${AYUMI_BROKER_ROOT:-/home/<user>/projects/Ayumi}"
+scripts/run_test_scope.sh:143:GUARD="${CPU_GUARD_SCRIPT:-/home/<user>/.openclaw/workspace/scripts/cpu_guard.sh}"
+scripts/compare_tick_quality.py:419:    # else /home/<user>/projects/Ayumi) — the same store the broker reads.
+scripts/test_bar_order.py:23:# else /home/<user>/projects/Ayumi) — the same store the broker reads.
+scripts/hopper_runner.py:11:    cd /home/<user>/projects/Ayumi && nohup setsid .venv/bin/python scripts/hopper_runner.py >> logs/hopper_runner.out 2>&1 &
+scripts/hopper_runner.py:17:    cd /home/<user>/projects/Ayumi && nohup setsid /bin/sh scripts/hopper_watchdog.sh >> logs/hopper_watchdog.log 2>&1 &
+scripts/demo_roster_status.py:134:SERVICES_ROOT = Path("/home/<user>/services/ayumi-engine")
+scripts/validate_backtest_market_bars.py:447:        default="/home/<user>/projects/Ayumi/reports/srmr-wf-revalidation-2026-09-07/revalidation_detailed.json",
+scripts/diagnostics/dual_session_appauth_probe.py:49:DEFAULT_STORE = "/home/<user>/projects/Ayumi/data/.credentials.ftmo"
+scripts/rsi_v2/cycle_runner.py:358:    back to the stageb /home/<user>/ placeholder path."""
+scripts/rsi_v2/cycle_runner.py:403:            # LIVE_DB_DEFAULT is a literal /home/<user>/ placeholder that
+scripts/ctrader_credential_probe.py:77:    0 6 * * * cd /home/<user>/projects/Ayumi && .venv/bin/python3 scripts/ctrader_credential_probe.py >> data/ops/ctrader_credential_probe.log 2>&1
+scripts/ctrader_credential_probe.py:382:        # carry a literal ``/home/<user>/`` placeholder default (fresh-history
+src/forex_bot/ctrader_broker/config.py:28:#: literal ``/home/<user>/`` placeholder into the default, which broke
+src/forex_bot/run_ttc_xauusd_forward.py:58:    # override, else /home/<user>/projects/Ayumi) — the same store the
