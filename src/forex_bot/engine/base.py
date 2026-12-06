@@ -43,6 +43,11 @@ class EngineCore:
     ):
         self.config = config
         self.spread_model = spread_model or SpreadModel(config.spread_pips, config.slippage_pips)
+        # Card 69d44a16: symbol-aware pip sizing. ``symbol`` is plumbed in
+        # from the factory/validation runner through the walk-forward runner
+        # into the engine config. When absent the legacy price-magnitude
+        # heuristic is used (unchanged behaviour).
+        self.symbol: str | None = getattr(config, "symbol", None)
         self._reset()
 
     def _reset(self) -> None:
@@ -96,7 +101,14 @@ class EngineCore:
         trade.exit_time = exit_time
         trade.exit_reason = reason
 
-        pip_value = PipCalculator.pip_value(trade.entry_price)
+        # Card 69d44a16: resolve the pip size from the trade's symbol via the
+        # canonical symbol-aware lookup (``core.pip.PipCalculator.pip_size``,
+        # backed by ``utils.pip_value.pip_value_for_symbol``). The trade
+        # symbol (set at open time) wins; the engine-level symbol (from the
+        # config) is the fallback; with neither we keep the legacy price
+        # heuristic.
+        symbol = getattr(trade, "symbol", None) or self.symbol
+        pip_value = PipCalculator.pip_size(trade.entry_price, symbol)
         standard_lots = trade.lot_size / UNITS_PER_LOT
         commission_cost = standard_lots * self.config.commission_per_lot
         self.total_commission_cost += commission_cost
@@ -205,6 +217,7 @@ class EngineCore:
             confidence_score=signal.confidence,
             confluence_count=1,
             rationale=signal.rationale,
+            symbol=self.symbol,
         )
 
     def _calculate_metrics(
