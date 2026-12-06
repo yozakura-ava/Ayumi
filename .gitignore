@@ -239,6 +239,13 @@ data/audits/ayumi-public-sweep/replacement-map.env
 config/engines/*/account.local.yaml
 config/engines/*/account.local.env
 
+# RSI v2 cycle runtime state (card 509c9259): per-turn attempt records and
+# the partial-state ledger are written by the runner next to the cycle
+# ledger — they are live runtime data, never committed.
+data/rsi/cycle-attempts/
+data/rsi/v2-partial-state.jsonl
+data/rsi/v2-partial-state.jsonl.sha256
+
 # Generated artifacts that leaked into the first import (2026-11-29) — do NOT track
 data/ayumi_market_migration.parity.tsv
 data/build-reports-*.txt

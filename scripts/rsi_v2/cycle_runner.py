@@ -56,7 +56,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -79,6 +81,7 @@ from rsi_v2 import anchor_set as AS  # noqa: E402
 from rsi_v2 import artifacts as A  # noqa: E402
 from rsi_v2 import contract as C  # noqa: E402
 from rsi_v2 import conversion_ledger as CL  # noqa: E402
+from rsi_v2 import cycle_attempts as CA  # noqa: E402
 from rsi_v2 import (
     convert,  # noqa: E402
     ledger_v2,  # noqa: E402
@@ -113,6 +116,13 @@ DEFAULT_ANCHOR_MANIFEST = REPO_ROOT / "data/rsi/v2-anchor-set.json"
 
 class CycleRunnerError(RuntimeError):
     """Loud runner violation (fail-loud over silent fallback)."""
+
+
+class CycleRefused(CycleRunnerError):
+    """The cycle was REFUSED before any work: an input/pre-flight refusal
+    (undeclared probe, foreign artifact, ...). Nothing was started, so the
+    turn leaves NO partial state — the refusal is loud through the raised
+    error itself, and no partial-state row is written."""
 
 
 class BaselineGateRed(CycleRunnerError):
@@ -703,6 +713,66 @@ def load_feed_observation(path: Path | None) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 # the runner
 # ---------------------------------------------------------------------------
+def _attempt_guarded(fn: Callable[..., dict[str, Any]]):
+    """Guarantee a durable attempt record for EVERY cycle turn (card
+    509c9259, DELEG-REF).
+
+    A dispatcher turn that dies mid-run (SIGKILL, host exec abort, gateway
+    restart) cannot report its own death: no handler runs. The guarantee is
+    therefore STRUCTURAL — the attempt record is written BEFORE the first
+    step of the cycle, so a hard kill leaves a durable, explicit
+    ``in_progress`` record naming the phase the turn reached. On top of
+    that, any exception the runner DOES catch is recorded as a loud
+    ``cycle-partial-state`` marker on the cycle ledger (no cycle ordinal
+    consumed, so the durable numbering never gains a hole).
+
+    Terminal states:
+    * success → ``complete`` (the ledger cycle row IS the complete record),
+    * anchor-gate / baseline-gate refusal → ``blocked`` (those paths
+      already append their own loud ``cycle-open-blocked`` marker),
+    * anything else → ``failed`` + the loud partial-state marker.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs)
+        bound.apply_defaults()
+        given = bound.arguments
+        cycle_id = str(given.get("cycle_id") or "")
+        ledger_path = Path(given.get("cycle_ledger_path")
+                           or DEFAULT_CYCLE_LEDGER)
+        now = given.get("now")
+        attempt = CA.Attempt.open(
+            cycle_ledger_path=ledger_path, cycle_id=cycle_id,
+            code_commit=given.get("code_commit"), now=now)
+        given["attempt"] = attempt
+        try:
+            result = fn(*bound.args, **bound.kwargs)
+        except CycleRefused as exc:
+            # A pre-flight refusal: NOTHING was started, so there is no
+            # partial state to record — the raised error is the loud
+            # signal. No partial-state row is written.
+            attempt.block(exc, now=now,
+                          reason="pre-flight refusal (no cycle work started)")
+            raise
+        except AS.AnchorGateBlocked as exc:
+            attempt.block(exc, now=now,
+                          reason="cycle-open anchor gate refused (fail-closed)")
+            raise
+        except BaselineGateRed as exc:
+            attempt.block(exc, now=now,
+                          reason="baseline regression gate RED (cycle blocked)")
+            raise
+        except Exception as exc:  # noqa: BLE001 — the turn died with
+            # partial state; it MUST be recorded loudly, then re-raised.
+            attempt.fail(exc, cycle_ledger_path=ledger_path, now=now)
+            raise
+        attempt.complete(result, now=now)
+        return result
+
+    return wrapper
+
+
 def guard_scorecard_emission(scorecard_path: Path, cycle_number: int,
                              cycle_ledger_path: Path,
                              now: datetime | None = None) -> None:
@@ -733,6 +803,7 @@ def guard_scorecard_emission(scorecard_path: Path, cycle_number: int,
         raise CycleRunnerError(reason) from exc
 
 
+@_attempt_guarded
 def run_cycle(*, cycle_id: str, tft_dir: Path, backlog_dir: Path,
               out_dir: Path, probe_what: str, probe_why: str,
               cycle_ledger_path: Path = DEFAULT_CYCLE_LEDGER,
@@ -751,6 +822,7 @@ def run_cycle(*, cycle_id: str, tft_dir: Path, backlog_dir: Path,
               mine_fn: Callable[[list[str]], int] | None = None,
               convert_fn: Callable[..., dict[str, Any]] | None = None,
               gate_fn: Callable[..., tuple[dict[str, Any], str]] | None = None,
+              attempt: CA.Attempt | None = None,
               ) -> dict[str, Any]:
     """Execute ONE v2 cycle: FAIL-CLOSED anchor gate → MINE (B2) →
     FILTER LAB (B3) → SCORECARD (B5) with the real records feed, durable
@@ -766,11 +838,18 @@ def run_cycle(*, cycle_id: str, tft_dir: Path, backlog_dir: Path,
     heavy replay default never fires uninvited in plain API runs.
     """
     if not probe_what or not probe_why:
-        raise CycleRunnerError(
+        raise CycleRefused(
             "anti-average directive: every cycle must declare a deliberately "
             "divergent probe (what + why) — refusing an undeclared cycle")
     started_at = _iso(now)
     rows = read_ledger(cycle_ledger_path)
+    if attempt is not None:
+        # The run dir is the cycle's artifact workspace. It is recorded
+        # BEFORE the first write so that a turn that dies anywhere — the
+        # baseline gate included — can have its leftovers INVENTORIED by
+        # the partial-state row instead of being silently left behind.
+        attempt.update(CA.PHASE_CYCLE_OPEN, now=now,
+                       run_dir=str(Path(out_dir)))
 
     # -- cycle-open anchor gate (fail-closed; consumes NO ordinal) --------
     # Absence-fail-closed governs the chain's birth; hash-unchanged governs
@@ -796,11 +875,21 @@ def run_cycle(*, cycle_id: str, tft_dir: Path, backlog_dir: Path,
     # Deterministic run id (wall-clock-free): paths and refs stay stable
     # for identical inputs.
     run_id = run_id or f"{cycle_id}-n{ordinal:03d}"
+    if attempt is not None:
+        # The attempt record names the ordinal/run the turn is working on.
+        # The ordinal is NOT consumed until the final ledger row is
+        # appended: it is recorded as ``intended_cycle_number`` so a dead
+        # turn never looks like it consumed one.
+        attempt.update(CA.PHASE_CYCLE_OPEN, now=now, run_id=run_id,
+                       intended_cycle_number=ordinal,
+                       code_commit=code_commit)
 
     # -- BASELINE REGRESSION GATE (B6-2, fail-loud; per-cell verdict rows
     #    appended; a crashed gate is never green; red BLOCKS the cycle
     #    before ANY downstream step) ---------------------------------------
     if baseline_gate_enabled or baseline_gate_fn is not None:
+        if attempt is not None:
+            attempt.update(CA.PHASE_BASELINE_GATE, now=now)
         prior_feed_quality = (prior_cycles[-1].get("feed_quality")
                               if prior_cycles else None)
         gate_report = execute_baseline_gate(
@@ -826,12 +915,16 @@ def run_cycle(*, cycle_id: str, tft_dir: Path, backlog_dir: Path,
     }
 
     # -- MINE (B2) ---------------------------------------------------------
+    if attempt is not None:
+        attempt.update(CA.PHASE_MINE, now=now)
     mining_summary = run_mining(
         tft_dir=tft_dir, out_dir=out_dir, registry_path=Path(registry_path),
         code_commit=code_commit, seed=seed, n_permutations=n_permutations,
         mine_fn=mine_fn)
 
     # -- FILTER LAB (B3, landed composition; per-cycle ledger) -------------
+    if attempt is not None:
+        attempt.update(CA.PHASE_FILTER_LAB, now=now)
     summary = (convert_fn or convert.run_cycle)(
         cycle_id=cycle_id, backlog_dir=Path(backlog_dir), tft_dir=tft_dir,
         registry_path=Path(registry_path), out_dir=out_dir,
@@ -841,6 +934,8 @@ def run_cycle(*, cycle_id: str, tft_dir: Path, backlog_dir: Path,
         now=now)
 
     # -- SCORECARD (B5 via landed pure builders + real records) ------------
+    if attempt is not None:
+        attempt.update(CA.PHASE_SCORECARD, now=now)
     records = meta_test_records_from_ledger(
         CL.read_rows(ledger_path) if ledger_path.exists() else [],
         cycle_id=cycle_id)
@@ -858,12 +953,20 @@ def run_cycle(*, cycle_id: str, tft_dir: Path, backlog_dir: Path,
         cycle_number=ordinal, now=now, feed_quality=feed_quality)
     scorecard_path = out_dir / "runs" / run_id / "scorecard.json"
     scorecard_sha = SC.write_scorecard(card, scorecard_path)
+    if attempt is not None:
+        # The scorecard exists on disk BEFORE the cycle row is appended —
+        # record its path so a turn that dies in between leaves a pointer
+        # to the orphaned artifact (it is never deleted silently).
+        attempt.update(CA.PHASE_SCORECARD, now=now,
+                       scorecard_path=str(scorecard_path))
 
     # -- cycle emission guard (every cycle; cycle 3 NEVER silently) -------
     guard_scorecard_emission(scorecard_path, ordinal, cycle_ledger_path,
                              now=now)
 
     # -- durable ledger row (append-only, monotonic; no overwrites) --------
+    if attempt is not None:
+        attempt.update(CA.PHASE_COMMIT, now=now)
     row = build_cycle_row(
         cycle_number=ordinal, cycle_id=cycle_id, run_id=run_id,
         code_commit=code_commit, probe_what=probe_what, probe_why=probe_why,
@@ -922,9 +1025,36 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--code-commit", default=None)
     ap.add_argument("--now", default=None,
                     help="ISO UTC instant override (deterministic tests)")
+    ap.add_argument("--no-audit-prior-slots", action="store_true",
+                    help="skip the dispatcher-slot audit that runs BEFORE "
+                         "the cycle (the audit marks any earlier slot whose "
+                         "artifacts are missing; card 509c9259)")
     args = ap.parse_args(argv)
     now = (datetime.fromisoformat(args.now.replace("Z", "+00:00"))
            if args.now else None)
+    # -- SLOT AUDIT (card 509c9259) -------------------------------------
+    # Runs BEFORE the cycle: a dispatcher slot that died without leaving
+    # ANY artifact (the turn never reached the runner, or died before its
+    # first write) leaves no attempt record — only this audit can see it.
+    # It is loud but NON-FATAL: the audit must never block a live cycle.
+    if not args.no_audit_prior_slots:
+        try:
+            audit = CA.audit_recent_slots(
+                cycle_ledger_path=Path(args.cycle_ledger),
+                spot_check_dir=(Path(args.cycle_ledger).resolve().parent
+                                / "spot-checks"),
+                now=now)
+            if audit.get("incomplete"):
+                print(f"[cycle-runner] LOUD: dispatcher slots incomplete: "
+                      f"{', '.join(audit['incomplete'])} "
+                      f"(marked in the partial-state ledger; "
+                      f"{audit.get('ledger_error') or 'no ledger error'})",
+                      file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 — the audit is a monitor,
+            # never a gate: it must not stop a cycle from running.
+            print(f"[cycle-runner] LOUD: dispatcher-slot audit failed: "
+                  f"{type(exc).__name__}: {exc} (the cycle still runs)",
+                  file=sys.stderr)
     try:
         result = run_cycle(
             cycle_id=args.cycle_id, tft_dir=Path(args.tft_dir),
