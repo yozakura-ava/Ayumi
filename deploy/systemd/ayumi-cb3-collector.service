@@ -26,10 +26,14 @@ Description=Ayumi CB3 collector — automatic gap_ledger drain (card 871b72b8)
 After=network-online.target ayumi-engine.service ayumi-ctrader-broker.service
 Wants=network-online.target
 ConditionPathExists=/home/<user>/projects/Ayumi/data/ayumi_market.duckdb
+# Hard cap: 3 restarts inside 10 min = something structurally wrong —
+# stop and page instead of crash-looping. (StartLimit* belongs in [Unit],
+# not [Service]; folded from the host drop-in.)
+StartLimitIntervalSec=600
+StartLimitBurst=3
 
 [Service]
 Type=simple
-User=<user>
 WorkingDirectory=/home/<user>/projects/Ayumi
 # AYUMI_COLLECTOR=1 is the process contract: exactly one collector, named
 # by env (CB2 retirement left NO process carrying it — the collector must).
@@ -43,10 +47,6 @@ ExecStart=/home/<user>/projects/Ayumi/.venv/bin/python3 scripts/cb3_collector.py
 # exit the daemon — they back off in-process and keep polling.
 Restart=on-failure
 RestartSec=60
-# Hard cap: 3 restarts inside 10 min = something structurally wrong —
-# stop and page instead of crash-looping.
-StartLimitIntervalSec=600
-StartLimitBurst=3
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target
