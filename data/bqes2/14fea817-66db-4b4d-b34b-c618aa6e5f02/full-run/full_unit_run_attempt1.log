@@ -1,0 +1,229 @@
+==> Running scope: unit (1 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: reina)
+cpu_guard: scope cpuguard-reina-192994.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/ava-agent/projects/Ayumi/wt/14fea817
+configfile: pytest.ini
+plugins: anyio-4.16.0, xdist-3.8.0, memray-1.11.0, cov-7.1.0, timeout-2.4.0, asyncio-1.5.0, platformdirs-4.14.5
+timeout: 300.0s
+timeout method: thread
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 6060 items / 2 deselected / 2 skipped / 6058 selected
+
+tests/unit/adapters/ctrader/test_account_state_lot_size.py .....         [  0%]
+tests/unit/adapters/ctrader/test_account_state_relay.py ..........       [  0%]
+tests/unit/adapters/ctrader/test_bars_static_watchdog.py .........       [  0%]
+tests/unit/adapters/ctrader/test_blend_unit_mix.py ............          [  0%]
+tests/unit/adapters/ctrader/test_broker_feed_account_id.py ...........   [  0%]
+tests/unit/adapters/ctrader/test_broker_feed_close_seam.py ............. [  0%]
+.                                                                        [  1%]
+tests/unit/adapters/ctrader/test_broker_feed_glue.py ................... [  1%]
+..+++++++++++++++++++++++++++++++++++ Timeout ++++++++++++++++++++++++++++++++++++
+~~~~~~~~~~~~~~~ Stack of broker-order-events_0 (130946187630272) ~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 116, in _worker
+    work_item = work_queue.get(block=True)
+~~~~~~~~~~~~~~~ Stack of broker-order-submit_0 (130945667544768) ~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 116, in _worker
+    work_item = work_queue.get(block=True)
+~~~~~~~~~~~~~~~ Stack of broker-order-submit_0 (130946212808384) ~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 116, in _worker
+    work_item = work_queue.get(block=True)
+~~~~~~~~~~~~~~~~~ Stack of broker-reconcile (130946221201088) ~~~~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545, in _reconcile_loop
+    while not self._reconcile_stop.wait(interval):
+  File "/usr/lib/python3.14/threading.py", line 671, in wait
+    signaled = self._cond.wait(timeout)
+  File "/usr/lib/python3.14/threading.py", line 376, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~ Stack of broker-order-submit_0 (130946204415680) ~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 116, in _worker
+    work_item = work_queue.get(block=True)
+~~~~~~~~~~~~~~~ Stack of broker-order-submit_0 (130946729105088) ~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 116, in _worker
+    work_item = work_queue.get(block=True)
+~~~~~~~~~~~~~~~~~ Stack of broker-reconcile (130946720712384) ~~~~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545, in _reconcile_loop
+    while not self._reconcile_stop.wait(interval):
+  File "/usr/lib/python3.14/threading.py", line 671, in wait
+    signaled = self._cond.wait(timeout)
+  File "/usr/lib/python3.14/threading.py", line 376, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~ Stack of broker-order-submit_0 (130946745890496) ~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 116, in _worker
+    work_item = work_queue.get(block=True)
+~~~~~~~~~~~~~~~~~ Stack of broker-reconcile (130946762675904) ~~~~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545, in _reconcile_loop
+    while not self._reconcile_stop.wait(interval):
+  File "/usr/lib/python3.14/threading.py", line 671, in wait
+    signaled = self._cond.wait(timeout)
+  File "/usr/lib/python3.14/threading.py", line 376, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~ Stack of broker-order-submit_0 (130946737497792) ~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 116, in _worker
+    work_item = work_queue.get(block=True)
+~~~~~~~~~~~~~~~~~ Stack of broker-reconcile (130946754283200) ~~~~~~~~~~~~~~~~~~
+  File "/usr/lib/python3.14/threading.py", line 1045, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/lib/python3.14/threading.py", line 1083, in _bootstrap_inner
+    self._context.run(self.run)
+  File "/usr/lib/python3.14/threading.py", line 1025, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545, in _reconcile_loop
+    while not self._reconcile_stop.wait(interval):
+  File "/usr/lib/python3.14/threading.py", line 671, in wait
+    signaled = self._cond.wait(timeout)
+  File "/usr/lib/python3.14/threading.py", line 376, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~~~~ Stack of MainThread (130947488403584) ~~~~~~~~~~~~~~~~~~~~~
+  File "/home/ava-agent/projects/Ayumi/.venv/bin/pytest", line 6, in <module>
+    sys.exit(_console_main())
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/config/__init__.py", line 286, in _console_main
+    code = _main(prog=_get_prog_name(sys.argv))
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/config/__init__.py", line 262, in _main
+    ret: ExitCode | int = config.hook.pytest_cmdline_main(config=config)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_caller.py", line 197, in __call__
+    return self._hookexec(
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_manager.py", line 183, in _hookexec
+    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_execution.py", line 147, in _multicall
+    res = hook_impl.function(*args)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/main.py", line 380, in pytest_cmdline_main
+    return wrap_session(config, _main)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/main.py", line 333, in wrap_session
+    session.exitstatus = doit(config, session) or 0
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/main.py", line 387, in _main
+    config.hook.pytest_runtestloop(session=session)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_caller.py", line 197, in __call__
+    return self._hookexec(
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_manager.py", line 183, in _hookexec
+    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_execution.py", line 147, in _multicall
+    res = hook_impl.function(*args)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/main.py", line 411, in pytest_runtestloop
+    item.config.hook.pytest_runtest_protocol(item=item, nextitem=nextitem)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_caller.py", line 197, in __call__
+    return self._hookexec(
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_manager.py", line 183, in _hookexec
+    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_execution.py", line 147, in _multicall
+    res = hook_impl.function(*args)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/runner.py", line 118, in pytest_runtest_protocol
+    runtestprotocol(item, nextitem=nextitem)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/runner.py", line 139, in runtestprotocol
+    reports.append(call_and_report(item, "call", log))
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/runner.py", line 249, in call_and_report
+    call = CallInfo.from_call(
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/runner.py", line 361, in from_call
+    result: TResult | None = func()
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/runner.py", line 250, in <lambda>
+    lambda: runtest_hook(item=item, **kwds),
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_caller.py", line 197, in __call__
+    return self._hookexec(
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_manager.py", line 183, in _hookexec
+    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_execution.py", line 147, in _multicall
+    res = hook_impl.function(*args)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/runner.py", line 184, in pytest_runtest_call
+    item.runtest()
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/python.py", line 1798, in runtest
+    self.ihook.pytest_pyfunc_call(pyfuncitem=self)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_caller.py", line 197, in __call__
+    return self._hookexec(
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_manager.py", line 183, in _hookexec
+    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_execution.py", line 147, in _multicall
+    res = hook_impl.function(*args)
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/python.py", line 187, in pytest_pyfunc_call
+    result = testfunction(**testargs)
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/adapters/ctrader/test_broker_feed_glue.py", line 400, in test_feed_default_lot_size_is_logged_loud
+    feed.stop()
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 524, in stop
+    self.drain_order_events(timeout_s=5.0)
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 829, in drain_order_events
+    self._order_event_dispatcher.submit(lambda: None).result(
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 215, in submit
+    self._adjust_thread_count()
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 235, in _adjust_thread_count
+    self._create_worker_context(),
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 55, in create_context
+    return cls(initializer, initargs)
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 60, in __init__
+    def __init__(self, initializer, initargs):
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 561, in __del__
+    self.close()
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 552, in close
+    self.stop()
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 524, in stop
+    self.drain_order_events(timeout_s=5.0)
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 829, in drain_order_events
+    self._order_event_dispatcher.submit(lambda: None).result(
+  File "/usr/lib/python3.14/concurrent/futures/thread.py", line 200, in submit
+    with self._shutdown_lock, _global_shutdown_lock:
++++++++++++++++++++++++++++++++++++ Timeout ++++++++++++++++++++++++++++++++++++
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+FULL_RUN_EXIT=1
