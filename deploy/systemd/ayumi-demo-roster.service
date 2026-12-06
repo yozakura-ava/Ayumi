@@ -57,12 +57,14 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-# Service checkout pattern (matches ayumi-engine.service): the deploy step
-# fast-forwards wt/36b7e91f-service to merged main BEFORE enable — see
-# docs/runbooks/demo-roster-deploy.md. Never points at the detached main
-# checkout (build lane).
-WorkingDirectory=/home/<user>/projects/Ayumi/wt/36b7e91f-service
-Environment=PYTHONPATH=/home/<user>/projects/Ayumi/wt/36b7e91f-service/src/forex_bot:/home/<user>/projects/Ayumi/wt/36b7e91f-service/src
+# Service checkout pattern (matches ayumi-demo-roster@.service): code runs
+# from the service tree /home/<user>/services/ayumi-engine — a direct
+# clone of origin/main that the deploy step fast-forwards (fetch +
+# --ff-only) BEFORE enable — see docs/runbooks/demo-roster-deploy.md.
+# Never points at a dev worktree (build lane) nor the detached main
+# checkout.
+WorkingDirectory=/home/<user>/services/ayumi-engine
+Environment=PYTHONPATH=/home/<user>/services/ayumi-engine/src/forex_bot:/home/<user>/services/ayumi-engine/src
 # Canonical root: credential store + session pid-lock anchor (C1/CB1).
 Environment=AYUMI_BROKER_ROOT=/home/<user>/projects/Ayumi
 Environment=AYUMI_REPORTS_DIR=/home/<user>/private/ayumi-reports
