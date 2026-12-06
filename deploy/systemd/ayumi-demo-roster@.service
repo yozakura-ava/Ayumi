@@ -55,6 +55,12 @@ Environment=PYTHONUNBUFFERED=1
 # deployments instead set the real id via a host drop-in (see
 # docs/runbooks/ctrader-broker-runbook.md). Never leave this unset.
 Environment=AYUMI_ROSTER_ACCOUNT=%i
+# B1a live emission (cbab32c7): per-account live-artifacts root so this
+# roster's fill/close ledger rows actually emit (env unset = BlendForwardTestRunner
+# never attaches = DORMANT emission). Matches the PRIMARY unit's convention
+# (<service tree>/data/rsi_v2/live) with %i appended so each account instance
+# owns a DISTINCT root — no cross-account ledger rows.
+Environment=RSI_V2_LIVE_ARTIFACTS_DIR=/home/<user>/services/ayumi-engine/data/rsi_v2/live/%i
 # Bounded socket wait (cbab32c7 fold): up to ~30s for the broker socket,
 # then fail this start (systemd restart policy applies). Never unbounded.
 ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 30 ]; do [ -S /home/<user>/projects/Ayumi/data/ctrader-broker.sock ] && exit 0; i=$((i+1)); sleep 1; done; echo "broker socket absent after 30s" >&2; exit 1'
