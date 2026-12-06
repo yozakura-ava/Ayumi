@@ -60,6 +60,7 @@ import hashlib
 import io
 import json
 import os
+import traceback
 import subprocess
 import sys
 
@@ -338,6 +339,43 @@ def build_gate_verdict_row(cell: dict[str, Any], report: dict[str, Any],
     return row
 
 
+def _resolve_live_db() -> str | None:
+    """Market-DB resolution for the per-cycle gate (card 36dfebd0).
+
+    AYUMI_MARKET_DB wins; otherwise the repo-local live DuckDB is used
+    when present. Returns None (stageb then raises its own loud
+    SnapshotError, now durably recorded) rather than silently falling
+    back to the stageb /home/<user>/ placeholder path."""
+    env_db = os.environ.get("AYUMI_MARKET_DB")
+    if env_db:
+        return env_db
+    repo_db = REPO_ROOT / "data/ayumi_market.duckdb"
+    return str(repo_db) if repo_db.exists() else None
+
+
+def _persist_gate_crash(out_dir: Path, run_id: str, exc: Exception) -> None:
+    """Durably record WHY the baseline gate crashed (card 36dfebd0 AC).
+
+    Writes <out_dir>/baseline-gate/<run_id>/gate-crash.json with the
+    exception type, message and full traceback. Best-effort: a crash
+    must still surface through the RED verdict + ledger marker even if
+    this write itself fails."""
+    try:
+        crash_dir = Path(out_dir) / "baseline-gate" / run_id
+        crash_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": "ayumi-rsi-v2-gate-crash-v1",
+            "run_id": run_id,
+            "exception_type": type(exc).__name__,
+            "message": str(exc),
+            "traceback": traceback.format_exception(exc),
+        }
+        (crash_dir / "gate-crash.json").write_text(
+            json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    except Exception:  # noqa: BLE001 — durability is best-effort
+        pass
+
+
 def execute_baseline_gate(*, baseline_gate_fn: Callable[[], dict[str, Any]]
                           | None, cycle_ledger_path: Path, out_dir: Path,
                           run_id: str,
@@ -351,16 +389,27 @@ def execute_baseline_gate(*, baseline_gate_fn: Callable[[], dict[str, Any]]
         if baseline_gate_fn is None:
             # Production path: the deterministic B1 replay machinery over
             # the 8 recorded anchor cells (lazy import: heavy replay deps).
+            # Live-DB resolution (card 36dfebd0): the stageb runner's
+            # LIVE_DB_DEFAULT is a literal /home/<user>/ placeholder that
+            # only AYUMI_MARKET_DB overrides — cycles launched without
+            # that env crashed the gate with SnapshotError BEFORE any
+            # artifact was written (16 ledger rows, 2026-12-01..05). The
+            # runner now resolves the repo-local live DB itself so the
+            # gate no longer depends on the launcher's env plumbing.
             from rsi_v2 import anchor_regression as AR
             report = AR.run_per_cycle(
-                Path(out_dir) / "baseline-gate" / run_id)
+                Path(out_dir) / "baseline-gate" / run_id,
+                live_db=_resolve_live_db())
         else:
             report = baseline_gate_fn()
         if not isinstance(report, dict) or "verdict" not in report:
             raise CycleRunnerError(
                 "baseline gate returned a non-report payload — treating as "
                 "RED (a crashed gate is never green)")
+        crash_reason = None
     except Exception as exc:  # noqa: BLE001 — crash ⇒ RED, never green
+        _persist_gate_crash(Path(out_dir), run_id, exc)
+        crash_reason = f"{type(exc).__name__}: {exc}"
         report = {
             "schema": "ayumi-rsi-v2-baseline-gate-verdict-v2",
             "verdict": "RED",
@@ -401,7 +450,8 @@ def execute_baseline_gate(*, baseline_gate_fn: Callable[[], dict[str, Any]]
             reason=("baseline regression gate RED: "
                     + ", ".join(sorted(c["cell_id"] for c in cells
                                        if not c.get("match_all")))
-                    + (" (gate crashed)" if report.get("crashed") else "")),
+                    + (" (gate crashed: " + crash_reason[:300] + ")"
+                       if report.get("crashed") else "")),
             manifest_ref=_repo_rel(Path(out_dir)),
             manifest_sha256=None, now=now))
     return report

@@ -462,9 +462,40 @@ def run_per_cycle(out_dir: Path, live_db: str | None = None,
     return gate
 
 
-def load_recorded(review_path: Path) -> tuple[dict[str, dict], dict[str, tuple[str, str, int]]]:
+def read_json_recorded(path: Path, *, attempts: int = 3,
+                       backoff_s: float = 0.25) -> dict[str, Any]:
+    """Defensively parse a recorded-input JSON file (card 36dfebd0).
+
+    Recorded inputs (cycle-003-review.json et al.) are rewritten by
+    re-review tooling with a PLAIN non-atomic ``write_text``
+    (scripts/rsi_cycle_runner_stageb.py writes the 136 KB review in
+    place) — a concurrent gate read can observe a truncated file and
+    die on JSONDecodeError. Retry with a short bounded backoff on a
+    transient decode failure; on final failure raise LOUDLY naming the
+    path and the parse error. This never tolerates bad data — it only
+    rides out a torn write window."""
+    import time
+
+    path = Path(path)
+    last: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            last = exc
+            if attempt < attempts:
+                time.sleep(backoff_s)
+    raise RuntimeError(
+        f"recorded input {path} is not valid JSON after {attempts} reads "
+        f"(non-atomic concurrent rewrite?): {type(last).__name__}: {last}"
+    ) from last
+
+
+def load_recorded(
+    review_path: Path, **read_kwargs: Any,
+) -> tuple[dict[str, dict], dict[str, tuple[str, str, int]]]:
     """(per-cell recorded baselines, window anchors) from the recorded review."""
-    payload = json.loads(review_path.read_text(encoding="utf-8"))
+    payload = read_json_recorded(review_path, **read_kwargs)
     cells = payload["cells"]
     anchors: dict[str, tuple[str, str, int]] = {}
     baselines: dict[str, dict] = {}
@@ -598,7 +629,7 @@ def run(out_dir: Path, live_db: str | None = None, market_factory: Any = None,
         "schema": COMPARATOR_SCHEMA,
         "card": "604bc6e7-af8d-45f5-9ce2-768c15c064aa",
         "recorded_source": recorded_source,
-        "recorded_generated_at": json.loads(review_path.read_text(encoding="utf-8")).get("generated_at"),
+        "recorded_generated_at": read_json_recorded(review_path).get("generated_at"),
         "precedent": ("data/rsi/cycle-005-baseline-regression.json (PASS, "
                       "0-tolerance) — the B0-gate input for exactly this set"),
         "b0_gate": plan["gate_sources"],
