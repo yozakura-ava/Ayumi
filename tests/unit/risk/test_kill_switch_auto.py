@@ -96,13 +96,13 @@ class TestWatchdogStaleHeartbeat:
     def _force_market_open(self):
         """Force market open for stale-heartbeat kill tests.
 
-        The watchdog's real `_is_forex_market_closed` check returns True on
+        The watchdog's real `is_forex_market_closed` check returns True on
         weekends, which causes these tests to fail when run on a Saturday or
         Sunday. Tests in TestWatchdogWeekend explicitly override this patch
         to verify weekend behavior; here we want the "market open" baseline.
         """
         with patch(
-            "scripts.kill_switch_watchdog._is_forex_market_closed",
+            "scripts.kill_switch_watchdog.is_forex_market_closed",
             return_value=False,
         ):
             yield
@@ -192,7 +192,7 @@ class TestWatchdogWeekend:
 
         # Mock Saturday
         _saturday = datetime(2026, 6, 6, 12, 0, 0, tzinfo=timezone.utc)  # Saturday
-        with patch("scripts.kill_switch_watchdog._is_forex_market_closed", return_value=True):
+        with patch("scripts.kill_switch_watchdog.is_forex_market_closed", return_value=True):
             result = watchdog.check_once()
 
         assert result is True
@@ -204,7 +204,7 @@ class TestWatchdogWeekend:
         """Watchdog ignores stale heartbeat on Friday after 21:55 UTC."""
         _write_heartbeat(tmp_heartbeat_file, age_seconds=120)
 
-        with patch("scripts.kill_switch_watchdog._is_forex_market_closed", return_value=True):
+        with patch("scripts.kill_switch_watchdog.is_forex_market_closed", return_value=True):
             result = watchdog.check_once()
 
         assert result is True
@@ -216,7 +216,7 @@ class TestWatchdogWeekend:
         """Watchdog ignores stale heartbeat on Sunday before 21:00 UTC."""
         _write_heartbeat(tmp_heartbeat_file, age_seconds=120)
 
-        with patch("scripts.kill_switch_watchdog._is_forex_market_closed", return_value=True):
+        with patch("scripts.kill_switch_watchdog.is_forex_market_closed", return_value=True):
             result = watchdog.check_once()
 
         assert result is True
@@ -225,7 +225,7 @@ class TestWatchdogWeekend:
         """Verify no audit log entries are created during weekend."""
         _write_heartbeat(tmp_heartbeat_file, age_seconds=120)
 
-        with patch("scripts.kill_switch_watchdog._is_forex_market_closed", return_value=True):
+        with patch("scripts.kill_switch_watchdog.is_forex_market_closed", return_value=True):
             watchdog.check_once()
 
         history_file = Path(tmp_state_dir) / "history.jsonl"
@@ -239,46 +239,46 @@ class TestWatchdogWeekend:
 
 class TestMarketHoursHelper:
     def test_saturday_is_closed(self):
-        from scripts.kill_switch_watchdog import _is_forex_market_closed
+        from scripts.kill_switch_watchdog import is_forex_market_closed
 
         saturday = datetime(2026, 6, 6, 12, 0, 0, tzinfo=timezone.utc)
-        assert _is_forex_market_closed(saturday) is True
+        assert is_forex_market_closed(saturday) is True
 
     def test_tuesday_is_open(self):
-        from scripts.kill_switch_watchdog import _is_forex_market_closed
+        from scripts.kill_switch_watchdog import is_forex_market_closed
 
         tuesday = datetime(2026, 6, 2, 12, 0, 0, tzinfo=timezone.utc)
-        assert _is_forex_market_closed(tuesday) is False
+        assert is_forex_market_closed(tuesday) is False
 
     def test_friday_before_close_is_open(self):
-        from scripts.kill_switch_watchdog import _is_forex_market_closed
+        from scripts.kill_switch_watchdog import is_forex_market_closed
 
         friday_early = datetime(2026, 6, 5, 18, 0, 0, tzinfo=timezone.utc)
-        assert _is_forex_market_closed(friday_early) is False
+        assert is_forex_market_closed(friday_early) is False
 
     def test_friday_at_close_is_closed(self):
-        from scripts.kill_switch_watchdog import _is_forex_market_closed
+        from scripts.kill_switch_watchdog import is_forex_market_closed
 
         friday_close = datetime(2026, 6, 5, 21, 55, 0, tzinfo=timezone.utc)
-        assert _is_forex_market_closed(friday_close) is True
+        assert is_forex_market_closed(friday_close) is True
 
     def test_friday_after_close_is_closed(self):
-        from scripts.kill_switch_watchdog import _is_forex_market_closed
+        from scripts.kill_switch_watchdog import is_forex_market_closed
 
         friday_late = datetime(2026, 6, 5, 22, 30, 0, tzinfo=timezone.utc)
-        assert _is_forex_market_closed(friday_late) is True
+        assert is_forex_market_closed(friday_late) is True
 
     def test_sunday_before_open_is_closed(self):
-        from scripts.kill_switch_watchdog import _is_forex_market_closed
+        from scripts.kill_switch_watchdog import is_forex_market_closed
 
         sunday_early = datetime(2026, 6, 7, 18, 0, 0, tzinfo=timezone.utc)
-        assert _is_forex_market_closed(sunday_early) is True
+        assert is_forex_market_closed(sunday_early) is True
 
     def test_sunday_after_open_is_open(self):
-        from scripts.kill_switch_watchdog import _is_forex_market_closed
+        from scripts.kill_switch_watchdog import is_forex_market_closed
 
         sunday_late = datetime(2026, 6, 7, 22, 0, 0, tzinfo=timezone.utc)
-        assert _is_forex_market_closed(sunday_late) is False
+        assert is_forex_market_closed(sunday_late) is False
 
 
 # ── RiskGuard Circuit Breaker → Kill Switch ──────────────────────────────────
@@ -654,7 +654,7 @@ class TestAutoTriggerAuditLog:
         requires the watchdog to take the kill path.
         """
         with patch(
-            "scripts.kill_switch_watchdog._is_forex_market_closed",
+            "scripts.kill_switch_watchdog.is_forex_market_closed",
             return_value=False,
         ):
             yield

@@ -88,9 +88,9 @@ def build_forward_config() -> ForwardTestConfig:
 
 def check_market_open() -> bool:
     """Check if forex market is currently open."""
-    from adapters.ctrader.forward_test_engine import _is_forex_market_closed
+    from adapters.ctrader.market_hours import is_forex_market_closed
 
-    return not _is_forex_market_closed()
+    return not is_forex_market_closed()
 
 
 def main():

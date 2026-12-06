@@ -191,8 +191,7 @@ def _safe_attr(obj: object, attr: str, default):
     return val
 
 # Single source of truth for market-close detection lives in .market_hours.
-# Local alias preserves the existing call sites without renaming.
-from .market_hours import is_forex_market_closed as _is_forex_market_closed
+from .market_hours import is_forex_market_closed
 
 
 @dataclass
@@ -6067,7 +6066,7 @@ class ForwardTestEngine:
             if stuck_for >= self._stuck_reconnect_threshold_sec:
                 # Don't trigger reconnect during forex market close — the
                 # server intentionally drops sessions outside market hours.
-                if _is_forex_market_closed():
+                if is_forex_market_closed():
                     return
                 logger.warning(
                     "Spot feed stuck in %s for %.1fs (>= %.1fs) — forcing reconnect",
@@ -6156,7 +6155,7 @@ class ForwardTestEngine:
             # No ticks received yet — skip reconnect (feed still initializing)
             return
 
-        if feed_connected and _is_forex_market_closed():
+        if feed_connected and is_forex_market_closed():
             self._reconnect_delay = self._config.reconnect_delay_sec
             with self._lock:
                 if self._health.reconnection_attempts > 0:

@@ -1,6 +1,12 @@
 """Market hours utility for forex trading.
 
-Forex market is closed from Friday 22:00 UTC through Sunday 21:00 UTC.
+Forex market week is NY-ANCHORED (owner ruling, Craig 2026-12-06, card
+3ba17325): the market opens Sunday 17:00 America/New_York and closes
+Friday 17:00 America/New_York. The boundary clock is timezone-aware, so
+DST transitions are handled automatically (in winter EST the open is
+22:00 UTC; in summer EDT it is 21:00 UTC). There is NO Monday close —
+Monday is a full live trading day. Saturday is fully closed.
+
 During market close, the cTrader feed stops sending ticks, which would
 otherwise trigger the heartbeat-based kill switch.
 
@@ -9,46 +15,51 @@ Use this to gate kill switch triggers and feed health checks.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
+from zoneinfo import ZoneInfo
 
-# Single source of truth for forex market-close boundaries.
-# Closed window: Friday 22:00 UTC (inclusive) through Sunday 21:00 UTC (exclusive).
-# The previous implementation incorrectly kept the market closed through Monday
-# 20:59 UTC, producing 24 phantom "closed" hours per weekend (Sun 21:00 UTC –
-# Mon 20:59 UTC). It also closed 5 minutes early on Friday (21:55 instead of
-# 22:00). Card: ee53643d (fix-weekend-market-closed).
-_WEEKEND_CLOSE_HOUR_UTC = 22  # Friday on/after this hour → closed
-_WEEKEND_OPEN_HOUR_UTC = 21  # Sunday before this hour → closed
+# Single source of truth for forex market-close boundaries (card 3ba17325):
+#   closed window = Friday 17:00 America/New_York (inclusive)
+#                   through Sunday 17:00 America/New_York (exclusive).
+# Boundaries are expressed on the New York wall clock, so DST is handled by
+# the ZoneInfo conversion, never by UTC constants.
+_MARKET_TZ = ZoneInfo("America/New_York")
+_MARKET_OPEN_NY = time(17, 0)  # Sunday
+_MARKET_CLOSE_NY = time(17, 0)  # Friday
 
 
 def is_forex_market_closed(now: datetime | None = None) -> bool:
     """Return True if the forex market is currently closed.
 
-    Forex hours: closes Friday 22:00 UTC, opens Sunday 21:00 UTC.
+    Market week (NY-anchored): closes Friday 17:00 America/New_York, opens
+    Sunday 17:00 America/New_York; Saturday is closed; no Monday close.
 
     Parameters
     ----------
     now:
-        Optional UTC datetime to evaluate. Defaults to ``datetime.now(timezone.utc)``.
-        Exposed for unit-test injection of boundary timestamps; production code
-        should call without arguments.
+        Optional timezone-aware (or naive, treated as UTC) datetime to
+        evaluate. Defaults to ``datetime.now(timezone.utc)``. Exposed for
+        unit-test injection of boundary timestamps; production code should
+        call without arguments.
     """
     if now is None:
         now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)  # naive input is treated as UTC
 
-    weekday = now.weekday()  # Mon=0, Tue=1, ..., Fri=4, Sat=5, Sun=6
-    hour = now.hour
+    ny = now.astimezone(_MARKET_TZ)
+    weekday = ny.weekday()  # Mon=0, Tue=1, ..., Fri=4, Sat=5, Sun=6
 
-    # Friday at or after 22:00 UTC → market closed for the weekend.
-    if weekday == 4 and hour >= _WEEKEND_CLOSE_HOUR_UTC:
+    # Friday at/after 17:00 New York → closed for the weekend.
+    if weekday == 4 and ny.time() >= _MARKET_CLOSE_NY:
         return True
-    # Saturday → market closed all day.
+    # Saturday → closed all day.
     if weekday == 5:
         return True
-    # Sunday before 21:00 UTC → still closed (reopens exactly at 21:00).
-    if weekday == 6 and hour < _WEEKEND_OPEN_HOUR_UTC:
+    # Sunday before 17:00 New York → still closed (opens exactly at 17:00).
+    if weekday == 6 and ny.time() < _MARKET_OPEN_NY:
         return True
-    # All other times (Sun ≥21, Mon–Thu, Fri <22) → market open.
+    # All other times (Sun ≥17:00 NY, Mon–Thu, Fri <17:00 NY) → open.
     return False
 
 
