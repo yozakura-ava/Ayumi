@@ -25,6 +25,17 @@ These mirror the existing Ayumi cTrader credential pattern
 (``CTRADER_OPENAPI_*``) but are prefixed ``FTMO_`` to isolate the
 demo account from any production connection.
 
+Order Shape Requirement
+=======================
+Legs are FLAT BY CONSTRUCTION: every round opens one BUY and one SELL of
+the SAME volume, then closes both. The per-pair order shape must
+therefore be EVEN — ``orders_per_condition // len(pairs)`` must be even.
+An odd per-pair shape is refused loudly BEFORE any order is sent
+("odd per-pair order shape ... use an even shape") because truncating an
+alternating loop leaves a NET RESIDUAL position (the 2026-11-27 defect).
+Choose ``--orders`` and ``--pairs`` so that ``orders // conditions //
+pairs`` is even.
+
 Usage
 =====
     # Dry run — no broker connection, generates synthetic data
@@ -1174,17 +1185,29 @@ def _daemon_positions() -> list[dict[str, Any]] | None:
     when the daemon ANSWERS, ``None`` when the dial is PROVEN-unreachable
     (``BrokerUnavailableError``/``OSError`` — the validation posture where
     the script owns the session). Any answered-error raises — a silent
-    empty read could mask residual exposure.
+    empty read could mask residual exposure. An ``ImportError`` also
+    RAISES (card bdf8f33b LOW-2): a missing client module is a broken
+    install, never a reason to silently fall back to the reconcile read.
     """
     try:
         from ctrader_broker.client import BrokerClient
         from ctrader_broker.errors import BrokerUnavailableError
-    except ImportError:
+    except ImportError as primary:
         try:
             from forex_bot.ctrader_broker.client import BrokerClient
             from forex_bot.ctrader_broker.errors import BrokerUnavailableError
-        except ImportError:
-            return None
+        except ImportError as secondary:
+            # Card bdf8f33b LOW-2: an ImportError is a BROKEN INSTALL, not
+            # "the daemon is unreachable" — silently returning None routed
+            # the close-verify read to the reconcile fallback and hid the
+            # failure. Fail loud, naming both failed imports.
+            raise RuntimeError(
+                "close-verify position read is IMPOSSIBLE: importing "
+                f"ctrader_broker.client failed ({type(primary).__name__}: "
+                f"{primary}) and the fallback forex_bot.ctrader_broker.client "
+                f"import failed too ({type(secondary).__name__}: {secondary}) — "
+                "refusing to silently fall back to the reconcile read"
+            ) from secondary
     try:
         payload = BrokerClient().positions()
     except (BrokerUnavailableError, OSError):
@@ -1213,6 +1236,48 @@ def _append_ledger(rows: list[dict[str, Any]], ledger_path: Path | None = None) 
     logger.info("Ledger rows appended to %s", ledger_path)
 
 
+def _drop_open_leg(open_legs: list[tuple[int, str]], position_id: int) -> None:
+    """Remove a closed leg from the round's still-open set (idempotent)."""
+    for entry in list(open_legs):
+        if entry[0] == position_id:
+            open_legs.remove(entry)
+
+
+def _close_open_legs_defensively(
+    session: FTMOBrokerSession,
+    open_legs: list[tuple[int, str]],
+    pair: str,
+) -> None:
+    """Close every still-open leg of the aborted round, defensively.
+
+    Card bdf8f33b LOW-1: an abort (unfilled leg, failed protective amend,
+    failed close) must not leave a HALF-OPEN validation position behind.
+    Each still-open leg is closed at the volume it opened with; a close
+    that does not land is logged LOUDLY so the residual stays visible to
+    the operator and to close-verify. The caller still raises.
+    """
+    for position_id, side in list(open_legs):
+        logger.error(
+            "ABORT PATH: closing half-open leg %s (%s %s) defensively",
+            mask_id(position_id), pair, side,
+        )
+        try:
+            ok = session.close_leg(position_id, pair, DEFAULT_LOT_SIZE)
+        except Exception as exc:  # noqa: BLE001 — a failed defensive close
+            # must not mask the abort reason the caller is about to raise.
+            logger.error(
+                "defensive close of %s raised %s: %s",
+                mask_id(position_id), type(exc).__name__, exc,
+            )
+            continue
+        if not ok:
+            logger.error(
+                "defensive close FAILED for %s (%s %s) — residual exposure "
+                "survives the abort", mask_id(position_id), pair, side,
+            )
+    open_legs.clear()
+
+
 async def _run_flat_legs(
     session: FTMOBrokerSession,
     pairs: list[str],
@@ -1226,6 +1291,11 @@ async def _run_flat_legs(
     protected (post-fill SL/TP amend), closed, and CLOSE-VERIFIED before
     the next round. An odd per-pair shape is refused loudly BEFORE any
     order — truncating an alternating loop is the 2026-11-27 defect.
+
+    Card bdf8f33b LOW-1: an abort INSIDE a round (a leg that did not
+    fill cleanly, a failed protective amend, a failed close) defensively
+    closes every leg already opened in that round before refusing, so
+    no half-open validation position survives an abort.
     """
     per_pair = orders_per_condition // len(pairs)
     if per_pair % 2 != 0:
@@ -1243,18 +1313,24 @@ async def _run_flat_legs(
         for pair in pairs:
             for _ in range(rounds):
                 legs: list[tuple[OrderRecord, int | None]] = []
+                # (position_id, side) of every leg opened in THIS round that
+                # is still open — the abort path closes them all.
+                open_legs: list[tuple[int, str]] = []
                 for side in ("buy", "sell"):
                     record, position_id = await session.execute_leg(
                         pair=pair, side=side, volume_lots=DEFAULT_LOT_SIZE,
                         condition=condition,
                     )
                     if record.status != "filled" or position_id is None:
-                        # A half-open leg is residual exposure by definition.
+                        # A half-open leg is residual exposure by definition —
+                        # close what this round already opened BEFORE refusing.
+                        _close_open_legs_defensively(session, open_legs, pair)
                         raise RuntimeError(
                             f"leg not filled cleanly: {pair} {side} status="
                             f"{record.status} position_id={position_id!r} — "
                             "refusing to continue with a possibly-naked leg"
                         )
+                    open_legs.append((position_id, side))
                     if not session.amend_protective_sl_tp(
                         position_id, pair, side, record.fill_price
                     ):
@@ -1263,6 +1339,8 @@ async def _run_flat_legs(
                             "defensively", mask_id(position_id), pair,
                         )
                         session.close_leg(position_id, pair, DEFAULT_LOT_SIZE)
+                        _drop_open_leg(open_legs, position_id)
+                        _close_open_legs_defensively(session, open_legs, pair)
                         raise RuntimeError(
                             f"protective SL/TP amend failed on position "
                             f"{mask_id(position_id)} ({pair} {side}) — closed "
@@ -1273,10 +1351,14 @@ async def _run_flat_legs(
 
                 for _record, position_id in legs:
                     if not session.close_leg(position_id, pair, DEFAULT_LOT_SIZE):
+                        # LOW-1: a failed close must not leave the sibling leg
+                        # open — close every still-open leg before refusing.
+                        _close_open_legs_defensively(session, open_legs, pair)
                         raise RuntimeError(
                             f"close failed for position {mask_id(position_id)} "
                             f"({pair}) — refusing; close-verify will confirm"
                         )
+                    _drop_open_leg(open_legs, position_id)
                 # Close-verify after EVERY leg-pair close (read-only).
                 session.close_verify([pid for _, pid in legs])
 
@@ -1452,13 +1534,22 @@ def parse_args() -> argparse.Namespace:
         "--orders",
         type=int,
         default=100,
-        help="Total test orders across all conditions (default: 100)",
+        help=(
+            "Total test orders across all conditions (default: 100). The "
+            "per-pair shape MUST be even: orders // conditions // pairs must "
+            "be even, otherwise the run is refused before any order "
+            "(an odd shape would leave a net residual position)."
+        ),
     )
     parser.add_argument(
         "--pairs",
         type=str,
         default=",".join(DEFAULT_PAIRS),
-        help="Comma-separated list of pairs to test",
+        help=(
+            "Comma-separated list of pairs to test. The per-pair order shape "
+            "MUST be even: orders // conditions // pairs must be even, "
+            "otherwise the run is refused before any order."
+        ),
     )
     parser.add_argument(
         "--conditions",
