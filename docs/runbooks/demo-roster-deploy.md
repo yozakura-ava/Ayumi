@@ -4,7 +4,7 @@
 > service checkout is now `/home/ava-agent/services/ayumi-engine`, a direct
 > clone of `origin/main` — deploy = fetch + `--ff-only` + roster restart
 > (see `docs/runbooks/ayumi-engine-service.md`). The pre-flip
-> `wt/36b7e91f-service` fast-forward path below is historical. Both rosters
+> worktree fast-forward path below is historical. Both rosters
 > are LIVE as of 2026-12-01 (@468***02 / @4973***6); the 2026-11-18
 > credential-gate block below is RESOLVED (bindings verified). Live rosters
 > still run pre-PartB code until the Wed 2026-12-02 deploy window lands the
@@ -22,7 +22,7 @@ ruling 2026-11-17T17:15Z). NOT via cpu_guard.
 | | |
 |---|---|
 | Unit | `deploy/systemd/ayumi-demo-roster.service` (user scope) |
-| Checkout | `/home/ava-agent/services/ayumi-engine` = `origin/main` (clone-swap flip 2026-12-01; pre-flip: worktree `wt/36b7e91f-service` ff'd to merged main) |
+| Checkout | `/home/ava-agent/services/ayumi-engine` = `origin/main` (clone-swap flip 2026-12-01; pre-flip: a dev worktree ff'd to merged main) |
 | Entry | `python -m run_wave5_paper_demo --config /home/<user>/projects/Ayumi/config/engines/slot-a/demo-roster.yaml` (PYTHONPATH=`<repo>/src/forex_bot:<repo>/src`) |
 | Roster config | `config/engines/slot-a/demo-roster.yaml` (schema `demo_roster_v1`; cap, transport, params all owner-adjustable there) |
 | Credentials | canonical store `/home/<user>/projects/Ayumi/data/.credentials` via `AYUMI_BROKER_ROOT` (RULE #2, card a5f8db22/C1); no secrets in the unit |
@@ -32,8 +32,8 @@ ruling 2026-11-17T17:15Z). NOT via cpu_guard.
 
 ## PRE-FLIGHT (all must pass BEFORE enable)
 
-1. **Merged + worktree fast-forwarded**: card merged to main; then
-   `cd /home/<user>/projects/Ayumi/wt/36b7e91f-service && git fetch &&
+1. **Merged + service tree fast-forwarded**: card merged to main; then
+   `cd /home/<user>/services/ayumi-engine && git fetch &&
    git checkout main && git pull --ff-only` (or the owner's deploy
    runbook equivalent). The unit's WorkingDirectory points there.
 2. **Roster config present** at the canonical path:
@@ -217,8 +217,8 @@ following REAL, verified ways:
    flag; the ACCT_SLOT_A unit uses the bare `run_wave5_paper_demo` module
    name and no `--transport` flag (transport comes from the config).
 4. **Checkout**: WorkingDirectory/PYTHONPATH anchor the MAIN checkout
-   `/home/<user>/projects/Ayumi` — NOT the shared service worktree
-   `wt/36b7e91f-service` the ACCT_SLOT_A unit pins.
+   `/home/<user>/projects/Ayumi` — NOT the shared service tree
+   `/home/<user>/services/ayumi-engine` the ACCT_SLOT_A unit pins.
 5. **Environment**: the staged unit carries
    `EnvironmentFile=/home/<user>/projects/Ayumi/.env` (shared) and
    deliberately NO `AYUMI_BROKER_ROOT` env — credential resolution rides
@@ -413,7 +413,7 @@ that passed but is older than 26 h reports `stale` — loud but non-fatal
 Path resolution: data-side sources anchor to the canonical broker root
 (`AYUMI_BROKER_ROOT`, default `/home/<user>/projects/Ayumi`). The fills
 journal is searched at `$AYUMI_DEMO_TRADE_LOGS` →
-`<broker_root>/wt/36b7e91f-service/logs/wave5_demo_paper` (the systemd
+`<broker_root>/services/ayumi-engine/logs/wave5_demo_paper` (the systemd
 unit's WorkingDirectory) → `<repo>/logs/wave5_demo_paper`. Honesty rule:
 any missing source renders an explicit not-available/zero state — the
 report never invents fills, probes, or states.
