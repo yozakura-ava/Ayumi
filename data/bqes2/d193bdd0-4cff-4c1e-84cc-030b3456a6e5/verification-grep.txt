@@ -1,0 +1,27 @@
+src/forex_bot/ctrader_broker/config.py:45:#: Card d193bdd0: documented env FALLBACK for the optional symbol_id_map
+src/forex_bot/ctrader_broker/config.py:46:#: hook. The hook is a BrokerConfig field first (``symbol_id_map``); when
+src/forex_bot/ctrader_broker/config.py:49:SYMBOL_ID_MAP_ENV = "AYUMI_SYMBOL_ID_MAP"
+src/forex_bot/ctrader_broker/config.py:235:def parse_symbol_id_map(raw: str | None) -> dict[int, tuple[str, int]] | None:
+src/forex_bot/ctrader_broker/config.py:236:    """Parse the OPTIONAL broker-config ``symbol_id_map`` (cards a1407a58,
+src/forex_bot/ctrader_broker/config.py:241:    the hook is a BrokerConfig field first; ``AYUMI_SYMBOL_ID_MAP`` is a
+src/forex_bot/ctrader_broker/config.py:259:                "broker config symbol_id_map: malformed triple %r — skipped "
+src/forex_bot/ctrader_broker/config.py:269:                "broker config symbol_id_map: non-numeric id/lot in %r — skipped",
+src/forex_bot/ctrader_broker/config.py:276:                "broker config symbol_id_map: unusable triple %r — skipped",
+src/forex_bot/ctrader_broker/config.py:283:            "broker config symbol_id_map: no usable triples — hook disabled"
+src/forex_bot/ctrader_broker/config.py:287:        "broker config symbol_id_map: %d override(s) loaded %s",
+src/forex_bot/ctrader_broker/config.py:344:    # the documented ``AYUMI_SYMBOL_ID_MAP`` env FALLBACK; an explicitly
+src/forex_bot/ctrader_broker/config.py:346:    symbol_id_map: dict[int, tuple[str, int]] | None = None
+src/forex_bot/ctrader_broker/config.py:389:        Card d193bdd0: also applies the documented ``AYUMI_SYMBOL_ID_MAP``
+src/forex_bot/ctrader_broker/config.py:390:        env FALLBACK into ``symbol_id_map`` when the caller did not set the
+src/forex_bot/ctrader_broker/config.py:401:            symbol_id_map=parse_symbol_id_map(env.get(SYMBOL_ID_MAP_ENV)),
+src/forex_bot/ctrader_broker/service.py:35:    SYMBOL_ID_MAP_ENV,
+src/forex_bot/ctrader_broker/service.py:39:    parse_symbol_id_map,
+src/forex_bot/ctrader_broker/service.py:244:def _parse_symbol_id_map(raw: str | None) -> dict[int, tuple[str, int]] | None:
+src/forex_bot/ctrader_broker/service.py:246:    return parse_symbol_id_map(raw)
+src/forex_bot/ctrader_broker/service.py:259:    # BrokerConfig in tests/tools), the documented AYUMI_SYMBOL_ID_MAP env
+src/forex_bot/ctrader_broker/service.py:261:    symbol_id_map = (
+src/forex_bot/ctrader_broker/service.py:262:        config.symbol_id_map
+src/forex_bot/ctrader_broker/service.py:263:        if config.symbol_id_map is not None
+src/forex_bot/ctrader_broker/service.py:264:        else _parse_symbol_id_map(os.environ.get(SYMBOL_ID_MAP_ENV))
+src/forex_bot/ctrader_broker/service.py:267:        partial(get_open_positions, symbol_id_map=symbol_id_map)
+src/forex_bot/ctrader_broker/service.py:268:        if symbol_id_map is not None

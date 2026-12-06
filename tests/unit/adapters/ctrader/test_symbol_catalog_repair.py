@@ -392,6 +392,48 @@ class TestParseSymbolIdMap:
         assert any("no usable triples" in r.getMessage() for r in caplog.records)
 
 
+class TestBrokerConfigSymbolIdMap:
+    """Card d193bdd0 — symbol_id_map is a BrokerConfig config key; the
+    AYUMI_SYMBOL_ID_MAP env var is a documented FALLBACK only."""
+
+    def test_from_env_parses_fallback(self):
+        from ctrader_broker.config import SYMBOL_ID_MAP_ENV, BrokerConfig
+
+        cfg = BrokerConfig.from_env(
+            {SYMBOL_ID_MAP_ENV: "4:USDJPY:100000,7:XAUUSD:100"}
+        )
+        assert cfg.symbol_id_map == {4: ("USDJPY", 100_000), 7: ("XAUUSD", 100)}
+
+    def test_from_env_unset_is_none(self):
+        from ctrader_broker.config import BrokerConfig
+
+        cfg = BrokerConfig.from_env({})
+        assert cfg.symbol_id_map is None
+
+    def test_from_env_malformed_fallback_is_none(self, caplog):
+        from ctrader_broker.config import SYMBOL_ID_MAP_ENV, BrokerConfig
+
+        with caplog.at_level(logging.WARNING):
+            cfg = BrokerConfig.from_env({SYMBOL_ID_MAP_ENV: "bad triple"})
+        assert cfg.symbol_id_map is None
+
+    def test_explicit_config_field_preserved(self):
+        """Direct construction keeps the field verbatim — config wins."""
+        from ctrader_broker.config import BrokerConfig
+
+        mapping = {4: ("USDJPY", 100_000)}
+        cfg = BrokerConfig(symbol_id_map=mapping)
+        assert cfg.symbol_id_map is mapping
+
+    def test_service_alias_matches_config_parser(self):
+        from ctrader_broker.config import parse_symbol_id_map
+        from ctrader_broker.service import _parse_symbol_id_map
+
+        assert _parse_symbol_id_map("4:USDJPY:100000") == parse_symbol_id_map(
+            "4:USDJPY:100000"
+        ) == {4: ("USDJPY", 100_000)}
+
+
 class TestConfigSymbolIdMap:
     def test_map_used_only_after_retry_miss_and_loud_logged(self, caplog):
         """Demo server omits lotSize everywhere → repair exhausts → the

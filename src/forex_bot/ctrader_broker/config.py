@@ -19,6 +19,7 @@ stack).
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,14 @@ TOKEN_LOCK_ENV = "AYUMI_TOKEN_LOCK_FILE"
 #: to the pre-adeb77e3 broker (legacy keys unchanged; additive snapshot
 #: keys only).
 ACCOUNT_STORES_ENV = "AYUMI_CTRADER_ACCOUNT_STORES"
+
+#: Card d193bdd0: documented env FALLBACK for the optional symbol_id_map
+#: hook. The hook is a BrokerConfig field first (``symbol_id_map``); when
+#: the field is unset, this env var is parsed as the fallback so existing
+#: deployments keep working (HR55). Explicit config always wins.
+SYMBOL_ID_MAP_ENV = "AYUMI_SYMBOL_ID_MAP"
+
+_logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = "demo.ctraderapi.com"
 DEFAULT_PORT = 5035
@@ -223,6 +232,65 @@ def load_account_store(root: Path, name: str) -> AccountStoreEntry:
     return parse_account_store_file(root / "data" / name)
 
 
+def parse_symbol_id_map(raw: str | None) -> dict[int, tuple[str, int]] | None:
+    """Parse the OPTIONAL broker-config ``symbol_id_map`` (cards a1407a58,
+    d193bdd0).
+
+    Format: comma-separated ``symbolId:NAME:lotSize`` triples, e.g.
+    ``"4:USDJPY:100000,7:XAUUSD:100"``. Behaviour choice (d193bdd0):
+    the hook is a BrokerConfig field first; ``AYUMI_SYMBOL_ID_MAP`` is a
+    documented env FALLBACK so existing deployments keep working.
+
+    Applied by ``get_open_positions`` ONLY after the catalog and the
+    bounded per-symbol retry both miss; its use is loud-logged there.
+    Absent/empty (default) = current behavior. Parse errors are loud and
+    skip the offending triple (fail-open on CONFIG, never on wire data).
+    """
+    if not raw or not raw.strip():
+        return None
+    mapping: dict[int, tuple[str, int]] = {}
+    for chunk in raw.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        parts = chunk.split(":")
+        if len(parts) != 3:
+            _logger.warning(
+                "broker config symbol_id_map: malformed triple %r — skipped "
+                "(expected symbolId:NAME:lotSize)",
+                chunk,
+            )
+            continue
+        try:
+            sid = int(parts[0])
+            lot = int(parts[2])
+        except ValueError:
+            _logger.warning(
+                "broker config symbol_id_map: non-numeric id/lot in %r — skipped",
+                chunk,
+            )
+            continue
+        name = parts[1].strip().upper()
+        if not name or lot <= 0:
+            _logger.warning(
+                "broker config symbol_id_map: unusable triple %r — skipped",
+                chunk,
+            )
+            continue
+        mapping[sid] = (name, lot)
+    if not mapping:
+        _logger.warning(
+            "broker config symbol_id_map: no usable triples — hook disabled"
+        )
+        return None
+    _logger.info(
+        "broker config symbol_id_map: %d override(s) loaded %s",
+        len(mapping),
+        sorted(mapping),
+    )
+    return mapping
+
+
 def default_root(environ: dict[str, str] | None = None) -> Path:
     """Resolve the canonical broker root."""
     env = os.environ if environ is None else environ
@@ -271,6 +339,12 @@ class BrokerConfig:
     )
     feed_timeframes: tuple[int, ...] = (15, 30, 60)
 
+    # Card d193bdd0: optional symbol-catalog override map, id → (name,
+    # lot_size). None (default) = hook disabled. ``from_env`` fills it from
+    # the documented ``AYUMI_SYMBOL_ID_MAP`` env FALLBACK; an explicitly
+    # set config value always wins over the env var.
+    symbol_id_map: dict[int, tuple[str, int]] | None = None
+
     # ── Derived paths (canonical root anchored) ────────────────────────────
 
     @property
@@ -310,7 +384,12 @@ class BrokerConfig:
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> "BrokerConfig":
-        """Build config from process env (host/port overridable for tests)."""
+        """Build config from process env (host/port overridable for tests).
+
+        Card d193bdd0: also applies the documented ``AYUMI_SYMBOL_ID_MAP``
+        env FALLBACK into ``symbol_id_map`` when the caller did not set the
+        field directly (explicit config always wins).
+        """
         env = os.environ if environ is None else environ
         root = default_root(environ)
         socket_override = env.get(SOCKET_ENV)
@@ -319,4 +398,5 @@ class BrokerConfig:
             host=env.get("AYUMI_CTRADER_HOST", DEFAULT_HOST),
             port=int(env.get("AYUMI_CTRADER_PORT", str(DEFAULT_PORT))),
             socket_path=Path(socket_override) if socket_override else None,
+            symbol_id_map=parse_symbol_id_map(env.get(SYMBOL_ID_MAP_ENV)),
         )
