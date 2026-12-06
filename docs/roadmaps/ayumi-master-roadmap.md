@@ -3,7 +3,7 @@
 > **This document supersedes all prior plan, quest, and roadmap documents.**
 > If any other doc conflicts with this one, this one wins.
 > Decision log: `docs/decisions/decision-log.md`
-> Last updated: 2026-12-01 (rev 11 — clone-swap deploy flip live, rosters active off main, record-everything complete; live snapshot: `docs/roadmaps/status-2026-12-01.md`. Prior: 2026-11-13 rev 10)
+> Last updated: 2026-12-07 (rev 12 — bounded research pilot v2.0.1 closed + experiment re-sourcing plan AUTHORIZED; see Current State. Prior: 2026-12-01 rev 11 — clone-swap deploy flip live, rosters active off main, record-everything complete; live snapshot: `docs/roadmaps/status-2026-12-01.md`)
 
 ---
 
@@ -43,7 +43,41 @@ Build and run a profitable automated forex trading bot on the **FTMO 1-Step Stan
 
 ---
 
-## Current State (2026-12-01, rev 11) — deploy flip live, rosters active
+## Current State (2026-12-07, rev 12) — research system validated + experiment re-sourcing AUTHORIZED
+
+**Bounded research pilot v2.0.1 closed 2026-12-07 (workspace repo, closeout commit 63fd72e6):** a
+three-packet research workflow (exact per-unit allowlists, disk-first receipt accounting, ledger
+admission rows, independent review with rework cycles, closeout review) ran end-to-end within its
+ceilings (17/42 external attempts, 7.5/8.0 collector hours, 4.5/4.0 reviewer hours with a recorded
+0.5h overrun). All packets accepted. The workflow itself is the deliverable: it is now the
+reference pattern for bounded research at Ayumi. Full record: workspace
+`data/research/ayumi-quant/pilot-v2-ledger.jsonl` (on-disk) + committed decision docs
+(closeout report, experiment re-sourcing plan, packet syntheses + review verdicts).
+
+**Pilot findings (documented, not yet empirical):** LBO (breakout/session-momentum) holds the only
+cost-stressed positive in the corpus (PF 2.068 — in-sample, pre-fix-era, 15 trades) and srmr_plus
+has three unreconciled measurements (PF 1.29/71t vs 12-cell PF 0.36 vs 0 closed trades/4.75y). No
+edge claim is established; the corpus's own validation-process gaps (19 documented — unattributable
+DSR verdicts, missing experiment run ledger, unstated run conditions, XAUUSD pip mis-sizing) are
+catalogued with 20 demanded improvements (B3 core outputs).
+
+**Experiment re-sourcing plan AUTHORIZED (Craig, 2026-12-07):** two pre-registered falsifiable
+experiments + binding preconditions — (1) LBO walk-forward validation (≥5 OOS windows, pass
+PF≥1.3 with ≥60 trades, DD≤5%, frequency disqualification <30 trades, post-fix data only);
+(2) srmr_plus 3-arm dedup comparison (QUIET-only baseline vs L1 vs L2, pre-registered
+falsification criteria). Trust gates: every run ledgered/conditioned/candidate-named; verdicts
+selection-adjusted (DSR on **effective-N**, ratified by Craig); failed gates reported as "not yet
+demonstrated", never spun. Plan doc: workspace `data/research/ayumi-quant/experiment-resourcing-plan.md`.
+
+**FTMO daily-loss note (owner ruling 2026-12-07):** the paper config's 3% daily loss is a
+deliberate Craig-authored conservative buffer under FTMO's real 5% limit — not a defect.
+
+**Next:** pre-flight engineering wave (XAUUSD pip fix + verification, harness wiring check,
+experiment-ledger re-instantiation, min_windows threshold fix, strategy-layer dedup) → experiment 1
+(LBO walk-forward) → experiment 2 (srmr_plus 3-arm). Queue: exit-geometry ruling (1.0R capturable
+reward vs 1.5R floor), external corroboration retry for the two recommended families.
+
+## Current State (2026-12-01, rev 11) — deploy flip live, rosters active [HISTORICAL]
 
 **Deploy model changed 2026-12-01 (card 86a4184e; PRs #30/#32 landed):** the
 service tree `/home/ava-agent/services/ayumi-engine` is now a direct clone of
