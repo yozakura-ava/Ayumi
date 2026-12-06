@@ -31,7 +31,13 @@ from adapters.ctrader.credential_store import CredentialStore, Credentials
 from adapters.ctrader.reconnect_strategy import ReconnectStrategy
 from adapters.ctrader.session import cTraderSession
 from adapters.ctrader.token_lifecycle import TokenLifecycle
-from ctrader_broker.config import BrokerConfig, account_store_names, load_account_store
+from ctrader_broker.config import (
+    SYMBOL_ID_MAP_ENV,
+    BrokerConfig,
+    account_store_names,
+    load_account_store,
+    parse_symbol_id_map,
+)
 from ctrader_broker.errors import BrokerBadRequestError, BrokerError, BrokerNotConnectedError
 from ctrader_broker.feed_hub import FeedHub
 from ctrader_broker.session_feed import SessionFeedSource
@@ -236,62 +242,8 @@ class Components:
 
 
 def _parse_symbol_id_map(raw: str | None) -> dict[int, tuple[str, int]] | None:
-    """Parse the OPTIONAL broker-config ``symbol_id_map`` (card a1407a58).
-
-    Read from env ``AYUMI_SYMBOL_ID_MAP`` (BrokerConfig is outside this
-    card's allowed files, so the optional key is plumbed as a broker
-    config env var here). Format: comma-separated
-    ``symbolId:NAME:lotSize`` triples, e.g.
-    ``AYUMI_SYMBOL_ID_MAP=4:USDJPY:100000,7:XAUUSD:100``.
-
-    Applied by :func:`get_open_positions` ONLY after the catalog and the
-    bounded per-symbol retry both miss; its use is loud-logged there.
-    Absent/empty (default) = current behavior. Parse errors are loud and
-    skip the offending triple (fail-open on CONFIG, never on wire data).
-    """
-    if not raw or not raw.strip():
-        return None
-    mapping: dict[int, tuple[str, int]] = {}
-    for chunk in raw.split(","):
-        chunk = chunk.strip()
-        if not chunk:
-            continue
-        parts = chunk.split(":")
-        if len(parts) != 3:
-            logger.warning(
-                "broker config symbol_id_map: malformed triple %r — skipped "
-                "(expected symbolId:NAME:lotSize)",
-                chunk,
-            )
-            continue
-        try:
-            sid = int(parts[0])
-            lot = int(parts[2])
-        except ValueError:
-            logger.warning(
-                "broker config symbol_id_map: non-numeric id/lot in %r — skipped",
-                chunk,
-            )
-            continue
-        name = parts[1].strip().upper()
-        if not name or lot <= 0:
-            logger.warning(
-                "broker config symbol_id_map: unusable triple %r — skipped",
-                chunk,
-            )
-            continue
-        mapping[sid] = (name, lot)
-    if not mapping:
-        logger.warning(
-            "broker config symbol_id_map: no usable triples — hook disabled"
-        )
-        return None
-    logger.info(
-        "broker config symbol_id_map: %d override(s) loaded %s",
-        len(mapping),
-        sorted(mapping),
-    )
-    return mapping
+    """Back-compat alias: the parser now lives in broker config (d193bdd0)."""
+    return parse_symbol_id_map(raw)
 
 
 def build_components(config: BrokerConfig) -> Components:
@@ -300,10 +252,17 @@ def build_components(config: BrokerConfig) -> Components:
     lifecycle = TokenLifecycle(store)
     account_id = store.get().account_id
 
-    # Card a1407a58: OPTIONAL config symbol map hook, bound into
-    # get_open_positions (applied only after catalog + bounded retry miss,
-    # loud-logged there). Absent = current behavior.
-    symbol_id_map = _parse_symbol_id_map(os.environ.get("AYUMI_SYMBOL_ID_MAP"))
+    # Cards a1407a58 + d193bdd0: OPTIONAL config symbol map hook, bound
+    # into get_open_positions (applied only after catalog + bounded retry
+    # miss, loud-logged there). Behaviour choice (d193bdd0): the
+    # BrokerConfig field wins; when it is unset (e.g. directly-constructed
+    # BrokerConfig in tests/tools), the documented AYUMI_SYMBOL_ID_MAP env
+    # FALLBACK still applies. Both absent = current behavior.
+    symbol_id_map = (
+        config.symbol_id_map
+        if config.symbol_id_map is not None
+        else _parse_symbol_id_map(os.environ.get(SYMBOL_ID_MAP_ENV))
+    )
     positions_fn = (
         partial(get_open_positions, symbol_id_map=symbol_id_map)
         if symbol_id_map is not None

@@ -1,0 +1,184 @@
+==> Running scope: single-file (1 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: tsubaki)
+cpu_guard: scope cpuguard-tsubaki-338079.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/ava-agent/projects/Ayumi/wt/d193bdd0
+configfile: pytest.ini
+plugins: anyio-4.16.0, xdist-3.8.0, memray-1.11.0, cov-7.1.0, timeout-2.4.0, asyncio-1.5.0, platformdirs-4.14.5
+timeout: 30.0s
+timeout method: thread
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 24 items
+
+tests/unit/adapters/ctrader/test_symbol_catalog_repair.py .E.E.E.E.E.E.E [ 29%]
+.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E                                       [100%]
+
+==================================== ERRORS ====================================
+_ ERROR at teardown of TestRepairSucceeds.test_missing_lot_size_repaired_by_symbol_by_id _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestRepairSucceeds.test_broken_catalog_fetch_still_repairs _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  adapters.ctrader.account_state:account_state.py:332 get_open_positions: symbol catalog unresolved (account=300100101): symbol catalog: ProtoOASymbolsListRes unusable — falling back to legacy /100000 volume scale and SYMBOL_<id> placeholders (card d6f9384d)
+_ ERROR at teardown of TestRepairExhaustedFallsThroughLoud.test_repair_exhausted_loud_warning_placeholder _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  adapters.ctrader.account_state:account_state.py:1177 symbol repair: exhausted for symbolId=4 (account=300100101) after 2 attempt(s) — symbol catalog could not prove this id; falling through to legacy placeholder path
+WARNING  adapters.ctrader.account_state:account_state.py:858 Reconcile: symbolId=4 missing from symbol catalog (account=300100101) — falling back to SYMBOL_<id> placeholder name and legacy /100000 volume scale for this position
+_ ERROR at teardown of TestRepairExhaustedFallsThroughLoud.test_wire_failure_during_repair_is_loud_and_bounded _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+DEBUG    adapters.ctrader.account_state:account_state.py:1149 symbol repair: ProtoOASymbolByIdReq failed for symbolId=4 (account=300100101, attempt 1/2): socket reset
+DEBUG    adapters.ctrader.account_state:account_state.py:1149 symbol repair: ProtoOASymbolByIdReq failed for symbolId=4 (account=300100101, attempt 2/2): socket reset
+WARNING  adapters.ctrader.account_state:account_state.py:1177 symbol repair: exhausted for symbolId=4 (account=300100101) after 2 attempt(s) — symbol catalog could not prove this id; falling through to legacy placeholder path
+WARNING  adapters.ctrader.account_state:account_state.py:858 Reconcile: symbolId=4 missing from symbol catalog (account=300100101) — falling back to SYMBOL_<id> placeholder name and legacy /100000 volume scale for this position
+_ ERROR at teardown of TestRepairCache.test_cache_hit_repair_issued_once_for_repeated_symbol_id _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestRepairCache.test_cache_persists_across_queries_same_session _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+____ ERROR at teardown of TestRepairCache.test_per_account_cache_isolation _____
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestSessionLifetimeBoundAcrossQueries.test_exhaustion_negatively_cached_across_queries _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  adapters.ctrader.account_state:account_state.py:1177 symbol repair: exhausted for symbolId=4 (account=300100101) after 2 attempt(s) — symbol catalog could not prove this id; falling through to legacy placeholder path
+WARNING  adapters.ctrader.account_state:account_state.py:858 Reconcile: symbolId=4 missing from symbol catalog (account=300100101) — falling back to SYMBOL_<id> placeholder name and legacy /100000 volume scale for this position
+WARNING  adapters.ctrader.account_state:account_state.py:858 Reconcile: symbolId=4 missing from symbol catalog (account=300100101) — falling back to SYMBOL_<id> placeholder name and legacy /100000 volume scale for this position
+_ ERROR at teardown of TestSessionLifetimeBoundAcrossQueries.test_exhaustion_cache_isolated_per_account _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  adapters.ctrader.account_state:account_state.py:1177 symbol repair: exhausted for symbolId=4 (account=300100101) after 2 attempt(s) — symbol catalog could not prove this id; falling through to legacy placeholder path
+WARNING  adapters.ctrader.account_state:account_state.py:858 Reconcile: symbolId=4 missing from symbol catalog (account=300100101) — falling back to SYMBOL_<id> placeholder name and legacy /100000 volume scale for this position
+WARNING  adapters.ctrader.account_state:account_state.py:1177 symbol repair: exhausted for symbolId=4 (account=300100202) after 2 attempt(s) — symbol catalog could not prove this id; falling through to legacy placeholder path
+WARNING  adapters.ctrader.account_state:account_state.py:858 Reconcile: symbolId=4 missing from symbol catalog (account=300100202) — falling back to SYMBOL_<id> placeholder name and legacy /100000 volume scale for this position
+______ ERROR at teardown of TestParseSymbolIdMap.test_valid_triple_parsed ______
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+INFO     ctrader_broker.config:config.py:286 broker config symbol_id_map: 1 override(s) loaded [4]
+____ ERROR at teardown of TestParseSymbolIdMap.test_multiple_valid_triples _____
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestParseSymbolIdMap.test_malformed_entries_skipped_loud _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  ctrader_broker.config:config.py:258 broker config symbol_id_map: malformed triple 'oops' — skipped (expected symbolId:NAME:lotSize)
+WARNING  ctrader_broker.config:config.py:268 broker config symbol_id_map: non-numeric id/lot in '4:USDJPY:notanumber' — skipped
+WARNING  ctrader_broker.config:config.py:275 broker config symbol_id_map: unusable triple '4:USDJPY:0' — skipped
+WARNING  ctrader_broker.config:config.py:275 broker config symbol_id_map: unusable triple '9::5' — skipped
+____ ERROR at teardown of TestParseSymbolIdMap.test_empty_string_is_no_map _____
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+________ ERROR at teardown of TestParseSymbolIdMap.test_unset_is_no_map ________
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestParseSymbolIdMap.test_all_entries_malformed_disables_hook _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  ctrader_broker.config:config.py:258 broker config symbol_id_map: malformed triple 'bad triple here' — skipped (expected symbolId:NAME:lotSize)
+WARNING  ctrader_broker.config:config.py:282 broker config symbol_id_map: no usable triples — hook disabled
+_ ERROR at teardown of TestBrokerConfigSymbolIdMap.test_from_env_parses_fallback _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestBrokerConfigSymbolIdMap.test_from_env_unset_is_none _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestBrokerConfigSymbolIdMap.test_from_env_malformed_fallback_is_none _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  ctrader_broker.config:config.py:258 broker config symbol_id_map: malformed triple 'bad triple' — skipped (expected symbolId:NAME:lotSize)
+WARNING  ctrader_broker.config:config.py:282 broker config symbol_id_map: no usable triples — hook disabled
+_ ERROR at teardown of TestBrokerConfigSymbolIdMap.test_explicit_config_field_preserved _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestBrokerConfigSymbolIdMap.test_service_alias_matches_config_parser _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestConfigSymbolIdMap.test_map_used_only_after_retry_miss_and_loud_logged _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  adapters.ctrader.account_state:account_state.py:1166 symbol repair: config symbol_id_map override applied for symbolId=4 -> ('USDJPY', 100000) (account=300100101) after catalog and retry miss (card a1407a58)
+_ ERROR at teardown of TestConfigSymbolIdMap.test_map_not_consulted_when_repair_succeeds _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+_ ERROR at teardown of TestConfigSymbolIdMap.test_map_absent_unchanged_behavior _
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  adapters.ctrader.account_state:account_state.py:1177 symbol repair: exhausted for symbolId=4 (account=300100101) after 2 attempt(s) — symbol catalog could not prove this id; falling through to legacy placeholder path
+WARNING  adapters.ctrader.account_state:account_state.py:858 Reconcile: symbolId=4 missing from symbol catalog (account=300100101) — falling back to SYMBOL_<id> placeholder name and legacy /100000 volume scale for this position
+__ ERROR at teardown of TestConfigSymbolIdMap.test_map_mismatched_id_ignored ___
+tests/conftest.py:477: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/d193bdd0-4cff-4c1e-84cc-030b3456a6e5/test-output.txt
+------------------------------ Captured log call -------------------------------
+WARNING  adapters.ctrader.account_state:account_state.py:1177 symbol repair: exhausted for symbolId=4 (account=300100101) after 2 attempt(s) — symbol catalog could not prove this id; falling through to legacy placeholder path
+WARNING  adapters.ctrader.account_state:account_state.py:858 Reconcile: symbolId=4 missing from symbol catalog (account=300100101) — falling back to SYMBOL_<id> placeholder name and legacy /100000 volume scale for this position
+=========================== short test summary info ============================
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestRepairSucceeds::test_missing_lot_size_repaired_by_symbol_by_id
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestRepairSucceeds::test_broken_catalog_fetch_still_repairs
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestRepairExhaustedFallsThroughLoud::test_repair_exhausted_loud_warning_placeholder
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestRepairExhaustedFallsThroughLoud::test_wire_failure_during_repair_is_loud_and_bounded
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestRepairCache::test_cache_hit_repair_issued_once_for_repeated_symbol_id
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestRepairCache::test_cache_persists_across_queries_same_session
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestRepairCache::test_per_account_cache_isolation
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestSessionLifetimeBoundAcrossQueries::test_exhaustion_negatively_cached_across_queries
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestSessionLifetimeBoundAcrossQueries::test_exhaustion_cache_isolated_per_account
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestParseSymbolIdMap::test_valid_triple_parsed
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestParseSymbolIdMap::test_multiple_valid_triples
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestParseSymbolIdMap::test_malformed_entries_skipped_loud
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestParseSymbolIdMap::test_empty_string_is_no_map
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestParseSymbolIdMap::test_unset_is_no_map
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestParseSymbolIdMap::test_all_entries_malformed_disables_hook
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestBrokerConfigSymbolIdMap::test_from_env_parses_fallback
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestBrokerConfigSymbolIdMap::test_from_env_unset_is_none
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestBrokerConfigSymbolIdMap::test_from_env_malformed_fallback_is_none
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestBrokerConfigSymbolIdMap::test_explicit_config_field_preserved
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestBrokerConfigSymbolIdMap::test_service_alias_matches_config_parser
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestConfigSymbolIdMap::test_map_used_only_after_retry_miss_and_loud_logged
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestConfigSymbolIdMap::test_map_not_consulted_when_repair_succeeds
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestConfigSymbolIdMap::test_map_absent_unchanged_behavior
+ERROR tests/unit/adapters/ctrader/test_symbol_catalog_repair.py::TestConfigSymbolIdMap::test_map_mismatched_id_ignored
+======================== 24 passed, 24 errors in 3.87s =========================
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
