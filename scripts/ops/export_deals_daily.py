@@ -162,6 +162,11 @@ def main(argv=None) -> int:
     for spec in ns.seed:
         path, _, acct = spec.rpartition(":")
         rows = seed_file(path)
+        if ns.dry_run:
+            # --dry-run: plan only — zero appends, zero watermark writes
+            print(f"DRY-RUN SEED {path} acct={acct}: would append up to {len(rows)} rows "
+                  f"(dedupe may reduce), would advance watermark if later (no writes)")
+            continue
         n = store.append_deals(int(acct), rows)
         last = max(r["executed_ms"] for r in rows)
         prev_wm = store.get_watermark(int(acct))
