@@ -16,14 +16,14 @@ optuna>=4.9.0
 # Pin modernization 2026-11-13 (card dd6018e8, security sweep): duckdb was
 # previously spike-only in requirements-duckdb.txt; the host lane runs
 # duckdb 2.0.0. Tracked here from now on.
-# duckdb==2.0.0 pin (card f636b7b0, 2026-11-29): 2.0.0 on Python 3.14.4 is
+# duckdb==2.0.1 pin (card f636b7b0, 2026-11-29): 2.0.0 on Python 3.14.4 is
 # teardown-safe when RLIMIT_AS is unlimited (verified: 20x connect/close
 # cycles exit 0); but under a finite RLIMIT_AS/ulimit -v cap (external gate
 # wrapper), allocation failures during connect poison duckdb state and the
 # interpreter segfaults (SIGSEGV) at teardown. Supported combination:
 # duckdb 2.0.0 + Py3.14 + NO address-space cap, or a cap that duckdb's
 # configured memory_limit fits under. See tests/unit/test_duckdb_teardown.py.
-duckdb==2.0.0
+duckdb==2.0.1
 # NOTE — Python lane reality (card dd6018e8): the host lane is Python 3.14
 # (no 3.12 on this host); CI runs 3.12. All pins above must keep
 # requires_python compatible with BOTH (wheels verified cp314 where
