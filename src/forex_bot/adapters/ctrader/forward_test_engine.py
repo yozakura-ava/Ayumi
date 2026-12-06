@@ -53,7 +53,7 @@ from policy.behavioral import BehavioralPolicy
 from policy.kill_criteria import KillCriteriaChecker
 
 # Import the canonical trading-date helper from risk.ftmo_guard.
-# The daily reset boundary is 00:00 America/Toronto (Owner decision Jul 17).
+# The daily reset boundary is 00:00 Europe/Prague (owner ruling 2026-12-06).
 from risk.ftmo_guard import _trading_date
 
 # Phase 0 forward-test diagnostics — see signal_engine/signal_stats.py
@@ -422,15 +422,15 @@ class ForwardTestHealth:
     rejection_breakdown: dict[str, int] = field(default_factory=dict)
     # Last trading-day observed for daily counter reset. Reset to None on
     # process restart; the B5 health loop resets the daily counters when
-    # this lags the current trading day (see 17:00 America/Toronto boundary
-    # in risk_guard._TRADING_DAY_RESET_HOUR).
+    # this lags the current trading day (midnight Europe/Prague boundary —
+    # risk.trading_day).
     _last_health_trading_day: Optional[date] = field(default=None, repr=False, compare=False)
 
     def reset_daily_counters(self) -> None:
         """Reset per-trading-day counters to zero.
 
-        Mirrors risk_guard._current_trading_day() boundary (17:00
-        America/Toronto). Counters touched (in order of declaration):
+        Mirrors the canonical trading-day boundary (midnight
+        Europe/Prague — risk.trading_day). Counters touched (in order of declaration):
         signals_sent, signals_failed_live, signals_pending,
         signals_cancelled, signals_accepted, signals_unreachable,
         signals_filtered_by_regime_gate, signals_rejected,
@@ -1340,7 +1340,7 @@ class ForwardTestEngine:
         self._start_monotonic = time.monotonic()
 
         # Phase 6B: Initialize daily reset tracker using trading date.
-        # America/Toronto midnight is the canonical daily reset boundary.
+        # Midnight Europe/Prague is the canonical daily reset boundary.
         self._last_reset_date = _trading_date(self._start_time)
 
         self._stop_health_monitor.clear()
@@ -5857,9 +5857,9 @@ class ForwardTestEngine:
                 # Phase 6B: Daily risk reset check — detect day boundary
                 # and call reset_daily() on the sizer.  This runs in the
                 # health monitor loop so it fires even without new signals.
-                # Uses America/Toronto midnight (Owner decision Jul 17) so
-                # the daily loss budget rolls over at Toronto midnight
-                # regardless of host timezone.
+                # Uses midnight Europe/Prague (owner ruling 2026-12-06) so
+                # the daily loss budget rolls over at the FTMO CE(S)T
+                # boundary regardless of host timezone.
                 now_dt = datetime.now(timezone.utc)
                 day_str = _trading_date(now_dt)
                 if self._last_reset_date is not None and day_str != self._last_reset_date:

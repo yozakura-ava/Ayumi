@@ -582,7 +582,7 @@ class SLPositionSizer:
             return result
 
     def reset_daily(self, cet_date: Optional[str] = None):
-        """Reset daily counters at America/Toronto midnight (FTMO spec).
+        """Reset daily counters at midnight Europe/Prague (FTMO spec).
 
         Zeros out ``_daily_risk_used`` so prior-day realized losses stop
         shrinking today's budget. Open positions are intentionally carried
@@ -591,14 +591,19 @@ class SLPositionSizer:
         signal_id is cancelled.
 
         Args:
-            cet_date: Optional ``YYYY-MM-DD`` Toronto date string for the
-                new day. When omitted, the caller has already established
-                the day boundary and just needs the counter reset.
+            cet_date: Optional ``YYYY-MM-DD`` Europe/Prague (CE(S)T)
+                trading-date string for the new day — the canonical
+                boundary clock lives in ``risk.trading_day`` (owner
+                ruling 2026-12-06, card d26c62ce). When omitted, the
+                caller has already established the day boundary and just
+                needs the counter reset.
 
         Note:
-            Per FTMO rules the daily loss limit (3%) resets at America/Toronto midnight.
-            Prior days' losses continue to count only toward the 10% total
-            drawdown, not today's daily budget.
+            Per FTMO rules the daily loss limit (3%) resets at midnight
+            CE(S)T (Europe/Prague — owner ruling 2026-12-06, canonical
+            clock in risk.trading_day). Prior days' losses continue to
+            count only toward the 10% total drawdown, not today's daily
+            budget.
         """
         with self._lock:
             pre_daily_used = self._daily_risk_used

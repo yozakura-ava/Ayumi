@@ -20,7 +20,7 @@ import pytest
 from risk.ftmo_guard import (
     FTMOAction,
     FTMOGuard,
-    _toronto_midnight_utc,
+    _prague_midnight_utc,
     _trading_date,
 )
 
@@ -69,26 +69,26 @@ class TestDailyLoss:
         call_kwargs = kill_switch.activate_global_freeze.call_args
         assert "ftmo_guard" in str(call_kwargs)
 
-    def test_daily_loss_resets_at_toronto_midnight(self, guard):
-        """Daily loss should reset when America/Toronto date changes."""
+    def test_daily_loss_resets_at_prague_midnight(self, guard):
+        """Daily loss should reset when the Europe/Prague date changes."""
         # Trigger a daily loss
         guard.update(current_balance=9500.0, open_positions=0)
         assert guard.daily_loss_pct >= 5.0
 
-        # Simulate next Toronto day (04:30 UTC = 00:30 EDT July 5)
-        next_day = datetime(2026, 7, 5, 4, 30, tzinfo=timezone.utc)
+        # Simulate next Prague day (00:30 CEST July 5 = 22:30 UTC July 4)
+        next_day = datetime(2026, 7, 4, 22, 30, tzinfo=timezone.utc)
         action = guard.update(current_balance=10000.0, open_positions=0, now=next_day)
         assert guard.daily_loss_pct == 0.0
         assert action == FTMOAction.ALLOW
 
     def test_daily_reset_recovers_from_freeze(self, guard):
-        """If frozen by daily loss, Toronto midnight should allow trading again."""
+        """If frozen by daily loss, Prague midnight should allow trading again."""
         # Hit daily loss freeze
         guard.update(current_balance=9500.0, open_positions=0)
         assert guard.action_level == FTMOAction.FREEZE
 
-        # Next Toronto day (04:30 UTC = 00:30 EDT July 5), balance recovered
-        next_day = datetime(2026, 7, 5, 4, 30, tzinfo=timezone.utc)
+        # Next Prague day (00:30 CEST July 5 = 22:30 UTC July 4), balance recovered
+        next_day = datetime(2026, 7, 4, 22, 30, tzinfo=timezone.utc)
         guard.update(current_balance=10000.0, open_positions=0, now=next_day)
         assert guard.action_level == FTMOAction.ALLOW
 
@@ -246,29 +246,31 @@ class TestKillSwitchIntegration:
 
 
 class TestTradingDateHelpers:
-    """Tests for America/Toronto date/midnight utilities.
+    """Tests for the Europe/Prague date/midnight utilities.
 
-    Convention changed from CET to America/Toronto midnight per Owner
-    decision (Jul 17, 2026, commit 5e55283/4216e55).
+    Owner ruling (Craig, 2026-12-06, card d26c62ce): midnight CE(S)T at
+    all sites — supersedes the 2026-07-17 Toronto-midnight decision.
+    Canonical clock: risk/trading_day.py (pinned in
+    tests/unit/risk/test_ftmo_day_reset.py).
     """
 
     def test_trading_date_returns_yyyy_mm_dd(self):
-        """UTC 23:30 July 4 = 19:30 EDT July 4 (Toronto is UTC-4 in summer)."""
+        """UTC 23:30 July 4 = 01:30 CEST July 5 (Prague is UTC+2 in summer)."""
         result = _trading_date(datetime(2026, 7, 4, 23, 30, tzinfo=timezone.utc))
-        assert result == "2026-07-04"
+        assert result == "2026-07-05"
 
-    def test_toronto_midnight_utc_returns_next_midnight(self):
-        """Toronto midnight should be 04:00 UTC during EDT (00:00 EDT next day)."""
-        now = datetime(2026, 7, 4, 12, 0, tzinfo=timezone.utc)  # 08:00 EDT
-        midnight = _toronto_midnight_utc(now)
-        # Next Toronto midnight after 08:00 EDT July 4 = 00:00 EDT July 5 = 04:00 UTC July 5
-        assert midnight.day == 5
-        assert midnight.hour == 4
+    def test_prague_midnight_utc_returns_next_midnight(self):
+        """Prague midnight is 22:00 UTC during CEST (UTC+2 in summer)."""
+        now = datetime(2026, 7, 4, 12, 0, tzinfo=timezone.utc)  # 14:00 CEST
+        midnight = _prague_midnight_utc(now)
+        # Next Prague midnight after 14:00 CEST July 4 = 00:00 CEST July 5 = 22:00 UTC July 4
+        assert midnight.day == 4
+        assert midnight.hour == 22
 
     def test_trading_date_changes_at_midnight(self):
-        """UTC 03:59 and UTC 04:00 should be different Toronto dates (EDT)."""
-        before = _trading_date(datetime(2026, 7, 5, 3, 59, tzinfo=timezone.utc))
-        after = _trading_date(datetime(2026, 7, 5, 4, 0, tzinfo=timezone.utc))
+        """UTC 21:59 and UTC 22:00 should be different Prague dates (CEST)."""
+        before = _trading_date(datetime(2026, 7, 4, 21, 59, tzinfo=timezone.utc))
+        after = _trading_date(datetime(2026, 7, 4, 22, 0, tzinfo=timezone.utc))
         assert before == "2026-07-04"
         assert after == "2026-07-05"
 
