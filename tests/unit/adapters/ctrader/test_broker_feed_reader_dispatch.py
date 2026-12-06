@@ -35,7 +35,7 @@ from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATradeSide
 # broker-reconcile thread parked on _reconcile_stop.wait at
 # broker_feed_adapter.py:1498 and the idle broker-order-submit executor
 # workers). Weakrefs so already-closed feeds drop out naturally.
-from tests.conftest import _LIVE_FEEDS
+from tests.conftest import track_broker_feed
 
 
 class FakeFeedClient:
@@ -71,14 +71,14 @@ def make_feed():
         return client
 
     feed = BrokerSpotFeed(["EURUSD"], lot_size=100_000, client_factory=factory)
-    _LIVE_FEEDS.append(weakref.ref(feed))
+    track_broker_feed(feed)
     feed.start()
     return feed, client
 
 
 # (autouse ``_bounded_broker_feed_teardown`` now lives in tests/conftest.py
-# — card a30e15de hoist — and closes every feed registered on the shared
-# _LIVE_FEEDS registry above.)
+# — card a30e15de hoist — and closes every feed registered via
+# track_broker_feed on the shared registry.)
 
 
 def _make_open_order(feed, client):
