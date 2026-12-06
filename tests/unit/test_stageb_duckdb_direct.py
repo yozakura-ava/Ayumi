@@ -25,6 +25,10 @@ sys.path.insert(0, str(REPO / "src" / "forex_bot"))
 
 import rsi_cycle_runner_stageb as sb  # noqa: E402
 
+#: The retired hard-coded host placeholder. Assembled from parts so this
+#: test file itself stays clean under a repo-wide grep for the literal.
+_PLACEHOLDER_LITERAL = "/home/" + "<user>"
+
 UTC = timezone.utc
 DAY = timedelta(days=1)
 STEP = timedelta(minutes=15)
@@ -437,3 +441,86 @@ def test_snapshot_torn_retry_discards_stale_wal_copy(duck_fixture, tmp_path):
     con = duckdb.connect(prov["snapshot_path"], read_only=True)
     assert con.execute("SELECT COUNT(*) FROM bars").fetchone()[0] == len(BAR_ROWS)
     con.close()
+
+
+# ---------------------------------------------------------------------------
+# live-DB resolution (card 9ba42092): no hard-coded host placeholder
+# ---------------------------------------------------------------------------
+def test_resolve_live_db_prefers_env(monkeypatch, tmp_path):
+    """AYUMI_MARKET_DB wins over the repo-local DB."""
+    env_db = tmp_path / "env.duckdb"
+    env_db.write_bytes(b"x")
+    repo = tmp_path / "repo"
+    (repo / "data").mkdir(parents=True)
+    (repo / "data" / "ayumi_market.duckdb").write_bytes(b"y")
+    monkeypatch.setenv("AYUMI_MARKET_DB", str(env_db))
+    assert sb._resolve_live_db(repo_root=repo) == env_db
+
+
+def test_resolve_live_db_falls_back_to_repo_local(monkeypatch, tmp_path):
+    """Without the env var the repo-local data/ayumi_market.duckdb is used."""
+    monkeypatch.delenv("AYUMI_MARKET_DB", raising=False)
+    repo = tmp_path / "repo"
+    (repo / "data").mkdir(parents=True)
+    local = repo / "data" / "ayumi_market.duckdb"
+    local.write_bytes(b"y")
+    assert sb._resolve_live_db(repo_root=repo) == local
+
+
+def test_resolve_live_db_missing_names_every_path_tried(monkeypatch, tmp_path):
+    """The failure message names the env path AND the repo-local path."""
+    env_db = tmp_path / "env.duckdb"  # does NOT exist
+    monkeypatch.setenv("AYUMI_MARKET_DB", str(env_db))
+    repo = tmp_path / "repo"
+    (repo / "data").mkdir(parents=True)
+    with pytest.raises(sb.SnapshotError) as exc:
+        sb._resolve_live_db(repo_root=repo)
+    msg = str(exc.value)
+    assert str(env_db) in msg
+    assert str(repo / "data" / "ayumi_market.duckdb") in msg
+    assert "missing" in msg
+
+
+def test_resolve_live_db_is_deterministic(monkeypatch, tmp_path):
+    """Same input twice -> identical resolved path (no clock/cwd dependence)."""
+    monkeypatch.delenv("AYUMI_MARKET_DB", raising=False)
+    repo = tmp_path / "repo"
+    (repo / "data").mkdir(parents=True)
+    local = repo / "data" / "ayumi_market.duckdb"
+    local.write_bytes(b"y")
+    first = sb._resolve_live_db(repo_root=repo)
+    second = sb._resolve_live_db(repo_root=repo)
+    assert first == second == local
+
+
+def test_stageb_module_has_no_home_user_placeholder_literal():
+    """AC: the placeholder literal is gone from the runner source."""
+    src = (REPO / "scripts" / "rsi_cycle_runner_stageb.py").read_text(encoding="utf-8")
+    assert _PLACEHOLDER_LITERAL not in src
+    assert "LIVE_DB_DEFAULT" not in src
+
+
+def test_snapshot_market_db_resolves_env_when_no_live_db_arg(monkeypatch, duck_fixture,
+                                                             tmp_path):
+    """AC2: with NO live_db argument the runner resolves the DB itself
+    (AYUMI_MARKET_DB first) -- the path the factory exporter uses."""
+    monkeypatch.setenv("AYUMI_MARKET_DB", str(duck_fixture))
+    prov = sb.snapshot_market_db(snapshot_dir=tmp_path / "snap-env")
+    assert Path(prov["live_db_path"]) == duck_fixture
+    assert Path(prov["snapshot_path"]).exists()
+
+
+def test_export_h1_factory_uses_the_shared_resolution():
+    """AC2: scripts/factory/export_h1_from_snapshot.py keeps working with no
+    live_db argument -- it imports the stageb resolver and no longer names the
+    retired LIVE_DB_DEFAULT placeholder."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "export_h1_factory", REPO / "scripts" / "factory" / "export_h1_from_snapshot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.snapshot_market_db is sb.snapshot_market_db
+    src = (REPO / "scripts" / "factory" / "export_h1_from_snapshot.py").read_text(
+        encoding="utf-8")
+    assert "LIVE_DB_DEFAULT" not in src
+    assert _PLACEHOLDER_LITERAL not in src
