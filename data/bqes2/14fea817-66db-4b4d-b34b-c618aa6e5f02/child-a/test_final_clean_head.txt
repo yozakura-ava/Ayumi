@@ -1,0 +1,22 @@
+==> Running scope: single-file (2 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: tsubaki)
+cpu_guard: scope cpuguard-tsubaki-177199.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/ava-agent/projects/Ayumi/wt/14fea817
+configfile: pytest.ini
+plugins: anyio-4.16.0, xdist-3.8.0, memray-1.11.0, cov-7.1.0, timeout-2.4.0, asyncio-1.5.0, platformdirs-4.14.5
+timeout: 30.0s
+timeout method: thread
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 25 items
+
+tests/unit/data/test_backfill_shared_transport.py .............          [ 52%]
+tests/unit/core/test_blend_optimizer.py ............                     [100%]
+
+============================== 25 passed in 3.78s ==============================
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))

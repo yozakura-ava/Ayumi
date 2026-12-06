@@ -1,0 +1,235 @@
+=== cand_rev_order :: tests/unit/core/test_sweep_runner.py tests/unit/ctrader/test_forward_test_flag_persistence.py ===
+==> Running scope: single-file (2 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: tsubaki)
+cpu_guard: scope cpuguard-tsubaki-181554.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+...FFFFFF.....                                                           [100%]
+=================================== FAILURES ===================================
+_____________ TestSweepRunner.test_all_grid_points_produce_results _____________
+concurrent.futures.process._RemoteTraceback: 
+"""
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/multiprocessing/queues.py", line 262, in _feed
+    obj = _ForkingPickler.dumps(obj)
+  File "/usr/lib/python3.14/multiprocessing/reduction.py", line 51, in dumps
+    cls(buf, protocol).dump(obj)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^
+_pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+when serializing dict item 'fn'
+when serializing concurrent.futures.process._CallItem state
+when serializing concurrent.futures.process._CallItem object
+"""
+
+The above exception was the direct cause of the following exception:
+tests/unit/core/test_sweep_runner.py:316: in test_all_grid_points_produce_results
+    result = runner.run(grid)
+             ^^^^^^^^^^^^^^^^
+src/forex_bot/backtest/parameter_sweep/sweep_runner.py:118: in run
+    results[idx] = future.result()
+                   ^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:447: in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:396: in __get_result
+    raise self._exception
+/usr/lib/python3.14/multiprocessing/queues.py:262: in _feed
+    obj = _ForkingPickler.dumps(obj)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/multiprocessing/reduction.py:51: in dumps
+    cls(buf, protocol).dump(obj)
+E   _pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+E   when serializing dict item 'fn'
+E   when serializing concurrent.futures.process._CallItem state
+E   when serializing concurrent.futures.process._CallItem object
+_____________ TestSweepRunner.test_parallel_run_produces_9_results _____________
+concurrent.futures.process._RemoteTraceback: 
+"""
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/multiprocessing/queues.py", line 262, in _feed
+    obj = _ForkingPickler.dumps(obj)
+  File "/usr/lib/python3.14/multiprocessing/reduction.py", line 51, in dumps
+    cls(buf, protocol).dump(obj)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^
+_pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+when serializing dict item 'fn'
+when serializing concurrent.futures.process._CallItem state
+when serializing concurrent.futures.process._CallItem object
+"""
+
+The above exception was the direct cause of the following exception:
+tests/unit/core/test_sweep_runner.py:139: in test_parallel_run_produces_9_results
+    result = runner.run(grid)
+             ^^^^^^^^^^^^^^^^
+src/forex_bot/backtest/parameter_sweep/sweep_runner.py:118: in run
+    results[idx] = future.result()
+                   ^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:447: in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:396: in __get_result
+    raise self._exception
+/usr/lib/python3.14/multiprocessing/queues.py:262: in _feed
+    obj = _ForkingPickler.dumps(obj)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/multiprocessing/reduction.py:51: in dumps
+    cls(buf, protocol).dump(obj)
+E   _pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+E   when serializing dict item 'fn'
+E   when serializing concurrent.futures.process._CallItem state
+E   when serializing concurrent.futures.process._CallItem object
+____ TestSweepRunner.test_sequential_and_parallel_produce_identical_results ____
+concurrent.futures.process._RemoteTraceback: 
+"""
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/multiprocessing/queues.py", line 262, in _feed
+    obj = _ForkingPickler.dumps(obj)
+  File "/usr/lib/python3.14/multiprocessing/reduction.py", line 51, in dumps
+    cls(buf, protocol).dump(obj)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^
+_pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+when serializing dict item 'fn'
+when serializing concurrent.futures.process._CallItem state
+when serializing concurrent.futures.process._CallItem object
+"""
+
+The above exception was the direct cause of the following exception:
+tests/unit/core/test_sweep_runner.py:166: in test_sequential_and_parallel_produce_identical_results
+    seq_result = runner_seq.run(grid)
+                 ^^^^^^^^^^^^^^^^^^^^
+src/forex_bot/backtest/parameter_sweep/sweep_runner.py:118: in run
+    results[idx] = future.result()
+                   ^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:447: in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:396: in __get_result
+    raise self._exception
+/usr/lib/python3.14/multiprocessing/queues.py:262: in _feed
+    obj = _ForkingPickler.dumps(obj)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/multiprocessing/reduction.py:51: in dumps
+    cls(buf, protocol).dump(obj)
+E   _pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+E   when serializing dict item 'fn'
+E   when serializing concurrent.futures.process._CallItem state
+E   when serializing concurrent.futures.process._CallItem object
+____________ TestSweepRunner.test_sequential_run_produces_9_results ____________
+concurrent.futures.process._RemoteTraceback: 
+"""
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/multiprocessing/queues.py", line 262, in _feed
+    obj = _ForkingPickler.dumps(obj)
+  File "/usr/lib/python3.14/multiprocessing/reduction.py", line 51, in dumps
+    cls(buf, protocol).dump(obj)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^
+_pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+when serializing dict item 'fn'
+when serializing concurrent.futures.process._CallItem state
+when serializing concurrent.futures.process._CallItem object
+"""
+
+The above exception was the direct cause of the following exception:
+tests/unit/core/test_sweep_runner.py:112: in test_sequential_run_produces_9_results
+    result = runner.run(grid)
+             ^^^^^^^^^^^^^^^^
+src/forex_bot/backtest/parameter_sweep/sweep_runner.py:118: in run
+    results[idx] = future.result()
+                   ^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:447: in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:396: in __get_result
+    raise self._exception
+/usr/lib/python3.14/multiprocessing/queues.py:262: in _feed
+    obj = _ForkingPickler.dumps(obj)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/multiprocessing/reduction.py:51: in dumps
+    cls(buf, protocol).dump(obj)
+E   _pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+E   when serializing dict item 'fn'
+E   when serializing concurrent.futures.process._CallItem state
+E   when serializing concurrent.futures.process._CallItem object
+_____________ TestSweepRunner.test_to_csv_produces_parseable_file ______________
+concurrent.futures.process._RemoteTraceback: 
+"""
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/multiprocessing/queues.py", line 262, in _feed
+    obj = _ForkingPickler.dumps(obj)
+  File "/usr/lib/python3.14/multiprocessing/reduction.py", line 51, in dumps
+    cls(buf, protocol).dump(obj)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^
+_pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+when serializing dict item 'fn'
+when serializing concurrent.futures.process._CallItem state
+when serializing concurrent.futures.process._CallItem object
+"""
+
+The above exception was the direct cause of the following exception:
+tests/unit/core/test_sweep_runner.py:199: in test_to_csv_produces_parseable_file
+    result = runner.run(grid)
+             ^^^^^^^^^^^^^^^^
+src/forex_bot/backtest/parameter_sweep/sweep_runner.py:118: in run
+    results[idx] = future.result()
+                   ^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:447: in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:396: in __get_result
+    raise self._exception
+/usr/lib/python3.14/multiprocessing/queues.py:262: in _feed
+    obj = _ForkingPickler.dumps(obj)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/multiprocessing/reduction.py:51: in dumps
+    cls(buf, protocol).dump(obj)
+E   _pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+E   when serializing dict item 'fn'
+E   when serializing concurrent.futures.process._CallItem state
+E   when serializing concurrent.futures.process._CallItem object
+_____________ TestSweepRunner.test_to_json_produces_parseable_file _____________
+concurrent.futures.process._RemoteTraceback: 
+"""
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/multiprocessing/queues.py", line 262, in _feed
+    obj = _ForkingPickler.dumps(obj)
+  File "/usr/lib/python3.14/multiprocessing/reduction.py", line 51, in dumps
+    cls(buf, protocol).dump(obj)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^
+_pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+when serializing dict item 'fn'
+when serializing concurrent.futures.process._CallItem state
+when serializing concurrent.futures.process._CallItem object
+"""
+
+The above exception was the direct cause of the following exception:
+tests/unit/core/test_sweep_runner.py:257: in test_to_json_produces_parseable_file
+    result = runner.run(grid)
+             ^^^^^^^^^^^^^^^^
+src/forex_bot/backtest/parameter_sweep/sweep_runner.py:118: in run
+    results[idx] = future.result()
+                   ^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:447: in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/concurrent/futures/_base.py:396: in __get_result
+    raise self._exception
+/usr/lib/python3.14/multiprocessing/queues.py:262: in _feed
+    obj = _ForkingPickler.dumps(obj)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/multiprocessing/reduction.py:51: in dumps
+    cls(buf, protocol).dump(obj)
+E   _pickle.PicklingError: Can't pickle <function _worker_entry at 0x72079cc4b3d0>: it's not the same object as backtest.parameter_sweep.sweep_runner._worker_entry
+E   when serializing dict item 'fn'
+E   when serializing concurrent.futures.process._CallItem state
+E   when serializing concurrent.futures.process._CallItem object
+=========================== short test summary info ============================
+FAILED tests/unit/core/test_sweep_runner.py::TestSweepRunner::test_all_grid_points_produce_results
+FAILED tests/unit/core/test_sweep_runner.py::TestSweepRunner::test_parallel_run_produces_9_results
+FAILED tests/unit/core/test_sweep_runner.py::TestSweepRunner::test_sequential_and_parallel_produce_identical_results
+FAILED tests/unit/core/test_sweep_runner.py::TestSweepRunner::test_sequential_run_produces_9_results
+FAILED tests/unit/core/test_sweep_runner.py::TestSweepRunner::test_to_csv_produces_parseable_file
+FAILED tests/unit/core/test_sweep_runner.py::TestSweepRunner::test_to_json_produces_parseable_file
+6 failed, 8 passed in 3.46s
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+EXIT_CODE=1

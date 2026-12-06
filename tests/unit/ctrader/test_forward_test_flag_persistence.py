@@ -25,12 +25,24 @@ import pytest
 # ``forward_test_engine`` imports ``from backtest.engine import Bar, MarketState``,
 # which transitively pulls statsmodels. The shim is idempotent.
 # ---------------------------------------------------------------------------
+# Real ``backtest.*`` modules that this file temporarily replaces with the
+# stub, captured BEFORE the stub install. Restoring them afterwards (instead
+# of evicting every ``backtest*`` key) keeps module identity intact for
+# other test modules — see card 14fea817 / child B.
+_PRE_STUB_BACKTEST_MODULES: dict[str, object] = {}
+
+
 def _install_backtest_stub():
     if "backtest" in sys.modules and getattr(sys.modules["backtest"], "_tsukasa_stub", False):
         return
 
     class _Fake:
         pass
+
+    _PRE_STUB_BACKTEST_MODULES.clear()
+    for key in list(sys.modules):
+        if key == "backtest" or key.startswith("backtest."):
+            _PRE_STUB_BACKTEST_MODULES[key] = sys.modules[key]
 
     fake_pkg = types.ModuleType("backtest")
     fake_pkg.__path__ = []  # mark as a package
@@ -143,6 +155,21 @@ def _evict_backtest_stub_after_engine_import():
         return
     for key in [k for k in sys.modules if k.startswith("backtest")]:
         sys.modules.pop(key)
+    # Card 14fea817 (child B): restore the REAL backtest.* modules that were
+    # present before the stub install. The previous unconditional eviction also
+    # dropped modules imported by OTHER test modules (e.g.
+    # backtest.parameter_sweep.sweep_runner, already imported by
+    # tests/unit/core/test_sweep_runner.py at collection time). A later
+    # ``import backtest.parameter_sweep.sweep_runner`` then re-created a
+    # DIFFERENT module object, so pickle could not match
+    # ``backtest.parameter_sweep.sweep_runner._worker_entry`` by identity and
+    # ProcessPoolExecutor submissions died with
+    # "PicklingError: Can't pickle ... it's not the same object as
+    # backtest.parameter_sweep.sweep_runner._worker_entry" — the 6 failing
+    # sweep_runner tests in a full run. Restoring the originals preserves
+    # module identity for every other consumer.
+    for key, mod in _PRE_STUB_BACKTEST_MODULES.items():
+        sys.modules[key] = mod
 
 _evict_backtest_stub_after_engine_import()
 

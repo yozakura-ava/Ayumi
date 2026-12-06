@@ -1,4 +1,13 @@
-"""Tests for StrategyBlendOptimizer."""
+"""Tests for StrategyBlendOptimizer.
+
+Card 14fea817 (child A) — hermetic seam: the optimizer caches generated
+signals under ``data/signals`` relative to the CWD, which on a host with the
+live collector daemon running means (a) test writes under the shared repo
+``data/`` tree and (b) a race with the collector's own writes. The cache is
+pinned to ``tmp_path`` here, and the shared collector skip helper
+(``tests.conftest.skip_if_live_collector_present``) is applied so a
+collector-owned environment yields an explicit skip instead of a failure.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +20,30 @@ from ml.blend_optimizer import (
     BlendResult,
     StrategyBlendOptimizer,
 )
+from ml.signal_provider import HistoricalSignalProvider
 from strategies.registry import StrategyConfig, StrategyRegistry
+from tests.conftest import (
+    HERMETIC_ENV_FLAG,
+    hermetic_mode_enabled,
+    skip_if_live_collector_present,
+)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_signal_cache(monkeypatch, tmp_path):
+    """Pin the optimizer's signal cache to tmp_path.
+
+    Without this the optimizer writes ``data/signals/<sid>_<symbol>.jsonl``
+    into the repo's shared ``data/`` tree, which the repo-data-write guard
+    rejects (and which the live collector daemon also owns).
+    """
+    cache_dir = tmp_path / "signals"
+    original_init = HistoricalSignalProvider.__init__
+
+    def patched_init(self, registry, data_dir=None):
+        original_init(self, registry, data_dir=str(cache_dir))
+
+    monkeypatch.setattr(HistoricalSignalProvider, "__init__", patched_init)
 
 
 def _make_registry(strategies: list[StrategyConfig] | None = None) -> StrategyRegistry:
@@ -77,7 +109,48 @@ class TestBlendConfig:
         assert cfg.sniper_threshold == 0.75
 
 
+class TestCollectorSeam:
+    """Card 14fea817 (child A): the shared collector seam behaves the same here."""
+
+    def test_skip_helper_is_noop_without_hermetic_flag(self, monkeypatch):
+        monkeypatch.delenv(HERMETIC_ENV_FLAG, raising=False)
+        monkeypatch.setattr(
+            "tests.conftest.live_collector_pids", lambda: [424242]
+        )
+        assert hermetic_mode_enabled() is False
+        skip_if_live_collector_present("must not skip")  # no exception
+
+    def test_skip_helper_skips_with_reason_under_hermetic_flag(self, monkeypatch):
+        monkeypatch.setenv(HERMETIC_ENV_FLAG, "1")
+        monkeypatch.setattr(
+            "tests.conftest.live_collector_pids", lambda: [424242]
+        )
+        assert hermetic_mode_enabled() is True
+        with pytest.raises(pytest.skip.Exception) as excinfo:
+            skip_if_live_collector_present("blend optimizer precondition")
+        reason = str(excinfo.value)
+        assert "live collector" in reason
+        assert "424242" in reason
+        assert "blend optimizer precondition" in reason
+
+
 class TestOptimizerIntegration:
+    @pytest.fixture(autouse=True)
+    def _collector_free_host(self):
+        """Skip (with a reason) when a live collector owns this host.
+
+        The optimizer's signal cache lives in the shared repo ``data/`` tree
+        that the live collector daemon owns. Under the hermetic seam
+        (AYUMI_TEST_HERMETIC=1) such a host is not collector-free, so the
+        collector-dependent optimizer runs skip with an explicit reason
+        instead of failing. Without the seam the default stays fail-closed:
+        the run proceeds and surfaces the real failure.
+        """
+        skip_if_live_collector_present(
+            "blend optimizer runs against the shared repo data/ tree owned by "
+            "the live collector daemon"
+        )
+
     def test_empty_registry_rejected(self):
         """Optimizer with no strategies should produce zero score."""
         reg = _make_registry([])
