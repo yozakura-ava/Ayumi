@@ -353,6 +353,9 @@ class BrokerSpotFeed:
         # Consecutive same-intent waits are tracked so a deduped roster retry
         # cannot churn silently forever after the first timeout.
         self._intent_timeout_counts: dict[str, int] = {}
+        # Card c133ccfa: consecutive still-pending LIMIT timeouts (slow
+        # fills) tracked separately from genuinely missing terminal events.
+        self._intent_slow_fill_counts: dict[str, int] = {}
         # Strategy callbacks run on the IPC reader thread. Keep blocking
         # order submission off that thread so replies and ticks remain
         # deliverable while the broker waits for a verdict.
@@ -1309,18 +1312,40 @@ class BrokerSpotFeed:
                     if self._reconcile_applied_locked(order, order_id, event):
                         if intent_id:
                             self._intent_timeout_counts.pop(str(intent_id), None)
+                            self._intent_slow_fill_counts.pop(str(intent_id), None)
                     else:
                         if intent_id:
                             intent_key = str(intent_id)
-                            count = self._intent_timeout_counts.get(intent_key, 0) + 1
-                            self._intent_timeout_counts[intent_key] = count
-                            if count >= _TIMEOUT_ESCALATION_THRESHOLD:
-                                logger.error(
-                                    "BrokerSpotFeed: escalation — intent %s has %d "
-                                    "consecutive terminal-event timeouts (deduped retry "
-                                    "loop requires operator investigation)",
-                                    intent_key, count,
-                                )
+                            # Card c133ccfa (sig-9059772a893c): a still-pending
+                            # LIMIT entry at the wait boundary is a SLOW FILL,
+                            # not a missing terminal event — the fill can land
+                            # long after wait_s (observed 98.994s vs a 30s
+                            # threshold). It must not feed the missing-terminal
+                            # 3-strike escalation; it counts toward a separate
+                            # slow-fill signal instead. MARKET orders fill or
+                            # reject near-instantly, so a timeout there still
+                            # means a genuinely lost terminal event and keeps
+                            # the original escalation unchanged.
+                            if getattr(order, "order_type", None) is OrderType.LIMIT:
+                                count = self._intent_slow_fill_counts.get(intent_key, 0) + 1
+                                self._intent_slow_fill_counts[intent_key] = count
+                                if count >= _TIMEOUT_ESCALATION_THRESHOLD:
+                                    logger.warning(
+                                        "BrokerSpotFeed: slow-fill signal — intent %s has %d "
+                                        "consecutive still-pending LIMIT timeouts (terminal "
+                                        "event not missing; likely slow-filling limit order)",
+                                        intent_key, count,
+                                    )
+                            else:
+                                count = self._intent_timeout_counts.get(intent_key, 0) + 1
+                                self._intent_timeout_counts[intent_key] = count
+                                if count >= _TIMEOUT_ESCALATION_THRESHOLD:
+                                    logger.error(
+                                        "BrokerSpotFeed: escalation — intent %s has %d "
+                                        "consecutive terminal-event timeouts (deduped retry "
+                                        "loop requires operator investigation)",
+                                        intent_key, count,
+                                    )
                         # Indeterminate semantics mirror OpenApiSpotFeed (card ce6de98d):
                         # the fill may still arrive via a later order event.
                         order.reason = _INDETERMINATE_REASON
@@ -1330,6 +1355,7 @@ class BrokerSpotFeed:
                         )
                 elif intent_id:
                     self._intent_timeout_counts.pop(str(intent_id), None)
+                    self._intent_slow_fill_counts.pop(str(intent_id), None)
         except BrokerError as exc:
             with self._lock:
                 if order.status not in (OrderStatus.FILLED, OrderStatus.REJECTED):
