@@ -508,6 +508,16 @@ class LadderController:
         # not spam ops channels per tick.
         self._gate_row_reader = gate_row_reader
         self._gate_deferred_logged: set[tuple[str, str]] = set()
+        # Card ee800b5a: cancelled slice-close legs — (position_id, rung)
+        # legs whose position was recorded closed broker-side EXTERNALLY.
+        # A cancelled leg must never produce a close_position call (the
+        # broker would fail it 'position not found' and the fail-closed
+        # retry path would raise a wasted 'LADDER slice close FAILED'
+        # CRITICAL). Timestamps ride alongside for bounded retention.
+        self._cancelled_slice_legs: set[tuple[str, int]] = set()
+        self._cancelled_slice_leg_ts: dict[tuple[str, int], float] = {}
+        LADDER_CANCELLED_LEG_RETENTION_S = 3600.0
+        self._cancelled_leg_retention_s = LADDER_CANCELLED_LEG_RETENTION_S
 
     def _log_gate_deferred(self, state: LadderState, reason: str) -> None:
         """Card 1e954c2e: LOUD-once DEFERRED log per (position, reason);
@@ -1089,6 +1099,15 @@ class LadderController:
         Caller holds ``self._lock`` (persist re-entry is safe by design)."""
         pending = state.pending_slice
         state.pending_slice = None  # the leg can never fill: position gone
+        if pending is not None:
+            # Card ee800b5a: CANCEL the in-flight pending slice close in
+            # the SAME tick the state drops — a cancelled leg can never
+            # reach the slice closer (no wasted close_position IPC for a
+            # position broker-truth says is already gone).
+            self._cancel_slice_leg_locked(
+                state.position_id, int(pending["rung_index"]),
+                float(pending["volume"]), source=source,
+            )
         self._states.pop(state.position_id, None)
         self._persist()
         self._telemetry({
@@ -1113,6 +1132,53 @@ class LadderController:
             float(pending["volume"]) if pending else 0.0,
             state.remaining_volume,
         )
+
+    def _cancel_slice_leg_locked(
+        self, position_id: str, rung_index: int, volume: float, *,
+        source: str,
+    ) -> None:
+        """Card ee800b5a: register a (position, rung) slice-close leg as
+        CANCELLED — the position was recorded closed broker-side (external
+        full close), so the in-flight close must never be sent (or re-sent)
+        against it: zero close_position calls for a position the ladder
+        itself recorded as closed. Bounded retention so the registry cannot
+        grow without limit. Caller holds ``self._lock``."""
+        now = self._time_fn()
+        key = (str(position_id), int(rung_index))
+        # Prune expired entries (bounded registry).
+        for stale in [k for k, ts in self._cancelled_slice_leg_ts.items()
+                      if (now - ts) > self._cancelled_leg_retention_s]:
+            self._cancelled_slice_legs.discard(stale)
+            self._cancelled_slice_leg_ts.pop(stale, None)
+        self._cancelled_slice_legs.add(key)
+        self._cancelled_slice_leg_ts[key] = now
+        logger.info(
+            "ladder %s: pending rung %d slice close (%.4f) CANCELLED — "
+            "position closed broker-side externally; no close_position "
+            "will be issued for it (%s)",
+            position_id, rung_index + 1, volume, source,
+        )
+        self._telemetry({
+            "event": "pending_slice_close_cancelled",
+            "position_id": position_id,
+            "rung": rung_index + 1,
+            "volume": volume,
+            "source": source,
+        })
+
+    def _slice_leg_cancelled(self, position_id: str, rung_index: int) -> bool:
+        """Card ee800b5a: is this (position, rung) leg cancelled? Prunes
+        expired entries first. NOT holding the lock — set ops are atomic
+        enough for this read (worst case a one-tick-late expiry)."""
+        key = (str(position_id), int(rung_index))
+        if key not in self._cancelled_slice_legs:
+            return False
+        ts = self._cancelled_slice_leg_ts.get(key)
+        if ts is not None and (self._time_fn() - ts) > self._cancelled_leg_retention_s:
+            self._cancelled_slice_legs.discard(key)
+            self._cancelled_slice_leg_ts.pop(key, None)
+            return False
+        return True
 
     def _confirm_pending_slice(
         self, state: LadderState, live_vol: float | None, *, source: str
@@ -1444,6 +1510,29 @@ class LadderController:
 
         order = evaluate_rung(self.config, state, bid, ask)
         if order is None:
+            return None
+
+        # Card ee800b5a: a CANCELLED leg (position recorded closed
+        # broker-side externally while the slice was in flight) must never
+        # produce a close_position call — not on a re-fire after a
+        # stale-clear, not on any later drive of a restored state. Roll the
+        # leg back without sending: rung stays unfired for ledger honesty,
+        # but the send is hard-blocked (zero close_position IPC).
+        if self._slice_leg_cancelled(order.position_id, order.rung_index):
+            state.pending_slice = None
+            self._persist()
+            logger.info(
+                "ladder %s: rung %d slice send BLOCKED — leg cancelled "
+                "(position recorded closed broker-side; no close_position "
+                "issued)",
+                state.position_id, order.rung_index + 1,
+            )
+            self._telemetry({
+                "event": "slice_send_blocked_cancelled",
+                "position_id": state.position_id,
+                "rung": order.rung_index + 1,
+                "volume": order.volume,
+            })
             return None
 
         # Card 68254338: persist the pending leg BEFORE sending the close
