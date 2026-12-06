@@ -1,0 +1,102 @@
+=== ver_ctrader_dir :: tests/unit/ctrader/__init__.py tests/unit/ctrader/test_amend_sl_tp.py tests/unit/ctrader/test_close_position_conversion.py tests/unit/ctrader/test_eval_gate_timeframe.py tests/unit/ctrader/test_execution_event_race.py tests/unit/ctrader/test_forward_test_broker_transport.py tests/unit/ctrader/test_forward_test_confidence_gate.py tests/unit/ctrader/test_forward_test_flag_persistence.py tests/unit/ctrader/test_integration_design.py tests/unit/ctrader/test_killswitch_query_scope.py tests/unit/ctrader/test_ladder_external_close_cancel.py tests/unit/ctrader/test_live_adapter_pairing.py tests/unit/ctrader/test_market_hours.py tests/unit/ctrader/test_neutral_signal_guard.py tests/unit/ctrader/test_new_order_timeout_indeterminate.py tests/unit/ctrader/test_position_tp_levels.py tests/unit/ctrader/test_preemptive_reconnect_guard.py tests/unit/ctrader/test_spot_feed_validation_seams.py tests/unit/ctrader/test_stats_fail_reset.py tests/unit/ctrader/test_symbol_info.py tests/unit/ctrader/test_timeout_race_errorcode.py tests/unit/ctrader/test_tp_sl_submission.py tests/unit/ctrader/test_trendbar_scaling.py tests/unit/ctrader/test_volume_calculator.py tests/unit/core/test_sweep_runner.py ===
+==> Running scope: single-file (25 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: tsubaki)
+cpu_guard: scope cpuguard-tsubaki-182447.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+........................................................................ [ 34%]
+........................................................................ [ 68%]
+.................................................................        [100%]
+WARNING: 6 broker thread(s) still alive at session finish (parked daemon leak — card c4c2fbd0 signature): broker-reconcile, broker-reconcile, broker-reconcile, broker-reconcile, broker-reconcile, broker-reconcile
+
+=============================== warnings summary ===============================
+tests/unit/ctrader/test_execution_event_race.py: 11 warnings
+tests/unit/ctrader/test_new_order_timeout_indeterminate.py: 10 warnings
+tests/unit/ctrader/test_preemptive_reconnect_guard.py: 4 warnings
+tests/unit/ctrader/test_timeout_race_errorcode.py: 4 warnings
+tests/unit/ctrader/test_tp_sl_submission.py: 11 warnings
+  <string>:12: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+
+tests/unit/ctrader/test_execution_event_race.py::TestTerminalOnlyStateMachine::test_filled_after_accept_fires_on_order_filled_once_with_filled_price
+tests/unit/ctrader/test_execution_event_race.py::TestTerminalOnlyStateMachine::test_double_filled_re_emission_dedupes_callback
+tests/unit/ctrader/test_execution_event_race.py::TestLateFillRegistryUpgrade::test_late_filled_upgrade_fires_on_order_filled_once
+  /home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/ctrader/../../../src/forex_bot/adapters/ctrader/open_api_spot_feed.py:2396: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    order.filled_at = datetime.utcnow()
+
+tests/unit/ctrader/test_position_tp_levels.py: 12 warnings
+  <string>:13: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+
+tests/unit/ctrader/test_tp_sl_submission.py: 11 warnings
+  /home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/ctrader/test_tp_sl_submission.py:105: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    filled_at=datetime.utcnow(),
+
+tests/unit/ctrader/test_tp_sl_submission.py: 11 warnings
+  /home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/ctrader/test_tp_sl_submission.py:123: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    opened_at=datetime.utcnow(),
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+209 passed, 2 deselected, 77 warnings in 60.90s (0:01:00)
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+Thread 0x0000708411ffb6c0 [broker-reconcil] (most recent call first):
+  File "/usr/lib/python3.14/threading.py", line 376 in wait
+  File "/usr/lib/python3.14/threading.py", line 671 in wait
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/ctrader/../../../src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545 in _reconcile_loop
+  File "/usr/lib/python3.14/threading.py", line 1025 in run
+  File "/usr/lib/python3.14/threading.py", line 1083 in _bootstrap_inner
+  File "/usr/lib/python3.14/threading.py", line 1045 in _bootstrap
+
+Thread 0x00007084127fc6c0 [broker-reconcil] (most recent call first):
+  File "/usr/lib/python3.14/threading.py", line 376 in wait
+  File "/usr/lib/python3.14/threading.py", line 671 in wait
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/ctrader/../../../src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545 in _reconcile_loop
+  File "/usr/lib/python3.14/threading.py", line 1025 in run
+  File "/usr/lib/python3.14/threading.py", line 1083 in _bootstrap_inner
+  File "/usr/lib/python3.14/threading.py", line 1045 in _bootstrap
+
+Thread 0x0000708412ffd6c0 [broker-reconcil] (most recent call first):
+  File "/usr/lib/python3.14/threading.py", line 376 in wait
+  File "/usr/lib/python3.14/threading.py", line 671 in wait
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/ctrader/../../../src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545 in _reconcile_loop
+  File "/usr/lib/python3.14/threading.py", line 1025 in run
+  File "/usr/lib/python3.14/threading.py", line 1083 in _bootstrap_inner
+  File "/usr/lib/python3.14/threading.py", line 1045 in _bootstrap
+
+Thread 0x00007084137fe6c0 [broker-reconcil] (most recent call first):
+  File "/usr/lib/python3.14/threading.py", line 376 in wait
+  File "/usr/lib/python3.14/threading.py", line 671 in wait
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/ctrader/../../../src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545 in _reconcile_loop
+  File "/usr/lib/python3.14/threading.py", line 1025 in run
+  File "/usr/lib/python3.14/threading.py", line 1083 in _bootstrap_inner
+  File "/usr/lib/python3.14/threading.py", line 1045 in _bootstrap
+
+Thread 0x0000708413fff6c0 [broker-reconcil] (most recent call first):
+  File "/usr/lib/python3.14/threading.py", line 376 in wait
+  File "/usr/lib/python3.14/threading.py", line 671 in wait
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/ctrader/../../../src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545 in _reconcile_loop
+  File "/usr/lib/python3.14/threading.py", line 1025 in run
+  File "/usr/lib/python3.14/threading.py", line 1083 in _bootstrap_inner
+  File "/usr/lib/python3.14/threading.py", line 1045 in _bootstrap
+
+Thread 0x0000708418a036c0 [broker-reconcil] (most recent call first):
+  File "/usr/lib/python3.14/threading.py", line 376 in wait
+  File "/usr/lib/python3.14/threading.py", line 671 in wait
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/tests/unit/ctrader/../../../src/forex_bot/adapters/ctrader/broker_feed_adapter.py", line 1545 in _reconcile_loop
+  File "/usr/lib/python3.14/threading.py", line 1025 in run
+  File "/usr/lib/python3.14/threading.py", line 1083 in _bootstrap_inner
+  File "/usr/lib/python3.14/threading.py", line 1045 in _bootstrap
+
+Current thread 0x0000708440158080 [pytest] (most recent call first):
+  File "/home/ava-agent/projects/Ayumi/wt/14fea817/tests/conftest.py", line 742 in pytest_sessionfinish
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_execution.py", line 147 in _multicall
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_manager.py", line 183 in _hookexec
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_caller.py", line 197 in __call__
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/main.py", line 368 in wrap_session
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/main.py", line 380 in pytest_cmdline_main
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_execution.py", line 147 in _multicall
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_manager.py", line 183 in _hookexec
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pluggy/_caller.py", line 197 in __call__
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/config/__init__.py", line 262 in _main
+  File "/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/_pytest/config/__init__.py", line 286 in _console_main
+  File "/home/ava-agent/projects/Ayumi/.venv/bin/pytest", line 6 in <module>
+EXIT_CODE=0
