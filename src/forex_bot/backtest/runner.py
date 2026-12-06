@@ -62,6 +62,7 @@ try:
 except ImportError:
     GridConfig = None  # type: ignore
 from backtest.hybrid_strategy import HybridConfig
+from core.pip import PipCalculator
 from quant.go_nogo_criteria import PerWindowCriteria
 
 RUNNER_PER_WINDOW = PerWindowCriteria(
@@ -550,6 +551,13 @@ def _run_window_backtest(
 ) -> BacktestMetrics:
     from backtest.ict_smc.models import ICTMarketState
 
+    # Card 21d36232: canonical symbol-aware pip sizing. ``pair`` is the
+    # instrument identifier on this path; the canonical lookup
+    # (``PipCalculator.pip_size`` -> ``utils.pip_value.pip_value_for_symbol``)
+    # decides the pip size instead of the inline price>=50 heuristic that
+    # mis-classifies XAUUSD (price ~2000 -> JPY 0.01 instead of gold 0.1).
+    _pip_symbol: str | None = pair or None
+
     if len(bars) < 30:
         return BacktestMetrics(
             starting_balance=starting_balance,
@@ -672,7 +680,7 @@ def _run_window_backtest(
                 hit_tp = True
 
             if hit_sl:
-                pip_val = 0.0001 if signal.entry_price < 50 else 0.01
+                pip_val = PipCalculator.pip_size(signal.entry_price, _pip_symbol)
                 exit_price = trade["sl"]
                 if round_trip_spread:
                     spread_exit = effective_spread * pip_val
@@ -710,7 +718,7 @@ def _run_window_backtest(
                 open_trades.remove(trade)
                 equity_curve.append(balance)
             elif hit_tp:
-                pip_val = 0.0001 if signal.entry_price < 50 else 0.01
+                pip_val = PipCalculator.pip_size(signal.entry_price, _pip_symbol)
                 exit_price = trade["tp1"]
                 if round_trip_spread:
                     spread_exit = effective_spread * pip_val
@@ -756,7 +764,7 @@ def _run_window_backtest(
         sl = signal.stop_loss
         tp1 = signal.take_profit_1 if signal.take_profit_1 else entry
 
-        pip_val = 0.0001 if entry < 50 else 0.01
+        pip_val = PipCalculator.pip_size(entry, _pip_symbol)
         spread_cost = effective_spread * pip_val
         if signal.direction.value == "long":
             entry += spread_cost
@@ -794,7 +802,7 @@ def _run_window_backtest(
         equity_curve.append(balance)
 
     for trade in open_trades:
-        pip_val = 0.0001 if trade["entry"] < 50 else 0.01
+        pip_val = PipCalculator.pip_size(trade["entry"], _pip_symbol)
         pips = 0.0
         commission_cost = commission_per_lot * trade["lots"]
         total_commission_cost += commission_cost

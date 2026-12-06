@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
+from core.pip import PipCalculator
+
 
 class SlippageModel(str, Enum):
     """Available slippage computation regimes."""
@@ -59,21 +61,19 @@ SESSION_LIQUIDITY_FACTOR: dict[str, float] = {
 DEFAULT_SESSION_FACTOR = 1.5
 
 
-def _pip_size_for_price(price: float) -> float:
-    """
-    Determine pip size from price magnitude.
+def _pip_size_for_price(price: float, symbol: str | None = None) -> float:
+    """Pip size in price units, delegating to the canonical source.
 
-    Mirrors the logic in backtest.types.ExecutionSimulator._get_pip_value:
+    Card 21d36232: when ``symbol`` is known the size is resolved by the
+    canonical symbol-aware lookup (``core.pip.PipCalculator.pip_size`` ->
+    ``utils.pip_value.pip_value_for_symbol``). Without a symbol the legacy
+    price-magnitude heuristic is kept as the documented fallback:
+
     - JPY pairs (price >= 50): pip = 0.01
     - Standard FX (price >= 1): pip = 0.0001
     - Crypto/other (price < 1): pip = 0.00000001
     """
-    if price >= 50:
-        return 0.01
-    elif price >= 1:
-        return 0.0001
-    else:
-        return 0.00000001
+    return PipCalculator.pip_size(price, symbol)
 
 
 @dataclass
