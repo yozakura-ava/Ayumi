@@ -92,7 +92,7 @@ jobs:
           fi
       - name: Run tests
         run: |
-          IGNORES="--ignore=tests/unit/backtest/test_close_path_fidelity.py --ignore=tests/unit/core/test_sweep_runner.py --ignore=tests/unit/forward_test/test_blend_position_close.py --ignore=tests/unit/risk/test_kill_switch_harness_isolation.py --ignore=tests/unit/test_blend_position_mapping_live.py --ignore=tests/unit/test_blend_runner_caller_contract.py --ignore=tests/unit/test_blend_runner_signal_id_contract.py --ignore=tests/unit/test_blend_runner_signal_stats_wiring.py --ignore=tests/unit/core/test_blend_optimizer.py"
+          IGNORES="--ignore=tests/unit/core/test_sweep_runner.py --ignore=tests/unit/forward_test/test_blend_position_close.py --ignore=tests/unit/risk/test_kill_switch_harness_isolation.py --ignore=tests/unit/test_blend_position_mapping_live.py --ignore=tests/unit/test_blend_runner_caller_contract.py --ignore=tests/unit/test_blend_runner_signal_id_contract.py --ignore=tests/unit/test_blend_runner_signal_stats_wiring.py --ignore=tests/unit/core/test_blend_optimizer.py"
           COMMON="-q --tb=line -p no:cacheprovider --timeout=300 --timeout-method=thread"
           if [ "${{ github.event_name }}" = "pull_request" ] && [ -f /tmp/test_selection.txt ] && ! grep -qx FULL /tmp/test_selection.txt; then
             # Selective PR run: changed tests + importing tests + core set.

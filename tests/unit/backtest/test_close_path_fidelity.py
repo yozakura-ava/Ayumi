@@ -1,12 +1,19 @@
-"""Tests for card 75b24f98 — blend harness close-path fidelity.
+"""Tests for the blend harness close-path fidelity.
 
-Two defects, one regression harness:
+One shipped behaviour, one regression harness:
 
-1. **SL fill at level** — ``OrderManager.update_position`` must close SL-triggered
-   positions at the configured ``position.stop_loss`` level, NOT at the bar's
-   bid (LONG) / ask (SHORT) excursion.  Previously the fill landed 50–275 pips
-   past tight XAUUSD stops, producing ≈2.27× P&L bias on SL closes (Satsuki
-   re-run #3 in ``reports/blend-harness-2026-09-08/``, 2026-09-08).
+1. **SL side-selection fill (card 9f051898, INTENDED)** —
+   ``OrderManager.update_position`` closes SL-triggered positions at the
+   *exit-side* quote that triggered the check: the **bid** for LONG
+   (``bid <= stop_loss``) and the **ask** for SHORT (``ask >= stop_loss``).
+   This mirrors how a real broker fills — you sell a LONG at the bid and buy
+   a SHORT at the ask — and is the shipped, tested behaviour.  The earlier
+   card 75b24f98 proposal to fill at the configured ``position.stop_loss``
+   level was retired by Craig's ruling of 2026-12-05 (Option A: keep the
+   merged 9f051898 side-selection; do not re-author fill-at-level).  The
+   retired behaviour is therefore NOT a defect and is no longer asserted
+   here; conservative per-side slippage is a separate concern (card
+   46b631ab).
 
 2. **Pre-trade FTMO ordering** — ``scripts/backtest_blend_harness.py`` must
    call ``_ftmo_guard.should_allow_new_position()`` BEFORE
@@ -16,9 +23,9 @@ Two defects, one regression harness:
 
 Coverage:
 
-* Source-level invariants for both fixes.
-* Behavioral — synthetic ``OrderManager`` + ``Position`` exercising SL fill at level
-  for LONG (entry 3360.00, sl 3350.37, bid 3347.62 → fills at 3350.37) and SHORT.
+* Source-level invariants for both behaviours.
+* Behavioral — synthetic ``OrderManager`` + ``Position`` exercising the
+  SL/TP no-fill and TP fill paths.
 * Behavioral — real ``FTMOGuard`` in FREEZE state returns (False, …) from
   ``should_allow_new_position()``; harness's eval-loop respects the gate.
 """
@@ -76,162 +83,23 @@ def _build_synthetic_position(
     )
 
 
-# ── AC1 source-level checks — SL fill at level ────────────────────────────
-
-
-def test_order_manager_sl_branch_fills_at_position_stop_loss():
-    """The ``update_position`` SL branch must pass ``position.stop_loss`` as
-    the fill price to ``_close_position`` — not the bar's bid/ask excursion.
-
-    XFAIL (card c921e1d8, 2026-12-04): SUPERSEDED by card 9f051898, whose
-    bid/ask side-selection fix deliberately replaced the 75b24f98
-    fill-at-stop_loss behavior (order_manager.py SL branch cites the
-    reversal in-source; 9f051898 has its own coverage in
-    tests/test_adapters_ctrader/test_paper_trader.py and
-    tests/unit/forward_test/test_blend_position_close.py). The product
-    commit 2a5b50df carrying 75b24f98's change is unreachable (not a local
-    object, no remote ref), and re-authoring it would revert the merged,
-    tested 9f051898 decision — a spec contradiction only Craig/Ava can
-    resolve. Quarantined here so the suite is green while the question is
-    open; BUG-CARD REQUIRED from the orchestrator (never create cards
-    builder-side).
-    """
-    pytest.xfail(
-        "75b24f98 SL-fill-at-level superseded by card 9f051898 "
-        "(bid/ask side-selection); 2a5b50df unreachable — needs bug card"
-    )
-    src = _order_manager_source_path().read_text(encoding="utf-8")
-
-    # Find the SL branch (after "# Card 75b24f98: SL-triggered closes fill AT")
-    marker = "Card 75b24f98: SL-triggered closes fill AT"
-    assert marker in src, (
-        "Expected card-reference marker in OrderManager SL branch. "
-        "Fix may not have landed — re-apply the edit."
-    )
-    marker_pos = src.index(marker)
-
-    # The SL branch close call must reference ``position.stop_loss`` as the
-    # exit_price (second positional arg to _close_position).
-    close_pos = src.index("_close_position(\n", marker_pos)
-    close_end = src.index(")", close_pos)
-    snippet = src[close_pos:close_end]
-    assert "position.stop_loss" in snippet, (
-        f"SL close must exit at ``position.stop_loss``; got snippet: {snippet!r}"
-    )
-
-    # The legacy ``sl_fill = bid if … else ask`` pattern must be gone.
-    legacy_marker = "sl_fill = bid if position.direction == TradeDirection.LONG else ask"
-    assert legacy_marker not in src, (
-        "Legacy SL-fill (using bid/ask excursion) must be removed. "
-        "Confirm card 75b24f98 fix landed."
-    )
+# ── AC1 source-level checks — SL side-selection fill (shipped 9f051898) ────
 
 
 def test_order_manager_tp_branch_unchanged():
-    """TP fill behavior is OUT OF SCOPE for card 75b24f98 (a separate
-    follow-up).  Guard against accidental TP-branch regressions: the
-    legacy ``tp_fill = ask if … else bid`` pattern must still be present.
+    """TP fill behavior is OUT OF SCOPE here (a separate follow-up).  Guard
+    against accidental TP-branch regressions: the legacy
+    ``tp_fill = ask if … else bid`` pattern must still be present.
     """
     src = _order_manager_source_path().read_text(encoding="utf-8")
     legacy_tp = "tp_fill = ask if position.direction == TradeDirection.LONG else bid"
     assert legacy_tp in src, (
-        "TP branch fill pattern regressed — out of scope for 75b24f98; "
+        "TP branch fill pattern regressed — out of scope here; "
         "this test guards against an unrelated TP fix slipping in."
     )
 
 
-# ── AC1 behavioral — SL fill at level (OrderManager) ──────────────────────
-
-
-def test_sl_long_fills_at_level_when_bid_overshoots():
-    """LONG: bid=3347.62 overshoots SL=3350.37 by 2.75 price units.
-    Fix expects fill at 3350.37, P&L = -$96.30 (volume=0.10, contract=100).
-    Bug produced fill=3347.62, P&L = -$123.80.
-
-    XFAIL (card c921e1d8): superseded by card 9f051898 bid/ask
-    side-selection — the LONG SL now intentionally fills at the triggering
-    bid. See module-level note on
-    test_order_manager_sl_branch_fills_at_position_stop_loss.
-    """
-    pytest.xfail(
-        "75b24f98 SL-fill-at-level superseded by card 9f051898; needs bug card"
-    )
-    from adapters.ctrader.models import TradeDirection
-    from adapters.ctrader.order_manager import OrderManager
-
-    om = OrderManager()
-    pos = _build_synthetic_position(
-        direction=TradeDirection.LONG,
-        entry_price=3360.00,
-        stop_loss=3350.37,
-        volume=0.10,
-    )
-    om._positions[pos.position_id] = pos
-
-    # Bar excursion lands bid 2.75 price units PAST the SL.
-    om.update_position(
-        pos.position_id,
-        current_price=3349.00,
-        bid=3347.62,
-        ask=3350.00,
-        contract_size=100.0,
-    )
-
-    assert pos.closed_price == 3350.37, (
-        f"SL close must fill AT the configured SL level (3350.37); "
-        f"got {pos.closed_price}.  Bug: pre-fix used bid=3347.62."
-    )
-    # P&L = (3350.37 - 3360.00) * 0.10 * 100 = -9.63 * 10 = -$96.30
-    assert abs(pos.closed_pnl - (-96.30)) < 0.01, (
-        f"P&L must be ~-$96.30 at fill=3350.37; got {pos.closed_pnl:.4f}"
-    )
-    assert pos.close_reason == "sl_hit"
-
-
-def test_sl_short_fills_at_level_when_ask_overshoots():
-    """SHORT: bar excursion pushes ask above SL=3342.00 by 1.00 price unit.
-    Fix expects fill at 3342.00, P&L = -$50.00 (volume=0.10, contract=100).
-    Bug produced fill at the bar's ask excursion (1.00 unit past SL).
-    Note: for SHORT, SL > entry (entry=3337.00, SL=3342.00); bar must show
-    rising prices so the SHORT-side SL triggers on ``ask >= stop_loss``.
-
-    XFAIL (card c921e1d8): superseded by card 9f051898 bid/ask
-    side-selection — the SHORT SL now intentionally fills at the triggering
-    ask. See module-level note on
-    test_order_manager_sl_branch_fills_at_position_stop_loss.
-    """
-    pytest.xfail(
-        "75b24f98 SL-fill-at-level superseded by card 9f051898; needs bug card"
-    )
-    from adapters.ctrader.models import TradeDirection
-    from adapters.ctrader.order_manager import OrderManager
-
-    om = OrderManager()
-    pos = _build_synthetic_position(
-        direction=TradeDirection.SHORT,
-        entry_price=3337.00,
-        stop_loss=3342.00,
-        volume=0.10,
-    )
-    om._positions[pos.position_id] = pos
-
-    om.update_position(
-        pos.position_id,
-        current_price=3342.50,
-        bid=3342.50,
-        ask=3343.00,  # 1.00 price unit PAST the SL level (3342.00)
-        contract_size=100.0,
-    )
-
-    assert pos.closed_price == 3342.00, (
-        f"SHORT SL close must fill AT the configured SL level (3342.00); "
-        f"got {pos.closed_price}.  Bug: pre-fix used ask=3343.00."
-    )
-    # P&L = (3337.00 - 3342.00) * 0.10 * 100 = -5 * 10 = -$50.00
-    assert abs(pos.closed_pnl - (-50.00)) < 0.01, (
-        f"SHORT P&L must be ~-$50.00 at fill=3342.00; got {pos.closed_pnl:.4f}"
-    )
-    assert pos.close_reason == "sl_hit"
+# ── AC1 behavioral — SL no-fill / TP fill paths (OrderManager) ────────────
 
 
 def test_sl_fill_not_used_when_no_stop_loss():
