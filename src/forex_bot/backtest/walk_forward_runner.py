@@ -163,6 +163,7 @@ def run_strategy_walk_forward(
     risk_sizer: ConfidencePositionSizer | None = None,
     embargo_bars: int = 0,
     fill_model_config: SlippageConfig | None = None,
+    symbol: str | None = None,
 ) -> WalkForwardResults:
     factory_params = len(inspect.signature(strategy_factory).parameters)
 
@@ -175,6 +176,11 @@ def run_strategy_walk_forward(
         pair=pair,
         min_confidence=min_confidence,
     )
+    # Card 69d44a16: plumb the instrument symbol into the engine config so the
+    # engine resolves the pip size via ``pip_value_for_symbol`` instead of the
+    # legacy price-magnitude heuristic. Falls back to ``pair`` (the instrument
+    # identifier used throughout the walk-forward layer) when not given.
+    config.symbol = symbol if symbol is not None else pair
     if fill_model_config is not None:
         # Replace semantics (mirrors EnhancedBacktestEngine._calculate_pnl):
         # the fill model supersedes the legacy flat slippage_pips charge;
@@ -339,6 +345,7 @@ def run_multi_strategy_walk_forward(
     commission_per_lot: float | None = None,
     min_confidence: float = 0.30,
     embargo_bars: int = 0,
+    symbol: str | None = None,
 ) -> WalkForwardResults:
     """Walk-forward with multiple strategies run independently, trades merged.
 
@@ -354,6 +361,9 @@ def run_multi_strategy_walk_forward(
         pair=pair,
         min_confidence=min_confidence,
     )
+    # Card 69d44a16: symbol-aware pip sizing in the engine (see
+    # ``run_strategy_walk_forward`` for the rationale).
+    config.symbol = symbol if symbol is not None else pair
 
     validator = WalkForwardValidator(
         data=bars,
@@ -503,6 +513,7 @@ def run_named_strategy_walk_forward(
     spread_pips: float | None = None,
     commission_per_lot: float | None = None,
     embargo_bars: int = 0,
+    symbol: str | None = None,
 ) -> WalkForwardResults:
     if strategy_name not in STRATEGY_REGISTRY:
         available = ", ".join(get_registered_strategies())
@@ -517,4 +528,5 @@ def run_named_strategy_walk_forward(
         spread_pips=spread_pips,
         commission_per_lot=commission_per_lot,
         embargo_bars=embargo_bars,
+        symbol=symbol,
     )

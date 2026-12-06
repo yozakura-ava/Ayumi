@@ -180,6 +180,11 @@ class BacktestConfig(_CoreBacktestConfig):
     position_sizing_config: Any = None
     # Optional slippage fill model (card 71e7b0b1). None = legacy flat slippage_pips.
     fill_model_config: "FillModelConfig | None" = None
+    # Instrument symbol for pip-size resolution (card 69d44a16). When set, the
+    # engine resolves the pip size via ``utils.pip_value.pip_value_for_symbol``
+    # (canonical symbol-aware lookup) instead of the legacy price-magnitude
+    # heuristic. ``None`` = unknown symbol -> legacy fallback.
+    symbol: str | None = None
 
     @property
     def units_per_lot(self) -> float:

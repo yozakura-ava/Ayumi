@@ -136,3 +136,8 @@ class SimulatedTrade:
     confidence_score: float = 0.0
     confluence_count: int = 0
     rationale: str = ""
+    # Instrument symbol this trade was opened on (card 69d44a16). Used by the
+    # engine to resolve the pip size via the canonical
+    # ``utils.pip_value.pip_value_for_symbol`` lookup instead of the legacy
+    # price-magnitude heuristic. ``None`` = unknown symbol -> legacy fallback.
+    symbol: str | None = None

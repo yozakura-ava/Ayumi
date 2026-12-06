@@ -21,9 +21,18 @@ class ProgressiveSLMixin:
             trade._sl_moved_to_be = False
             trade._sl_moved_to_tp1 = False
 
+    def _pip_size_for(self, trade: SimulatedTrade) -> float:
+        """Pip size for ``trade`` — symbol-aware (card 69d44a16).
+
+        Prefers the trade's own symbol, then the engine-level symbol from the
+        config, and finally falls back to the legacy price heuristic.
+        """
+        symbol = getattr(trade, "symbol", None) or getattr(self.config, "symbol", None)
+        return PipCalculator.pip_size(trade.entry_price, symbol)
+
     def _progressive_sl_update(self, trade: SimulatedTrade, bar: Bar) -> None:
         self._init_trade_tracking(trade)
-        pip_size = PipCalculator.pip_value(trade.entry_price)
+        pip_size = self._pip_size_for(trade)
 
         if trade.direction == TradeDirection.LONG:
             if bar.high >= trade.take_profit_2 and not trade._sl_moved_to_tp1:

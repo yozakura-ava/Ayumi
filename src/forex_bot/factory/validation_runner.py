@@ -410,6 +410,10 @@ class ValidationRunner:
                 spread_pips=spread.spread_pips,
                 commission_per_lot=spread.commission_per_lot_usd,
                 embargo_bars=wf_cfg.embargo_bars,
+                # Card 69d44a16: plumb the instrument symbol so the engine
+                # resolves the pip size via ``pip_value_for_symbol`` instead
+                # of the legacy price-magnitude heuristic.
+                symbol=candidate.pair,
             )
         except Exception as exc:  # noqa: BLE001 — runner is fault-tolerant by design
             logger.warning(
