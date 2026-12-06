@@ -120,6 +120,43 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write `text` to `path` ATOMICALLY (card 27bd5fcc).
+
+    Root-cause fix for the torn read that card 36dfebd0 only retried
+    around: `Path.write_text()` truncates then writes IN PLACE, so a
+    concurrent reader (the anchor-regression / recorded-input path, or a
+    parallel cycle) can observe a truncated or half-written JSON document
+    mid-write.
+
+    This writes to a temp file in the SAME directory (same filesystem, so
+    os.replace() is atomic), fsyncs the file, then os.replace()s it onto the
+    target path.  A reader therefore only ever sees the complete previous
+    document or the complete new one -- never a partial one.
+
+    Fail-loud: any I/O error propagates unchanged; the temp file is removed
+    on failure so no partial artifact is left behind, and the target file is
+    left untouched.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def _rr_floor_anchor() -> dict[str, Any]:
     """Anchor the Owner-owned R:R floor to its SOURCE LINE in the repo spec.
 
@@ -1593,7 +1630,9 @@ def main() -> int:
     }
     out = REPO_ROOT / args.out
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(review, indent=2) + "\n", encoding="utf-8")
+    # Atomic write (card 27bd5fcc): a concurrent reader must never observe a
+    # truncated review document.  Fail-loud: I/O errors propagate.
+    _atomic_write_text(out, json.dumps(review, indent=2) + "\n")
     market.close()
     print(f"[done] wrote {out} proposals={len(proposals)} inert_fails={len(inert_hits)}")
     return 0

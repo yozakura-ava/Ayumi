@@ -159,3 +159,88 @@ def test_read_duckdb_without_provenance_raises_loud(scratch_db, tmp_path):
     m.provenance = None
     with pytest.raises(sb.SnapshotError):
         m._read_duckdb("M15", M15_START, END)
+
+
+# ---------------------------------------------------------------------------
+# Atomic review-JSON write (card 27bd5fcc)
+# ---------------------------------------------------------------------------
+def test_atomic_write_text_never_exposes_partial_document(tmp_path):
+    """A concurrent reader during a write must NEVER observe invalid JSON.
+
+    Root-cause fix for the torn read that card 36dfebd0 only retried around:
+    the writer used Path.write_text() (truncate-then-write IN PLACE), so a
+    reader could see a half-written document.  This drives the real writer
+    helper with a large payload while a reader thread parses the target path
+    in a tight loop; every observed parse must succeed and every observed
+    document must be one of the complete payloads.
+    """
+    import json
+    import threading
+
+    target = tmp_path / "review.json"
+    payload_a = {"schema": "rsi_cycle_review_v2", "cycle_id": "A",
+                 "cells": {f"c{i}": {"x": "y" * 200} for i in range(2000)}}
+    payload_b = {"schema": "rsi_cycle_review_v2", "cycle_id": "B",
+                 "cells": {f"c{i}": {"x": "z" * 200} for i in range(2000)}}
+    text_a = json.dumps(payload_a, indent=2) + "\n"
+    text_b = json.dumps(payload_b, indent=2) + "\n"
+
+    # Seed the target so the reader always has something to open.
+    sb._atomic_write_text(target, text_a)
+
+    observed: list[str] = []
+    errors: list[str] = []
+    stop = threading.Event()
+
+    def reader() -> None:
+        while not stop.is_set():
+            try:
+                raw = target.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue
+            try:
+                doc = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                errors.append(f"torn read: {exc}")
+                return
+            observed.append(doc.get("cycle_id", "?"))
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        for _ in range(40):
+            sb._atomic_write_text(target, text_a)
+            sb._atomic_write_text(target, text_b)
+    finally:
+        stop.set()
+        t.join(timeout=10)
+
+    assert errors == [], errors
+    assert observed, "reader never observed the target (test is not exercising the write)"
+    assert set(observed) <= {"A", "B"}, f"reader observed a non-complete document: {set(observed)}"
+    # No temp files left behind.
+    assert [p.name for p in tmp_path.iterdir()] == [target.name]
+
+
+def test_atomic_write_text_fails_loud_and_leaves_target_intact(tmp_path, monkeypatch):
+    """An I/O error propagates (no silent partial write) and the previous
+    document on disk stays intact."""
+    target = tmp_path / "review.json"
+    sb._atomic_write_text(target, '{"cycle_id": "old"}\n')
+
+    def boom(*_a, **_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sb.os, "replace", boom)
+    with pytest.raises(OSError):
+        sb._atomic_write_text(target, '{"cycle_id": "new"}\n')
+
+    assert target.read_text(encoding="utf-8") == '{"cycle_id": "old"}\n'
+    assert [p.name for p in tmp_path.iterdir()] == [target.name]
+
+
+def test_stageb_review_write_path_is_atomic():
+    """The stage-b runner writes the review JSON through the atomic helper."""
+    src = (REPO / "scripts" / "rsi_cycle_runner_stageb.py").read_text(encoding="utf-8")
+    assert "out.write_text(" not in src, "review JSON must not be written in place"
+    assert "_atomic_write_text(out," in src
