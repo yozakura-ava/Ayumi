@@ -9,7 +9,7 @@
 # Original spike pin: duckdb 1.5.4 (the version installed during the spike).
 
 # Aligned 2026-11-29 with requirements.txt (card f636b7b0): pinned to
-# duckdb==2.0.0 — teardown-safe on Python 3.14 uncapped; segfaults at
+# duckdb==2.0.1 — teardown-safe on Python 3.14 uncapped; segfaults at
 # interpreter teardown when RLIMIT_AS is capped during connect (external
 # ulimit -v gate wrapper). See tests/unit/test_duckdb_teardown.py.
-duckdb==2.0.0
+duckdb==2.0.1
