@@ -131,6 +131,38 @@ def test_seed_import_and_empty_seed(tmp_path, store):
         mod.seed_file(str(bad))
 
 
+def test_dry_run_seed_is_noop(tmp_path, store):
+    # card a85d60eb: --dry-run --seed must not append rows or write the watermark
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "export_deals_daily", os.path.join(REPO, "scripts", "ops", "export_deals_daily.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    f = tmp_path / "seed.jsonl"
+    f.write_text("\n".join(json.dumps(deal(i, 555, cpd=CLOSE)) for i in (1, 2)) + "\n")
+    store.append_deals(46877902, [deal(999, 555)])
+    store.set_watermark(46877902, 1796000000300, 1)
+    data_dir = store.data_dir
+
+    def snap():
+        import hashlib
+        h = hashlib.sha256()
+        for name in sorted(os.listdir(data_dir)):
+            p = os.path.join(data_dir, name)
+            if os.path.isfile(p):
+                h.update(name.encode())
+                h.update(open(p, "rb").read())
+        return h.hexdigest()
+
+    before = snap()
+    rc = mod.main(["--dry-run", "--seed", f"{f}:46877902", "--data-dir", data_dir])
+    assert rc == 0
+    after = snap()
+    assert before == after  # byte-identical store: zero appends, zero watermark writes
+    assert store.get_watermark(46877902) == 1796000000300
+    assert len(store.load_deals(46877902)) == 1
+
+
 def test_clipped_window_splits_then_fails_loud(tmp_path, monkeypatch):
     import importlib.util
     from datetime import datetime, timezone
