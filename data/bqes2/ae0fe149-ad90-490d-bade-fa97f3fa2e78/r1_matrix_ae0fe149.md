@@ -67,10 +67,30 @@ off a foreign quote.
 
 ## Cross-check against the card's cited example
 
-The card cites "ledger 308356352 vs broker 308356341". Broker export A
-(account 46877902) contains position 308356352 as a USDJPY position around
-160.969, and export B (account 49738376) contains 308356341 — a DIFFERENT
-position on a DIFFERENT broker account. Comparing the ledger against export B
+The card cites "ledger 308356352 vs broker 308356341". Position 308356352 is
+confirmed as a real USDJPY position on **account A (46877902)** by the watch
+export `/tmp/ladder-deals/watch-20261204T0107/ctrader_deals_46877902_20261204T010854Z.jsonl`
+(header: `"account_id":46877902,"from_utc":"2026-12-04T00:35:00+00:00","to_utc":"2026-12-04T01:08:54.609000+00:00","count":5,"pages":1`) —
+NOT by multiday-a, which despite declaring a window from 2026-12-03T21:30:00Z
+(count 101, pages 2) has no row before deal 347588094 created_ms 1796380227942
+(2026-12-04T11:23:47Z), i.e. it is truncated relative to its own declared
+window and contains zero rows for 308356352.
+
+The watch export's four 308356352 deals: 347453557 BUY 160.969 volume 7700000
+(0.77 lots, close_position_detail null — the fill); 347453565 SELL 160.972
+closed_volume 3800000 gross_profit 71; 347453582 SELL 160.972 closed_volume
+1900000 gross_profit 35; 347453895 SELL 160.967 closed_volume 2000000
+gross_profit −25.
+
+Slice-volume correspondence with the live ledger row `close:308356352`
+(USDJPY, entry 160.9685): the ledger's `ladder_rungs` record `volume_closed`
+0.38 and 0.19 — exactly the broker's closed_volume 3800000 (0.38 lots) and
+1900000 (0.19 lots). The ledger's rung attribution and its position_id are
+both correct for account A.
+
+Export B (account 49738376) contains 308356341 — the same-second, same-strategy
+trade on a DIFFERENT broker account. Comparing the ledger against export B
 yields an apparent mismatch that is an artifact of comparing across accounts,
-not evidence of a wrong id. See the AC2 diagnostic in the handoff for the
-account-identity finding.
+not evidence of a wrong id. This makes the missing account-identity column the
+PRIMARY AC2 defect (a reader joining against the wrong account's export sees a
+phantom mismatch). See the AC2 diagnostic in the handoff.
