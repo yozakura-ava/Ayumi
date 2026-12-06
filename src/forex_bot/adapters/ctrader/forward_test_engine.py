@@ -660,6 +660,15 @@ class ForwardTestEngine:
         # constructor arg on PositionMonitor.
         self._slot_tracker = slot_tracker
         self._running = False
+        # Card 5e9afde7 (b): stop() teardown flags. ``_ever_started`` keeps
+        # stop() a no-op for never-started engines (previous behavior);
+        # ``_stopped`` keeps it idempotent while ALLOWING the full teardown
+        # (bar finalization + final heartbeat) when the engine stopped
+        # ITSELF (rotation / circuit-breaker) — those paths set _running=False
+        # from the health-monitor thread and rely on the launcher to run
+        # stop(), which previously early-returned and skipped teardown.
+        self._ever_started = False
+        self._stopped = False
         self._lock = threading.RLock()
         self._eval_semaphore = threading.Semaphore(1)
 
@@ -1322,6 +1331,7 @@ class ForwardTestEngine:
             self._sync_broker_balance()
 
         self._running = True
+        self._ever_started = True
         self._start_time = datetime.now(timezone.utc)
         # Card 7d3b535d: monotonic-start anchor for proactive 24h session
         # rotation. Must be set AFTER the feed bring-up succeeds so we
@@ -1416,9 +1426,19 @@ class ForwardTestEngine:
         )
 
     def stop(self):
-        if not self._running:
+        # Card 5e9afde7 (b): run the FULL teardown for self-stopped engines
+        # (rotation / circuit-breaker set _running=False from the health
+        # monitor thread to avoid the self-join deadlock and rely on the
+        # LAUNCHER to call stop() here — bar finalization + the final
+        # engine_running=False heartbeat must still happen). Never-started
+        # engines and double stops remain no-ops via the flags below.
+        # getattr defaults keep bare ``__new__`` fixtures (sigterm-seam
+        # tests) on the previous contract: a not-running engine no-ops.
+        stopped = getattr(self, "_stopped", False)
+        ever_started = getattr(self, "_ever_started", self._running)
+        if stopped or not ever_started:
             return
-
+        self._stopped = True
         self._running = False
         self._stop_health_monitor.set()
 
@@ -5765,8 +5785,12 @@ class ForwardTestEngine:
                             self._config.proactive_rotation_sec,
                         )
                         self._running = False
-                        # Set the stop event so the while-loop exits and
-                        # the launcher main loop sees is_running=False.
+                        # Set the stop event so the health loop exits. Card
+                        # 5e9afde7 (b): the LAUNCHER now polls is_running and
+                        # exits the process so systemd auto-restarts it, and
+                        # its stop() call runs the full teardown (bars +
+                        # final heartbeat) — set from this thread directly to
+                        # avoid the self-join deadlock in stop().
                         self._stop_health_monitor.set()
                         return
                 self._update_health()
