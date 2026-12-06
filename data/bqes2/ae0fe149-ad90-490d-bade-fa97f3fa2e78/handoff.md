@@ -5,7 +5,8 @@
 - Worktree: `/home/ava-agent/projects/Ayumi/wt/ae0fe149-ledger-rscale`
 - Base SHA: `a2f78b12c04dab94592bc7e6d96e0e3897d49b05`
 - Commit 1 (fix): `de1481d9c96d1fa1938717ad435042176180f064`
-- Commit 2 (handoff): `SH2_PLACEHOLDER`
+- Commit 2 (handoff): `55816e0e89d9d46b62b727065bedc4b379bd4589`
+- Commit 3 (review + correction — R1 matrix fix, ledger-inversion evidence, AC2 close-path safety review): made AFTER this line was written, so its SHA is not embeddable here; it is the branch tip of `build/ae0fe149-ledger-rscale` and is findable via `git log --grep 'correct R1 matrix'`
 
 ## AC status
 
@@ -26,13 +27,31 @@
 
 Fix: `_ladder_on_tick` builds the quote map keyed by `_ladder_symbol_key(symbol)` — only positions whose registered symbol matches the tick symbol are driven; positions with no registered symbol are skipped **fail-closed + logged** (`NO registered symbol` warning). XAUUSD geometry unchanged to 1e-9.
 
-## R1 matrix (pre-fix live-ledger values)
+## R1 matrix (pre-fix live-ledger values, CORRECTED)
 
-| pid | symbol | recorded r_multiple | implied fill | sane? |
-|-----|--------|--------------------|--------------|-------|
-| 308356352 | USDJPY | 35899.015 | 3750.870 | BROKEN (XAUUSD-scale quote) |
-| 308506154 | GBPUSD | 159770.155 / 3653955.155 | 3655.25 / 2760.031 | BROKEN (XAUUSD-scale quote) |
-| 308652635 / 308661445 | XAUUSD | within 0.05R of broker money-R | — | SANE (unchanged by fix) |
+Correction (review pass): the first version of this table mislabelled
+308652635 / 308661445 as XAUUSD and "SANE". Both are USDJPY positions and
+both are BROKEN pre-fix — their recorded rung R values invert (via each
+position's own risk_dist) to foreign-symbol prices. The genuinely sane rows
+are the XAUUSD positions, whose rungs invert to their own symbol's range.
+
+| pid | symbol | side | entry | SL | risk_dist | recorded r_multiple | implied fill | verdict |
+|-----|--------|------|-------|----|-----------|--------------------|--------------|--------|
+| 308356352 | USDJPY | | 160.9685 | 160.8685 | 0.1 | 35899.015 | 3750.870 | BROKEN (XAUUSD-scale quote) |
+| 308506154 | GBPUSD | | 1.294845 | 1.293845 | 0.001 | 159770.155 / 3653955.155 | 3655.25 / 2760.031 | BROKEN (XAUUSD-scale quote) |
+| 308652635 | USDJPY | long | 160.6995 | 160.5995 | 0.1 | 36170.305 / 36168.005 | 3777.73 / 3777.50 | BROKEN (XAUUSD-scale quote) — see note |
+| 308661445 | USDJPY | short | 160.5845 | 160.6845 | 0.1 | 1595.0141 / 1595.0140 | 1.08309 / 1.08310 | BROKEN (EURUSD-scale quote) — see note |
+| 308644613 | XAUUSD | long | 3783.625 | 3780.625 | 3.0 | 1.065 | 3786.82 | SANE (own-symbol quote) |
+| 308585474 | XAUUSD | long | 3755.02 | 3752.02 | 3.0 | 1.0433 | 3758.15 | SANE (own-symbol quote) |
+| 308670034 | XAUUSD | long | 3790.06 | 3787.06 | 3.0 | 1.0233 | 3793.13 | SANE (own-symbol quote) |
+
+Note on 308652635 / 308661445: these are also the R4 **replay-proof rows** —
+the R4 table below shows their POST-FIX replayed R agreeing with broker
+money-R within 0.05R. That agreement is the FIXED-code value for a BROKEN
+pre-fix ledger row, which is precisely why those rows appear in the replay
+table: the replay demonstrates the correction for rows the live ledger
+garbled. All numbers above read first-hand from the live ledger (READ-ONLY)
+and cross-checked against `/tmp/ladder-deals/multiday-a/ctrader_deals_46877902_20261206T140515Z.jsonl` where the export window covers the row.
 
 ## Targeted test command and output
 
@@ -73,6 +92,17 @@ Output (summary): `SUMMARY: 6/6 rows agreed within 0.05R (>=3 PASS)`
  308661445  USDJPY   1        0.179     0.034             0.179   0.000  OK
  308661445  USDJPY   2       -0.030    -0.173            -0.030   0.000  OK
 ```
+
+## Independent first-hand derivation (orchestrator artifact)
+
+The orchestrator independently derived the same conclusion directly from the
+live ledger: `data/bqes2/ae0fe149-ad90-490d-bade-fa97f3fa2e78/r1_matrix_ae0fe149.md`
+(committed with this correction). It inverts each close row's recorded
+`r_multiple` against the position's OWN `risk_dist = |entry − SL|` to recover
+the price actually used: the FX rungs invert to EURUSD-scale (~1.083) or
+XAUUSD-scale (~3764–3778) prices, while the XAUUSD rungs invert to their own
+symbol's range — and the foreign scale VARIES row by row, the signature of a
+quote-routing fan-out rather than a fixed unit error.
 
 ## A1–A4 diagnostic (AC2 decisive)
 
