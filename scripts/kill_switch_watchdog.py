@@ -10,8 +10,9 @@ Usage::
         --heartbeat-file data/heartbeat_trading.json \\
         --check-interval 5
 
-Market-hours aware: skips stale-heartbeat triggers on weekends
-(Fri 21:55 UTC – Sun 21:00 UTC).
+Market-hours aware: skips stale-heartbeat triggers while the shared
+market-hours module reports the market closed (Fri 17:00 America/New_York
+through Sun 17:00 America/New_York, no Monday close — card 3ba17325).
 """
 
 import argparse
@@ -27,6 +28,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src" / "forex_bot"))
 
 from adapters.ctrader.kill_switch import KillSwitchManager
+from adapters.ctrader.market_hours import is_forex_market_closed
 
 logger = logging.getLogger("ayumi.kill_switch_watchdog")
 
@@ -35,44 +37,6 @@ logger = logging.getLogger("ayumi.kill_switch_watchdog")
 DEFAULT_HEARTBEAT_FILE = "data/heartbeat_trading.json"
 DEFAULT_CHECK_INTERVAL = 5  # seconds
 DEFAULT_STALE_THRESHOLD = 30  # seconds — heartbeat older than this during market hours = kill
-
-_WEEKEND_CLOSE_HOUR_UTC = 21
-_WEEKEND_CLOSE_MINUTE_UTC = 55
-_WEEKEND_OPEN_HOUR_UTC = 21
-
-
-def _is_forex_market_closed(now: datetime | None = None) -> bool:
-    """Check if the forex market is closed (weekend).
-
-    Weekend: Friday 21:55 UTC – Sunday 21:00 UTC.
-    """
-    if now is None:
-        now = datetime.now(timezone.utc)
-    today = now.weekday()
-
-    # Friday — closes at 21:55 UTC
-    if today == 4:  # Friday
-        if now.hour > _WEEKEND_CLOSE_HOUR_UTC:
-            return True
-        if now.hour == _WEEKEND_CLOSE_HOUR_UTC and now.minute >= _WEEKEND_CLOSE_MINUTE_UTC:
-            return True
-
-    # Saturday — fully closed
-    if today == 5:
-        return True
-
-    # Sunday — opens at 21:00 UTC
-    if today == 6:
-        if now.hour < _WEEKEND_OPEN_HOUR_UTC:
-            return True
-        return False
-
-    # Monday before 21:00 UTC — still closed (some brokers)
-    if today == 0 and now.hour < _WEEKEND_OPEN_HOUR_UTC:
-        return True
-
-    return False
-
 
 def _read_heartbeat(filepath: str) -> dict | None:
     """Read and parse the heartbeat file.
@@ -143,8 +107,8 @@ class KillSwitchWatchdog:
         """
         now = datetime.now(timezone.utc)
 
-        # Skip during market closure
-        if _is_forex_market_closed(now):
+        # Skip during market closure (shared module — card 3ba17325)
+        if is_forex_market_closed(now):
             logger.debug("Market closed — skipping heartbeat check")
             return True
 

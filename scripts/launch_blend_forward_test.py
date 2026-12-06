@@ -57,7 +57,7 @@ import numpy as np
 from adapters.ctrader.forward_test_engine import (  # noqa: I001
     ForwardTestConfig,
     ForwardTestEngine,
-    _is_forex_market_closed,
+    is_forex_market_closed,
 )
 from adapters.ctrader.models import CTraderTradeSignal, cTraderCredentials
 from adapters.ctrader.risk_guard import FTMOConfig
@@ -2312,7 +2312,7 @@ def write_forward_test_health_json(engine: ForwardTestEngine) -> None:
             "closed_trades_live": closed_trades_live,
             "last_tick_time": health.last_tick_at.isoformat() if health.last_tick_at else None,
             "connection_state": connection_state,
-            "market_closed": _is_forex_market_closed(),
+            "market_closed": is_forex_market_closed(),
             "updated_at": datetime.now(timezone.utc).isoformat(),
             # Card 080094ef: restart observability surface (was missing
             # pre-card; only "previous_pid"+"rotation_kind" existed).
@@ -3280,7 +3280,7 @@ def main():
                                 engine.health.bars_built,
                                 _total_bars_all,
                             )
-                        elif _is_forex_market_closed():
+                        elif is_forex_market_closed():
                             logger.info(
                                 "[B5 Pipeline] Market closed — ticks=%d bars_total=%d (idle, expected)",
                                 h.get("ticks_received", 0),
