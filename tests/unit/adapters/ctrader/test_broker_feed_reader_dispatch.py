@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import threading
 import time
-import weakref
 
 import pytest
 
@@ -29,14 +28,14 @@ from adapters.ctrader.broker_feed_adapter import BrokerSpotFeed
 from adapters.ctrader.models import OrderStatus
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOATradeSide
 
-# Feeds created by make_feed(), tracked so the autouse
-# teardown below can close them even when an assertion fails mid-test
-# (card c4c2fbd0: un-stopped feeds leak the broker-reconcile thread parked on
-# _reconcile_stop.wait at broker_feed_adapter.py:1498 and the idle
-# broker-order-submit executor workers; enough leaked feeds poisoned the
-# full tests/unit run). Weakrefs so already-closed feeds drop out naturally.
-
-_LIVE_FEEDS: list[weakref.ReferenceType] = []
+# Feeds created by make_feed() are tracked on the SHARED registry in
+# tests/conftest.py (card a30e15de hoist of the card c4c2fbd0 seam) so the
+# autouse ``_bounded_broker_feed_teardown`` defined there closes them even
+# when an assertion fails mid-test (un-stopped feeds leak the
+# broker-reconcile thread parked on _reconcile_stop.wait at
+# broker_feed_adapter.py:1498 and the idle broker-order-submit executor
+# workers). Weakrefs so already-closed feeds drop out naturally.
+from tests.conftest import _LIVE_FEEDS
 
 
 class FakeFeedClient:
@@ -77,35 +76,9 @@ def make_feed():
     return feed, client
 
 
-@pytest.fixture(autouse=True)
-def _bounded_broker_feed_teardown():
-    """Card c4c2fbd0 test isolation: close every feed this test created,
-    even when the test fails before its inline feed.stop()/close().
-
-    close() is bounded by construction (reconcile join timeout=3s,
-    executor shutdown with cancel_futures), so this teardown can never
-    reproduce the original unbounded hang. If a reconcile thread is
-    STILL alive after close, dump all thread stacks and fail loudly
-    instead of leaving a parked daemon behind for the next test.
-    """
-    yield
-    while _LIVE_FEEDS:
-        ref = _LIVE_FEEDS.pop()
-        feed = ref()
-        if feed is None:
-            continue
-        feed.close()
-        thread = feed._reconcile_thread
-        if thread is not None and thread.is_alive():
-            import faulthandler
-            import sys
-
-            faulthandler.dump_traceback(file=sys.stderr)
-            raise AssertionError(
-                f"broker-reconcile thread {thread.name!r} still alive after "
-                "bounded feed.close() — leaked sweep thread would park the "
-                "suite on _reconcile_stop.wait (broker_feed_adapter.py:1498)"
-            )
+# (autouse ``_bounded_broker_feed_teardown`` now lives in tests/conftest.py
+# — card a30e15de hoist — and closes every feed registered on the shared
+# _LIVE_FEEDS registry above.)
 
 
 def _make_open_order(feed, client):
