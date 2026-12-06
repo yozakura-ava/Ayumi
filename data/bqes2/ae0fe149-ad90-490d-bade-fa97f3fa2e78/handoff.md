@@ -6,7 +6,8 @@
 - Base SHA: `a2f78b12c04dab94592bc7e6d96e0e3897d49b05`
 - Commit 1 (fix): `de1481d9c96d1fa1938717ad435042176180f064`
 - Commit 2 (handoff): `55816e0e89d9d46b62b727065bedc4b379bd4589`
-- Commit 3 (review + correction — R1 matrix fix, ledger-inversion evidence, AC2 close-path safety review): made AFTER this line was written, so its SHA is not embeddable here; it is the branch tip of `build/ae0fe149-ledger-rscale` and is findable via `git log --grep 'correct R1 matrix'`
+- Commit 3 (review pass — R1 matrix correction, ledger-inversion evidence, AC2 close-path safety review): `6fab02e3f18ca6ba5cf5d07215688c8ecfc40ea1`
+- Commit 4 (AC2 finding correction — 308356352 confirmed a real account-A position; multiday-a truncation finding): `736f8a3560a01641ff9f8777072911d760e9f502`
 
 ## AC status
 
