@@ -94,6 +94,21 @@ def _write_journal(fills_dir: Path, rows: list[dict]) -> None:
 # ── mocks ──────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_fills_search(tmp_path, monkeypatch):
+    """Isolate the fills-journal search from the HOST (card d26c62ce rework).
+
+    ``find_fills_dir`` prefers the live systemd SERVICES_ROOT journal over
+    the repo-local one; on the dev host that journal exists, so these tests
+    silently aggregated the live service's fills (observed 2026-12-06:
+    4 pre-existing failures on pristine base 3f710d02). Point SERVICES_ROOT
+    and the env override at the tmp tree so only the fixture journal counts.
+    """
+    monkeypatch.setattr(drs, "SERVICES_ROOT", tmp_path / "no-services-root")
+    monkeypatch.delenv("AYUMI_DEMO_TRADE_LOGS", raising=False)
+
+
+
 class BrokerConnected:
     def __init__(self, socket_path=None):
         self.socket_path = socket_path
@@ -176,12 +191,13 @@ def make_tree(tmp_path, *, roster=True, ame=True, probe="ok", fills=False):
         _write_journal(
             repo / "logs" / "wave5_demo_paper",
             [
-                # 23:0xZ = 18:0x EST — AFTER the 17:00 Toronto reset, so these
-                # land on NOW's trading day (2026-11-26).
-                _row("2026-11-26T23:00:00+00:00", "50.0", "closed", "kz-adx-m5-usdjpy-47"),
-                _row("2026-11-26T23:05:00+00:00", "-30.0", "closed", "kz-adx-m5-usdjpy-47"),
-                _row("2026-11-26T23:10:00+00:00", "20.0", "closed", "dc-rsi-m5-eurusd-11"),
-                _row("2026-11-26T23:15:00+00:00", "", "open", "dc-rsi-m5-eurusd-11"),
+                # 20:0xZ = 21:0x CET — inside NOW's Prague trading day
+                # (2026-11-26; midnight CE(S)T boundary, owner ruling
+                # 2026-12-06, card d26c62ce).
+                _row("2026-11-26T20:00:00+00:00", "50.0", "closed", "kz-adx-m5-usdjpy-47"),
+                _row("2026-11-26T20:05:00+00:00", "-30.0", "closed", "kz-adx-m5-usdjpy-47"),
+                _row("2026-11-26T20:10:00+00:00", "20.0", "closed", "dc-rsi-m5-eurusd-11"),
+                _row("2026-11-26T20:15:00+00:00", "", "open", "dc-rsi-m5-eurusd-11"),
             ],
         )
     return repo, broker_root
@@ -216,7 +232,7 @@ def test_healthy_mock_state_exit_zero(tmp_path, monkeypatch):
               if r["strategy_id"] == "kz-adx-m5-usdjpy-47")
     assert kz == {"strategy_id": "kz-adx-m5-usdjpy-47", "fills": 2, "closed": 2,
                   "wins": 1, "losses": 1, "pnl": 20.0}
-    # daily DD: trading-day 2026-11-26 (22:00Z = 17:00+ ET) → pnl 40.0, no breach
+    # daily DD: trading-day 2026-11-26 (Prague calendar date) → pnl 40.0, no breach
     assert report["daily_dd"]["available"] is True
     assert report["daily_dd"]["daily_realized_pnl"] == 40.0
     assert report["daily_dd"]["daily_dd_breach"] is False
@@ -367,14 +383,15 @@ def test_daily_dd_trading_day_window_and_breaches(tmp_path, monkeypatch):
     patch_unit(monkeypatch, "active", "running")
     # 5 closed trades today, pnl -350 → daily DD 3.5% > 3% limit AND 5 > 4 trades
     rows = [
-        _row("2026-11-26T23:00:00+00:00", "-70.0", "closed", "s1"),
-        _row("2026-11-26T23:01:00+00:00", "-70.0", "closed", "s1"),
-        _row("2026-11-26T23:02:00+00:00", "-70.0", "closed", "s1"),
-        _row("2026-11-26T23:03:00+00:00", "-70.0", "closed", "s2"),
-        _row("2026-11-26T23:04:00+00:00", "-70.0", "closed", "s2"),
-        # 21:00Z = 16:00 EST — BEFORE the reset → previous trading day
-        # (2026-11-25); must NOT count into today's daily DD
-        _row("2026-11-25T21:00:00+00:00", "-5000.0", "closed", "s1"),
+        _row("2026-11-26T20:00:00+00:00", "-70.0", "closed", "s1"),
+        _row("2026-11-26T20:01:00+00:00", "-70.0", "closed", "s1"),
+        _row("2026-11-26T20:02:00+00:00", "-70.0", "closed", "s1"),
+        _row("2026-11-26T20:03:00+00:00", "-70.0", "closed", "s2"),
+        _row("2026-11-26T20:04:00+00:00", "-70.0", "closed", "s2"),
+        # 20:00Z Nov 25 = 21:00 CET Nov 25 — previous Prague trading day
+        # (2026-11-25; rolls at midnight CE(S)T = 23:00Z); must NOT count
+        # into today's daily DD
+        _row("2026-11-25T20:00:00+00:00", "-5000.0", "closed", "s1"),
     ]
     _write_journal(repo / "logs" / "wave5_demo_paper", rows)
 

@@ -3,7 +3,8 @@
 Implements three core FTMO protections:
 
 1. **Daily loss limit** — freeze trading when daily loss reaches 4% of
-   starting balance.  Resets at 00:00 America/Toronto.
+   starting balance.  Resets at midnight Europe/Prague (owner ruling
+   2026-12-06, card d26c62ce).
 2. **Max concurrent positions** — reject new positions beyond 3.
 3. **Drawdown breaker** — reduce new position size by 50% at 8% drawdown,
    freeze all trading at 9% drawdown.
@@ -48,28 +49,15 @@ _CHALLENGE_DAILY_LOSS_PCT: dict[ChallengeType, float] = {
     "2-step": 5.0,
 }
 
-# ── Trading-day timezone helpers ─────────────────────────────────────────────
+# ── Trading-day boundary (canonical: risk.trading_day) ──────────────────────
 
-# Per Owner decision (Jul 17, 2026): both engine and risk guard reset at
-# 00:00 America/Toronto (midnight Eastern).  DST is handled automatically
-# by ZoneInfo.
-_TRADING_TZ = ZoneInfo("America/Toronto")
-
-
-def _trading_date(now: Optional[datetime] = None) -> str:
-    """Return the current America/Toronto date as ``YYYY-MM-DD`` string."""
-    if now is None:
-        now = datetime.now(timezone.utc)
-    return now.astimezone(_TRADING_TZ).strftime("%Y-%m-%d")
-
-
-def _toronto_midnight_utc(now: Optional[datetime] = None) -> datetime:
-    """Return the next America/Toronto midnight as a UTC datetime."""
-    if now is None:
-        now = datetime.now(timezone.utc)
-    now_tz = now.astimezone(_TRADING_TZ)
-    next_midnight = (now_tz + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    return next_midnight.astimezone(timezone.utc)
+# Owner ruling (Craig, 2026-12-06, card d26c62ce): the FTMO trading day
+# resets at MIDNIGHT Europe/Prague (CE(S)T), DST-correct.  This supersedes
+# the 2026-07-17 America/Toronto-midnight ruling.  Single source of truth:
+# risk/trading_day.py — do not re-define the boundary here.
+from risk.trading_day import TRADING_DAY_TZ as _TRADING_TZ
+from risk.trading_day import next_day_reset_utc as _prague_midnight_utc
+from risk.trading_day import trading_date as _trading_date
 
 
 # ── Enums ────────────────────────────────────────────────────────────────────
@@ -295,7 +283,7 @@ class FTMOGuard:
             now = datetime.now(timezone.utc)
 
         with self._lock:
-            # ── America/Toronto midnight daily reset ──────────────────
+            # ── Midnight Europe/Prague daily reset ───────────────────
             today_str = _trading_date(now)
             if self._state.daily_loss_date != today_str:
                 logger.info(
@@ -324,7 +312,7 @@ class FTMOGuard:
                 self._state.daily_pnl_date = today_str
                 # If we were frozen due to daily loss, allow trading again
                 if self._state.action_level == FTMOAction.FREEZE.value:
-                    self._set_action(FTMOAction.ALLOW, "Daily reset at America/Toronto midnight")
+                    self._set_action(FTMOAction.ALLOW, "Daily reset at midnight Europe/Prague")
 
             # ── Update balance metrics ─────────────────────────────────────
             self._state.current_balance = current_balance
@@ -574,7 +562,7 @@ class FTMOGuard:
             return base * (1.0 - FTMO_TOTAL_DD_LIMIT_PCT)
 
     def record_midnight_balance(self, balance: float) -> None:
-        """Record the account balance at America/Toronto midnight.
+        """Record the account balance at midnight Europe/Prague.
 
         For 1-step challenge, updates the trailing highest when balance
         exceeds the previous peak.  This should be called once per trading

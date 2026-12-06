@@ -3,8 +3,9 @@
 Covers council decisions:
   R1 — state survives restarts
   R2 — daily loss halts until UTC midnight (not 5 min)
-  R3 — trading day boundary at 00:00 America/Toronto (changed from 17:00
-       in commit 4216e55; aligns engine and risk guard to Toronto midnight)
+  R3 — trading day boundary at 00:00 Europe/Prague (owner ruling
+       2026-12-06, card d26c62ce; supersedes both the 17:00 ET and
+       Toronto-midnight conventions)
        The daily-loss time-based block intentionally remains at UTC midnight
        since that's when the broker "day" rolls over for the block-expiry timer.
 """
@@ -89,8 +90,8 @@ class TestRestoreState:
 
         Note: _daily_start_balance may differ from what was set on g1 because
         _save_state() calls _update_daily_tracking() which resets it to
-        _current_balance when the trading-day boundary (17:00 America/Toronto)
-        has been crossed. The test asserts the values that are actually
+        _current_balance when the trading-day boundary (midnight
+        Europe/Prague) has been crossed. The test asserts the values that are actually
         persisted after the save — i.e. what a fresh instance should see.
         """
         # Phase 1 — create guard, set state, save
@@ -242,13 +243,12 @@ class TestStateSurvivesRestart:
 
 
 class TestTradingDayConsistency:
-    """Trading day boundary is 17:00 America/Toronto (FTMO broker daily rollover).
+    """Trading day boundary is midnight Europe/Prague (owner ruling 2026-12-06).
 
-    Card 0d64bec9 (2026-09-18): commit 4216e55b (2026-07-17) moved this to
-    midnight Toronto. That deviation from FTMO contract was reverted here
-    because the live-trading FTMO daily-loss math requires 17:00 EST
-    rollover. See risk_guard.py:_TRADING_DAY_RESET_HOUR module docstring
-    for the FTMO citation.
+    Card d26c62ce: the canonical FTMO trading-day boundary is midnight
+    CE(S)T (risk/trading_day.py), superseding BOTH earlier conventions
+    recorded here (the 2026-07-17 midnight-Toronto ruling and the
+    0d64bec9 17:00 ET rollover) by explicit owner decision.
 
     The daily-loss time-based block (block until UTC midnight) is intentionally
     separate from the trading-day boundary — see test_daily_loss_blocks_until_utc_midnight.
@@ -266,28 +266,37 @@ class TestTradingDayConsistency:
         )
 
     def test_update_daily_tracking_uses_trading_day(self, guard):
-        """_update_daily_tracking sets _current_day to trading day (Toronto 17:00)."""
+        """_update_daily_tracking sets _current_day to the Prague trading day."""
         guard._update_daily_tracking()
         trading_today = guard._current_trading_day()
         assert guard._current_day == trading_today, f"_current_day={guard._current_day}, trading_day={trading_today}"
 
-    def test_trading_day_uses_toronto_tz(self, guard):
-        """_current_trading_day uses America/Toronto timezone (not UTC)."""
+    def test_trading_day_uses_prague_tz(self, guard):
+        """_current_trading_day uses Europe/Prague timezone (not UTC)."""
         from adapters.ctrader import risk_guard as rg_module
 
         tz_name = rg_module._TRADING_TZ.key
-        assert tz_name == "America/Toronto", f"Expected America/Toronto, got {tz_name}"
+        assert tz_name == "Europe/Prague", f"Expected Europe/Prague, got {tz_name}"
 
-    def test_trading_day_boundary_uses_17_et(self, guard):
-        """Reset hour is 17 (5 PM ET, FTMO broker daily rollover).
+    def test_trading_day_boundary_is_prague_midnight(self, guard):
+        """The trading day is the Europe/Prague calendar date (no hour rollback).
 
-        Card 0d64bec9 (2026-09-18): reverted from 0 (midnight Toronto, commit
-        4216e55b, 2026-07-17) back to 17:00 ET per FTMO contract adjudication
-        — daily-loss math is calculated from the previous day's balance at
-        5 PM EST (the broker's daily reckoning). See risk_guard.py module
-        docstring at _TRADING_DAY_RESET_HOUR for the FTMO citation.
+        Owner ruling 2026-12-06 (card d26c62ce): midnight CE(S)T at all
+        sites — the FTMO MDL recalculation boundary. The boundary clock
+        lives in risk/trading_day.py (pinned in
+        tests/unit/risk/test_ftmo_day_reset.py).
         """
         from adapters.ctrader import risk_guard as rg_module
+        from risk.trading_day import TRADING_DAY_TZ
 
-        reset_hour = rg_module._TRADING_DAY_RESET_HOUR
-        assert reset_hour == 17, f"Expected 17 (5 PM ET, FTMO broker rollover), got {reset_hour}:00"
+        assert not hasattr(rg_module, "_TRADING_DAY_RESET_HOUR"), (
+            "17:00 ET reset-hour constant must not exist (boundary is Prague midnight)"
+        )
+        assert rg_module._TRADING_TZ is TRADING_DAY_TZ
+        # Prague calendar date, no hour rollback: 23:00Z Dec 4 = Dec 5.
+        from datetime import datetime, timezone as _tz
+
+        import risk.trading_day as td
+
+        assert td.trading_date(datetime(2026, 12, 4, 23, 0, tzinfo=_tz.utc)) == "2026-12-05"
+        assert td.trading_date(datetime(2026, 12, 4, 22, 59, tzinfo=_tz.utc)) == "2026-12-04"

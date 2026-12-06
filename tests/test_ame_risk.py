@@ -15,12 +15,11 @@ examples are reproduced VERBATIM in this file:
   "Because the closing balance between Day 1 and Day 2 is higher than from
   Day 2 and Day 3, that is the balance used".
 
-Day-boundary divergence (recorded per the golden spec): FTMO recalculates
-its limits at 00:00 CE(S)T; the AME engine rolls its internal trading day
-at America/Toronto midnight per risk.ftmo_guard (Owner ruling 2026-07-17) —
-the golden spec pins "Trading-day boundary per risk.ftmo_guard". Dollar
-math is identical; only reset timing diverges; cutover is scheduled at the
-FTMO boundary (AME-17) to keep budgets aligned.
+Day boundary (updated, owner ruling 2026-12-06 card d26c62ce): FTMO
+recalculates its limits at 00:00 CE(S)T; the AME engine rolls its internal
+trading day at midnight Europe/Prague per risk.trading_day — the same
+boundary. The earlier Toronto-midnight divergence (2026-07-17) is
+superseded; budgets and FTMO reporting roll together.
 
 SESSION GATE: mock-only, zero network, zero contact with account ACCT_SLOT_A.
 """
@@ -37,7 +36,7 @@ import ame_kill_switch as akill
 import ame_risk as arisk
 import ame_slots as aslots
 
-#: Day 1 = 2026-11-04 14:00 UTC (Toronto 09:00 EST — mid-day, no roll).
+#: Day 1 = 2026-11-04 14:00 UTC (15:00 CET — mid-day, no roll).
 DAY1 = datetime(2026, 11, 4, 14, 0, tzinfo=timezone.utc)
 DAY2 = datetime(2026, 11, 5, 14, 0, tzinfo=timezone.utc)
 DAY3 = datetime(2026, 11, 6, 14, 0, tzinfo=timezone.utc)
@@ -352,7 +351,7 @@ def test_a6_maximum_daily_loss_worked_example(tmp_path):
     assert ra.daily_loss_floor(102_000.0) == pytest.approx(99_000.0)
     assert ra.daily_loss_floor(101_000.0) == pytest.approx(98_000.0)
 
-    # The same numbers through the engine path (day rolls at Toronto midnight).
+    # The same numbers through the engine path (day rolls at Prague midnight).
     ra.update_account_state(equity=100_000.0, balance=100_000.0, now=DAY1)
     assert ra.daily_loss_floor() == pytest.approx(97_000.0)
     ra.update_account_state(equity=101_500.0, balance=102_000.0, now=DAY2)
@@ -392,28 +391,27 @@ def test_a6_equity_basis_includes_floating_pnl(tmp_path):
     assert d.metrics["basis"] == "equity"
 
 
-def test_a6_day_boundary_divergence_is_recorded(tmp_path):
-    """A6/spec: internal boundary = Toronto (ftmo_guard, Owner 2026-07-17);
-    FTMO's documented boundary = 00:00 CE(S)T. The divergence stays recorded
-    and testable — silent drift is a defect."""
+def test_a6_day_boundary_alignment_is_recorded(tmp_path):
+    """A6/spec (updated, owner ruling 2026-12-06 card d26c62ce): internal
+    boundary = midnight Europe/Prague (risk.trading_day) — ALIGNED with
+    FTMO's documented 00:00 CE(S)T boundary. The alignment stays recorded
+    and testable — silent drift back to Toronto semantics is a defect."""
     ra = _make()
     usage = ra.caps_usage(now=DAY1)
-    assert "America/Toronto" in usage["day_boundary"]
+    assert "Europe/Prague" in usage["day_boundary"]
     assert "CE(S)T" in usage["ftmo_reporting_boundary"]
     assert arisk.trading_date(DAY1) == "2026-11-04"
-    # DST check: November 2026 — Toronto is on EST (UTC-5), Prague on CET
-    # (UTC+1). Toronto's day rolls at 05:00 UTC; Prague's rolled at 23:00
-    # UTC the previous evening — the two boundaries genuinely diverge by
-    # ~6 hours, which is exactly why the divergence is recorded (A6).
+    # DST check: November 2026 — Prague is on CET (UTC+1), so the trading
+    # day rolls at 23:00 UTC the previous evening.
     utc = timezone.utc
-    assert arisk.trading_date(datetime(2026, 11, 5, 4, 59, tzinfo=utc)) == "2026-11-04"
-    assert arisk.trading_date(datetime(2026, 11, 5, 5, 1, tzinfo=utc)) == "2026-11-05"
-    # The SAME instants are already Nov 5 in Prague (FTMO's documented day).
-    prague = lambda dt: dt.astimezone(arisk._FTMO_REPORTING_TZ).strftime("%Y-%m-%d")
-    assert prague(datetime(2026, 11, 5, 4, 59, tzinfo=utc)) == "2026-11-05"
+    assert arisk.trading_date(datetime(2026, 11, 4, 22, 59, tzinfo=utc)) == "2026-11-04"
+    assert arisk.trading_date(datetime(2026, 11, 4, 23, 0, tzinfo=utc)) == "2026-11-05"
+    # The boundary instants ARE FTMO's documented CE(S)T midnights — both
+    # the internal day and FTMO's reporting roll together.
+    prague = lambda dt: dt.astimezone(arisk._TRADING_TZ).strftime("%Y-%m-%d")
+    assert prague(datetime(2026, 11, 4, 23, 0, tzinfo=utc)) == "2026-11-05"
     assert prague(datetime(2026, 11, 5, 0, 30, tzinfo=utc)) == "2026-11-05"
-    # ...while Toronto is still on Nov 4 at that last instant — the budgets
-    # reset ~6h apart. Cutover is scheduled AT the FTMO boundary (AME-17).
+    assert arisk.trading_date(datetime(2026, 11, 5, 0, 30, tzinfo=utc)) == "2026-11-05"
 
 
 # ---------------------------------------------------------------------------

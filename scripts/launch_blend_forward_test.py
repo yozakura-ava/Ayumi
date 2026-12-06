@@ -3064,7 +3064,7 @@ def main():
                         # sync_live_balance() sets a flag that makes
                         # update_balance() a no-op until the next sync.
                         # Daily counter reset hook (card 18d69d04): when the
-                        # 17:00 America/Toronto trading-day boundary has
+                        # midnight Europe/Prague trading-day boundary has
                         # crossed since the last sync, reset the per-day
                         # health counters (signals_sent, signals_failed_live,
                         # signals_pending, signals_cancelled, signals_rejected,
@@ -3083,7 +3083,7 @@ def main():
                                     engine._health._last_health_trading_day = _current_trading_day
                                     logger.info(
                                         "[B5 Daily Reset] counters reset at trading_day=%s "
-                                        "(17:00 America/Toronto boundary crossed)",
+                                        "(midnight Europe/Prague boundary crossed)",
                                         _current_trading_day.isoformat(),
                                     )
                         if hasattr(engine, "_live_balance") and engine._live_balance:

@@ -25,8 +25,9 @@ Report order (broker health is the PRIMARY line):
 6. Daily DD vs FTMO limits — realized-PnL proxy vs the demo runner's
    explicit ``FTMOConfig(...)`` override (source module cited in the
    JSON; ``src/forex_bot/risk/ftmo_params.py`` dataclass defaults are
-   the documented fallback). Daily window follows the risk guard's
-   17:00 America/Toronto rollover (``risk_guard._TRADING_TZ``).
+   the documented fallback). Daily window follows the canonical FTMO
+   trading-day boundary — midnight Europe/Prague (owner ruling
+   2026-12-06, ``risk/trading_day.py``).
 7. Credential probe verdict — last exit + age from
    ``data/ops/ctrader_credential_health.jsonl`` (probe log fallback).
 
@@ -137,8 +138,8 @@ PROBE_LOG_REL = Path("data/ops/ctrader_credential_probe.log")
 RUNNER_REL = Path("src/forex_bot/run_wave5_paper_demo.py")
 FTMO_PARAMS_REL = Path("src/forex_bot/risk/ftmo_params.py")
 RISK_GUARD_REL = Path("src/forex_bot/adapters/ctrader/risk_guard.py")
-#: risk_guard._TRADING_DAY_RESET_HOUR — daily-loss day runs 17:00 D → 17:00 D+1.
-_TRADING_DAY_RESET_HOUR = 17
+#: Trading-day boundary: midnight Europe/Prague (CE(S)T) — canonical
+#: risk.trading_day (owner ruling 2026-12-06, card d26c62ce).
 #: one daily 06:00Z probe cycle + slack before a passing probe reads stale.
 PROBE_STALE_HOURS = 26.0
 
@@ -471,19 +472,21 @@ def read_fills(fills_dir: Path) -> dict[str, Any]:
 
 
 def _trading_tz() -> Any:
-    """17:00 America/Toronto rollover — risk_guard._TRADING_TZ semantics."""
+    """Midnight Europe/Prague trading-day boundary (risk.trading_day)."""
     try:
         from zoneinfo import ZoneInfo
 
-        return ZoneInfo("America/Toronto")
+        return ZoneInfo("Europe/Prague")
     except Exception:  # pragma: no cover — degrade to UTC, flagged in JSON
         return timezone.utc
 
 
 def _trading_day_label(ts_raw: Any, tz: Any) -> str | None:
-    """Trading-day label: local date, rolled back one day before 17:00 local
-    (the daily-loss day runs 17:00 D → 17:00 D+1; risk_guard
-    _TRADING_DAY_RESET_HOUR)."""
+    """Trading-day label: the Europe/Prague calendar date.
+
+    The daily-loss day runs midnight D → midnight D+1 Prague time (the
+    canonical FTMO boundary, owner ruling 2026-12-06) — no hour rollback.
+    """
     if not ts_raw:
         return None
     try:
@@ -492,11 +495,7 @@ def _trading_day_label(ts_raw: Any, tz: Any) -> str | None:
         return None
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
-    local = ts.astimezone(tz)
-    label = local.date()
-    if local.hour < _TRADING_DAY_RESET_HOUR:
-        label = label - timedelta(days=1)
-    return label.isoformat()
+    return ts.astimezone(tz).date().isoformat()
 
 
 # ── 6. FTMO limits + daily DD ──────────────────────────────────────────────
@@ -582,10 +581,10 @@ def compute_dd(
         "reason": None,
         "basis": "realized PnL vs roster starting_balance (proxy — not equity-curve)",
         "daily_window": {
-            "tz": "America/Toronto",
-            "reset_hour_local": 17,
+            "tz": "Europe/Prague",
+            "reset_hour_local": 0,
             "label": today_label,
-            "source": f"{RISK_GUARD_REL} _TRADING_TZ/_TRADING_DAY_RESET_HOUR",
+            "source": "src/forex_bot/risk/trading_day.py (owner ruling 2026-12-06, card d26c62ce)",
         },
         "today_utc": now.date().isoformat(),
         "daily_closed_trades": None,
@@ -643,11 +642,7 @@ def compute_dd(
 
 def _now_trading_day_label(now: datetime) -> str:
     tz = _trading_tz()
-    local = now.astimezone(tz)
-    label = local.date()
-    if local.hour < 17:
-        label = label - timedelta(days=1)
-    return label.isoformat()
+    return now.astimezone(tz).date().isoformat()
 
 
 # ── 7. credential probe ────────────────────────────────────────────────────
@@ -885,7 +880,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     else:
         lines.append(f"- limits NOT AVAILABLE: {_fmt(limits.get('error'))}")
     window = dd.get("daily_window") or {}
-    lines.append(f"- daily window: trading day {window.get('label')} (17:00 America/Toronto rollover,"
+    lines.append(f"- daily window: trading day {window.get('label')} (midnight Europe/Prague rollover,"
                  f" per `{window.get('source')}`)")
     if dd["available"]:
         lines.append(f"- today: {dd['daily_closed_trades']} closed trade(s),"

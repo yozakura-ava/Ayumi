@@ -29,14 +29,11 @@ ftmo.com/en/trading-objectives (fetched 2026-11-04):
   the Initial. It may rise but never fall.
 - Both limits are EQUITY floors — floating P&L counts (test-proven).
 
-Day boundary: the internal trading day rolls at America/Toronto midnight,
-per ``risk.ftmo_guard`` (Owner ruling 2026-07-17) — the golden spec pins
-"Trading-day boundary per ``risk.ftmo_guard``". FTMO's documented
-boundary is 00:00 CE(S)T; the dollar math is identical and only the reset
-timing diverges. That divergence is recorded here and in the A6 test
-docstring: the internal budget resets on the Owner-ruled boundary while
-FTMO's own reporting runs on CE(S)T ( Slice E schedules cutover at the
-FTMO day boundary for exactly this reason, AME-17).
+Day boundary: the trading day rolls at MIDNIGHT Europe/Prague (CE(S)T)
+— owner ruling (Craig, 2026-12-06, card d26c62ce), which supersedes the
+2026-07-17 Toronto-midnight ruling and aligns the internal boundary with
+FTMO's documented MDL recalculation boundary (00:00 CE(S)T). The
+canonical clock lives in ``risk.trading_day``; this module imports it.
 
 Day-caps continuity (AME-5): at boot, trades-used and realized-loss
 accrual for the current trading day are SEEDED from broker deal history
@@ -65,7 +62,6 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 from risk.ftmo_params import (
     FTMO_DAILY_DD_LIMIT_PCT,
@@ -89,10 +85,10 @@ DEFAULT_INITIAL_BALANCE = FTMO_REFERENCE_ACCOUNT_SIZE
 #: Family-aware per-slot default (AME-5): siblings sharing symbol+TF get 1.
 FAMILY_DEFAULT_MAX_TRADES_PER_SLOT = 1
 
-#: Trading-day boundary — mirrors risk.ftmo_guard (Owner ruling 2026-07-17).
-_TRADING_TZ = ZoneInfo("America/Toronto")
-#: FTMO's documented reporting boundary (00:00 CE(S)T) — recorded for A6.
-_FTMO_REPORTING_TZ = ZoneInfo("Europe/Prague")
+#: Trading-day boundary — canonical risk.trading_day (owner ruling
+#: 2026-12-06, card d26c62ce: midnight Europe/Prague, DST-correct).
+from risk.trading_day import TRADING_DAY_TZ as _TRADING_TZ
+from risk.trading_day import trading_date as _canonical_trading_date
 
 #: Bounded per-day cleanliness history (promo-gate telemetry).
 MAX_TRACKED_DAYS = 90
@@ -113,15 +109,12 @@ _BUDGET_EPS = 1e-9
 
 
 def trading_date(now: datetime | None = None) -> str:
-    """Current America/Toronto trading date as ``YYYY-MM-DD``.
+    """Current Europe/Prague trading date as ``YYYY-MM-DD``.
 
-    Mirrors ``risk.ftmo_guard`` (Owner ruling 2026-07-17: engine and risk
-    reset at Toronto midnight). FTMO's own documented boundary is CE(S)T —
-    divergence recorded in the module docstring (A6).
+    Delegates to the canonical boundary in ``risk.trading_day`` (owner
+    ruling 2026-12-06: midnight CE(S)T at all sites).
     """
-    if now is None:
-        now = datetime.now(timezone.utc)
-    return now.astimezone(_TRADING_TZ).strftime("%Y-%m-%d")
+    return _canonical_trading_date(now)
 
 
 @dataclass(frozen=True)
@@ -654,8 +647,8 @@ class RiskAuthority:
             return {
                 "initial_balance": round(self._initial, 2),
                 "trading_day": self._day,
-                "day_boundary": "America/Toronto midnight (risk.ftmo_guard convention)",
-                "ftmo_reporting_boundary": "00:00 CE(S)T (documented; divergence recorded, A6)",
+                "day_boundary": "midnight Europe/Prague (risk.trading_day, owner ruling 2026-12-06)",
+                "ftmo_reporting_boundary": "00:00 CE(S)T (aligned — same boundary since 2026-12-06)",
                 "trades_used_today": self._trades_today,
                 "trades_cap": MAX_TRADES_PER_DAY,
                 "concurrent_cap": MAX_CONCURRENT_POSITIONS,

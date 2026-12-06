@@ -23,7 +23,7 @@ from orchestrator.strategy_adapter import StrategyAdapter
 from risk.edge_telemetry import EdgeTelemetryTracker
 
 # Import the canonical trading-date helper from ftmo_guard — do NOT duplicate it.
-# The daily reset boundary is FTMO-defined: America/Toronto midnight (Eastern).
+# The daily reset boundary is FTMO-defined: midnight Europe/Prague (CE(S)T).
 from risk.ftmo_guard import _trading_date
 from risk.profile_router import ProfileRouter
 from risk.regime_thresholds import Regime, RegimeAwareThresholds
@@ -964,9 +964,9 @@ class BlendForwardTestRunner:
     def _check_daily_reset(self, timestamp: datetime) -> None:
         """Reset daily risk cap on day boundaries.
 
-        Uses the Toronto date (FTMO spec) — not the timestamp's naive date — so
-        that the daily budget rolls over at America/Toronto midnight regardless
-        of which timezone the timestamp is recorded in.
+        Uses the Prague trading date (FTMO spec) — not the timestamp's naive
+        date — so that the daily budget rolls over at midnight Europe/Prague
+        regardless of which timezone the timestamp is recorded in.
         """
         trading_day = _trading_date(timestamp)
         if self._current_day and trading_day != self._current_day:
@@ -989,7 +989,7 @@ class BlendForwardTestRunner:
 
         Logs pre-reset and post-reset values so operators can verify
         the daily counter was zeroed while open positions are carried over.
-        Uses the Toronto date (FTMO spec) so the rollover boundary matches
+        Uses the Prague trading date (FTMO spec) so the rollover boundary matches
         :meth:`_check_daily_reset` and ``FTMOGuard``.
         """
         sizer = self._sizer
