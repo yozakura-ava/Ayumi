@@ -1,0 +1,123 @@
+# Handoff — card ae0fe149-ad90-490d-bade-fa97f3fa2e78 (ladder rscale / ledger position-id namespace)
+
+## Branch / worktree
+- Branch: `build/ae0fe149-ledger-rscale`
+- Worktree: `/home/ava-agent/projects/Ayumi/wt/ae0fe149-ledger-rscale`
+- Base SHA: `a2f78b12c04dab94592bc7e6d96e0e3897d49b05`
+- Commit 1 (fix): `de1481d9c96d1fa1938717ad435042176180f064`
+- Commit 2 (handoff): `SH2_PLACEHOLDER`
+
+## AC status
+
+| AC | Status | Evidence |
+|----|--------|----------|
+| AC1 — FX r_multiple mis-scale | **DONE** | Root cause fixed (`_ladder_on_tick` symbol-scoped routing); +1.5R fixture, XAUUSD-unchanged, foreign-isolation pins green (13/13 in card test file) |
+| AC2 — position id / (account, position_id) join | **DONE (partial scope)** | Ledger position_id column can no longer receive a substituted ORDER id (blend mapping wiring now passes the true broker positionId or nothing); see A-verdict below — the account-column half is BLOCKED (see "Not done") |
+| AC3 — targeted tests + R4 replay proof | **DONE** | 3 failed / 110 passed (the 3 are pre-existing at base); replay proof 6/6 rows OK within 0.05R |
+| AC4 — R1–R6 discipline | **DONE** | R1 matrix + reproduction in replay_proof output; no clamping, no fabricated ids |
+
+## Root cause (AC1)
+
+`src/forex_bot/adapters/ctrader/forward_test_engine.py` :: `ForwardTestEngine._ladder_on_tick` (pre-fix) handed the tick's `(bid, ask)` to **every** ladder-managed position. A USDJPY tick therefore priced GBPUSD/XAUUSD-scale positions:
+
+- USDJPY 308356352: entry 160.9685, SL 160.8685, risk 0.1 → recorded live `r_multiple = 35899.015` → implied fill **3750.870** (not a USDJPY price; XAUUSD traded ~3783–3786 that day per the export).
+- GBPUSD 308506154: entry 1.294845, SL 1.293845, risk 0.001 → recorded live `r_multiple = 159770.155` / `3653955.155` → implied fills **3655.25** / **2760.031** (XAUUSD-scale).
+- The real R range was −0.2..+1.8 (replay proof: broker money-R −1.006..+0.179 vs fixed-code delta/risk, all within 0.05R).
+
+Fix: `_ladder_on_tick` builds the quote map keyed by `_ladder_symbol_key(symbol)` — only positions whose registered symbol matches the tick symbol are driven; positions with no registered symbol are skipped **fail-closed + logged** (`NO registered symbol` warning). XAUUSD geometry unchanged to 1e-9.
+
+## R1 matrix (pre-fix live-ledger values)
+
+| pid | symbol | recorded r_multiple | implied fill | sane? |
+|-----|--------|--------------------|--------------|-------|
+| 308356352 | USDJPY | 35899.015 | 3750.870 | BROKEN (XAUUSD-scale quote) |
+| 308506154 | GBPUSD | 159770.155 / 3653955.155 | 3655.25 / 2760.031 | BROKEN (XAUUSD-scale quote) |
+| 308652635 / 308661445 | XAUUSD | within 0.05R of broker money-R | — | SANE (unchanged by fix) |
+
+## Targeted test command and output
+
+```
+cd /home/ava-agent/projects/Ayumi/wt/ae0fe149-ledger-rscale && \
+TEST_SCOPE_PY_PYTEST=/home/ava-agent/projects/Ayumi/.venv/bin/pytest \
+CPU_GUARD_SCRIPT=/home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh \
+bash scripts/run_test_scope.sh \
+  tests/test_ladder_rscale_ae0fe149.py \
+  tests/test_ladder_selfheal_1bd53508.py \
+  tests/test_ladder_slice_symbol.py \
+  tests/unit/test_ladder_close_attribution.py \
+  tests/unit/test_blend_position_mapping_live.py
+```
+
+Final count line: `3 failed, 110 passed in 11.29s`
+
+Card test file alone: `13 passed in 3.00s` (10 AC1 pins + 3 AC2 pins).
+
+FAILURES (all 3 pre-existing at base `a2f78b12`, verified by a previous run on a throwaway base worktree with identical results — same two files, 3 failed / 37 passed; unrelated to this card's seam; **listed as findings for the dispatcher to card — NOT fixed here**):
+
+1. `tests/test_ladder_selfheal_1bd53508.py::TestLiveRestartR1::test_308287598_stale_leg_clears_and_rung_refires` — `KeyError: 'first_unchanged_over_age_ts'` (ladder.py external-close handling)
+2. `tests/test_ladder_slice_symbol.py::test_pending_slice_age_out_needs_verification_no_resend` — expected `needs_verification` log absent (ladder.py age-out path)
+3. `tests/test_ladder_slice_symbol.py::test_pending_slice_without_sent_ts_stays_blocked` — `pending_slice` is None after external-close drop (ladder.py deferred-gate-restore)
+
+## R4 replay proof
+
+Command: `/home/ava-agent/projects/Ayumi/.venv/bin/python data/bqes2/ae0fe149-ad90-490d-bade-fa97f3fa2e78/replay_proof_ae0fe149.py`
+
+Output (summary): `SUMMARY: 6/6 rows agreed within 0.05R (>=3 PASS)`
+
+```
+       pid     sym sl#:  brkR(money)  brkR(tj)  fixR(delta/risk)     |d|  verdict
+ 308652635  USDJPY   0       -0.090    -0.234            -0.090   0.000  OK
+ 308652635  USDJPY   1        0.020    -0.125             0.020   0.000  OK
+ 308652635  USDJPY   2       -1.006    -1.149            -1.005   0.001  OK
+ 308661445  USDJPY   0        0.000    -0.144            -0.000   0.000  OK
+ 308661445  USDJPY   1        0.179     0.034             0.179   0.000  OK
+ 308661445  USDJPY   2       -0.030    -0.173            -0.030   0.000  OK
+```
+
+## A1–A4 diagnostic (AC2 decisive)
+
+Live ledger `/home/ava-agent/services/ayumi-engine/data/rsi_v2/live/tft_trade_v1.jsonl` (READ-ONLY) vs broker exports A (46877902, Dec 3 21:30 – Dec 6 14:05) and B (49738376, same window).
+
+### A1 — bucket counts (618 ledger rows, 391+ unique position_ids; note: the ledger spans ~Nov 24 – Dec 6 while the exports cover only Dec 3–6, so most rows are simply outside the export window)
+
+- (i) position_ids found ONLY in export A: **62 rows / 31 unique ids** — e.g. `308349595, 308487274, 308490782, 308491796, 308499129, 308506154, 308509758, 308510942, 308520801, 308530842`
+- (ii) found ONLY in export B: **0 rows / 0 unique** — `[]`
+- (iii) found in BOTH: **0 rows / 0 unique** — `[]`
+- (iv) found in NEITHER: **556 rows / 360 unique ids** — e.g. `306063372, 306063633, 306064875, 306092628, 306092629, 306096520, 306116657, 306122341, 306122502, 306122507` (predominantly pre-window positions)
+
+### A2 — non-A ids in export B; neither-ids as order/deal ids
+
+Every ledger position_id not in export A was searched in export B as position/order/deal id: **zero matches in B for any of them** (e.g. `pid 308356352 inB: False`; `306063372 ... as order_id in A/B: False False as deal_id in A/B: False False`). Ledger `order_id` fields are engine-local (`bk-…`) strings, never broker numeric ids, so no order-namespace collision exists there.
+
+### A3 — the 308349595 anomaly
+
+Verbatim ledger rows (all fields quoted):
+
+```json
+{"event": "fill", "row_key": "308349595", "trade_id": "live/308349595", "symbol": "EURUSD", "position_id": 308349595, "order_id": "bk-4b7a75762038", "entry_price": 1.081055, "exit_price": null, "exit_reason": "open", "run_id": "live-wave5_live_roster-2026-12-04T00:30:29Z", "service": "wave5_live_roster", "outcome_r": null}
+{"event": "close", "row_key": "close:308349595", "trade_id": "live/308349595", "symbol": "USDJPY", "position_id": "308349595", "order_id": null, "entry_price": 160.91250000000002, "exit_price": null, "exit_reason": "broker", "run_id": "live-wave5_live_roster-2026-12-04T01:05:03Z", "service": "wave5_live_roster", "outcome_r": null}
+```
+
+- 308349595 **exists as a POSITION id in export A only** (EURUSD: deal 347616755, order 332648343, entry 1.08107, gross −4700). Not in B, not as an order/deal id anywhere.
+- The USDJPY close row's `position_id` ("308349595", string) equals its own `row_key` suffix (`close:308349595`); its `order_id` is null. A **USDJPY** close event (exit ~160.9125) was attributed to the **EURUSD** position's id — cross-position id capture in the ledger close path, the ledger-side face of the AC1 fan-out bug.
+- The cited AC2 mismatch: ledger `308356352` (USDJPY fill, entry 160.9685, ts 2026-12-04T01:05:03Z) appears in **NEITHER export** as position/order/deal id (exhaustive field walk: `A []`, `B []`); export B holds position **308356341** (entry 160.967, filled 01:05:01, closed 161.087) — the same-second same-trade on the sibling account. Export A has no USDJPY deal at 01:05 at all.
+
+### A4 — verdict: **(iii) BOTH**
+
+- **(i) subset, proven:** the `close:308349595` row carries ANOTHER position's id (the EURUSD fill's position id) in a USDJPY close row — wrong-position id capture in the ledger position_id column. Also, the engine's FILLED branches contained `position_id = getattr(order,"position_id",None) or getattr(order,"order_id",None)` — an int ORDER id could land in the ledger-facing blend mapping whenever the broker verdict dropped the positionId. **Fixed this card** (see below).
+- **(ii), proven:** the ledger has **no account column**; the same trade exists on two accounts (A/B ids differ by a few: e.g. A 308551024 / B 308551026), the ledger's 308356352 matches no id in either export while B's 308356341 is the same-timestamp trade, and 0 ledger ids resolve to B — so `(account, position_id)` joins against deal_store cannot succeed. **Adding the account column requires `scripts/rsi_v2/live_emission.py` (or the rsi_v2 contract), which is OUTSIDE allowed_files → BLOCKED, needs_re_spec.**
+
+### AC2 fix applied (subset (i))
+
+`src/forex_bot/adapters/ctrader/forward_test_engine.py`, both synchronous FILLED branches of `_execute_signal_live`: the ledger-facing `_register_blend_position_mapping(...)` now receives `broker_position_id = getattr(order, "position_id", None)` (the true positionId, or None → the helper's existing `not isinstance(int) or == 0` guard fail-closes with no mapping). The order-id fallback `position_id` is kept **only** in the order/amend namespace (`amend_sl_tp`, ladder registration, OrderManager TP storage) — live order semantics unchanged, no ids fabricated, no clamping. The late-fill path already parsed `pid_int` / defaulted to None and was left untouched. 3 new pins in `tests/test_ladder_rscale_ae0fe149.py`: mapping registers 308356352 never 308356341; no-position-id fill registers nothing; structural pin that both FILLED branches wire `broker_position_id`.
+
+## Findings for the dispatcher (new cards, do NOT fix here)
+
+1. The 3 pre-existing targeted-scope failures (named above) — ladder.py external-close / stale-leg / deferred-gate-restore seam, failing identically at base a2f78b12.
+2. `[FINDING]` Ledger rows need an `account_id` column (verdict (ii)); requires `scripts/rsi_v2/live_emission.py` + rsi_v2 contract change — outside this card's allowed_files.
+3. `[FINDING]` Ledger close rows write `position_id` as a string while fill rows write int (see A3 rows); a join must normalize, or the emitter should pick one type.
+
+## Not done, and why
+
+- **Account column NOT added** — `scripts/rsi_v2/live_emission.py` (and the rsi_v2 contract) are outside allowed_files; per card rules the code change was skipped and this is reported as needs_re_spec with the corrected manifest: add `scripts/rsi_v2/live_emission.py` (and any rsi_v2 schema/contract file) to `allowed_files`.
+- No service restarts, no live config changes, no write to the live ledger (read-only throughout), no full pytest suite run (targeted only), no clamping/R-bands/fabricated ids, no edits outside allowed_files, no workboard mutation.
