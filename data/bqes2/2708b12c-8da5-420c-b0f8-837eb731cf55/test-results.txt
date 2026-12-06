@@ -1,0 +1,12 @@
+targeted-test results (run_test_scope.sh, TEST_SCOPE_PY_PYTEST=main .venv):
+tests/unit/scripts/test_close_broker_position.py: 37 passed
+tests/test_demo_roster_status.py: 7 passed  (canonical test; monkeypatches SERVICES_ROOT)
+tests/unit/rsi_v2/test_cycle_runner.py: 20 passed
+tests/test_run_test_scope_resolution.py: 5 passed
+tests/unit/test_ctrader_credential_probe.py: 40 passed (imports ctrader_broker.config)
+tests/test_validate_backtest_market_bars.py: 8 passed
+tests/test_update_market_bars.py: 6 passed, 1 skipped
+tests/test_spread_sampler.py: 21 passed
+scripts/test_backfill_pagination.py: collection error "RuntimeError: Not connected" — PRE-EXISTING at base 9288ef14 (live-broker script, not importable offline); py_compile rc=0
+scripts/test_bar_order.py: same pre-existing collection error at base; py_compile rc=0
+notes: tests/unit/test_demo_roster_status.py (4 failed vs base 16 passed) is stale against the dead placeholder — does not monkeypatch SERVICES_ROOT; the canonical tests/test_demo_roster_status.py (7 passed) does. BASE runs of the runner REFUSED at base (cpu_guard literal default nonexistent) — the fix repairs run_test_scope.sh's default guard path.

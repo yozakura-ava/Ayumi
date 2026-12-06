@@ -55,7 +55,7 @@ def _validate_store() -> None:
     from ctrader_broker.config import default_root  # noqa: PLC0415
 
     # The store anchors to the canonical broker root (AYUMI_BROKER_ROOT
-    # override, else /home/<user>/projects/Ayumi) — the same store the
+    # override, else $HOME/projects/Ayumi) — the same store the
     # broker reads (card a41a7329).
     store = CredentialStore(env_path=str(default_root() / ".env"))
     try:

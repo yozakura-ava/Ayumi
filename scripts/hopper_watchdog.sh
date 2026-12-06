@@ -3,7 +3,7 @@
 # Owner directive 2026-09-22: watchdog MUST carry a failure cap. This one aborts
 # after 3 consecutive relaunches without an observed-live runner between them.
 # Node has NO systemd (container) — nohup+setsid is the only launch pattern (runbook).
-REPO=/home/<user>/projects/Ayumi
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="$REPO/logs/hopper_watchdog.log"
 CAP=3
 miss=0

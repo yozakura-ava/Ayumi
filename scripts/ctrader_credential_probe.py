@@ -74,7 +74,7 @@ SCHEDULING (primary-host, card 837a409e)
   installed under ~/.config/systemd/user/). Equivalent crontab line,
   for documentation and any future host where crontab works:
 
-    0 6 * * * cd /home/<user>/projects/Ayumi && .venv/bin/python3 scripts/ctrader_credential_probe.py >> data/ops/ctrader_credential_probe.log 2>&1
+    0 6 * * * cd <repo-root> && .venv/bin/python3 scripts/ctrader_credential_probe.py >> data/ops/ctrader_credential_probe.log 2>&1
 """  # noqa: E501
 
 from __future__ import annotations
@@ -379,7 +379,7 @@ def _verified_auth_via_broker(sender=None) -> tuple[bool, str]:
 
         socket_path = default_socket_path()
         # Sanitized-lineage guard (card 19c0e511): some checkouts/commits
-        # carry a literal ``/home/<user>/`` placeholder default (fresh-history
+        # carry a sanitized ``<user>``-style placeholder default (fresh-history
         # sanitization, e.g. 984c731e). The probe always talks to the broker
         # of ITS OWN project root, never a templated path — but still via
         # broker IPC only (RULE #1: no direct cTrader connection).

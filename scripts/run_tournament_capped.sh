@@ -8,9 +8,9 @@
 # so a tournament can never escape the envelope by accident.
 #
 # Layout (primary-host runtime, see docs/runbooks/tournament-and-strategy-testing.md):
-#   /home/<user>/projects/ayumi-tournament/ayumi      fresh clone of canonical main
-#   /home/<user>/projects/ayumi-tournament/venv-cpu   CPU venv (this wrapper's default interpreter)
-#   /home/<user>/projects/ayumi-tournament/data/…     tournament-local DuckDB (AYUMI_DUCKDB_PATH)
+#   <home>/projects/ayumi-tournament/ayumi           fresh clone of canonical main
+#   <home>/projects/ayumi-tournament/venv-cpu        CPU venv (this wrapper's default interpreter)
+#   <home>/projects/ayumi-tournament/data/…          tournament-local DuckDB (AYUMI_DUCKDB_PATH)
 #
 # Environment overrides:
 #   AYUMI_TOURNAMENT_SLICE   slice unit name          (default ayumi-tournament.slice)
@@ -51,7 +51,7 @@ VENV_BIN="${AYUMI_TOURNAMENT_VENV:-${REPO_ROOT}/../venv-cpu/bin}"
 PYBIN="${VENV_BIN}/python"
 # Canonical checkout anchoring the live .env (AYUMI_BROKER_ROOT pattern,
 # card 6f56c63e).  The runtime clone has no .env of its own.
-BROKER_ROOT="${AYUMI_BROKER_ROOT:-/home/<user>/projects/Ayumi}"
+BROKER_ROOT="${AYUMI_BROKER_ROOT:-${HOME}/projects/Ayumi}"
 ENV_FILE="${BROKER_ROOT}/.env"
 
 die() {

@@ -1,0 +1,23 @@
+M	scripts/backfill_bars_to_timescaledb.py
+M	scripts/close_broker_position.py
+M	scripts/compare_tick_quality.py
+M	scripts/ctrader_credential_probe.py
+M	scripts/demo_roster_status.py
+M	scripts/diagnostics/dual_session_appauth_probe.py
+M	scripts/hopper_runner.py
+M	scripts/hopper_watchdog.sh
+M	scripts/launch_forward_test_preloaded.py
+M	scripts/live_test_fire.py
+M	scripts/rsi_v2/cycle_runner.py
+M	scripts/run_test_scope.sh
+M	scripts/run_tournament_capped.sh
+M	scripts/sample_spreads.py
+M	scripts/test_backfill_pagination.py
+M	scripts/test_bar_order.py
+M	scripts/update_market_bars.py
+M	scripts/validate_backtest_market_bars.py
+M	src/forex_bot/ctrader_broker/config.py
+M	src/forex_bot/run_ttc_xauusd_forward.py
+-- parity check vs allowed_files at commit below --
+
+Parity: git diff --name-status 9288ef14..HEAD vs allowed_files (20 files + artifacts dir):

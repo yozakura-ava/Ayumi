@@ -46,7 +46,7 @@ from threading import Event
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src" / "forex_bot"))
 
-DEFAULT_STORE = "/home/<user>/projects/Ayumi/data/.credentials.ftmo"
+DEFAULT_STORE = str(ROOT / "data" / ".credentials.ftmo")
 CONNECT_TIMEOUT = 15.0
 
 

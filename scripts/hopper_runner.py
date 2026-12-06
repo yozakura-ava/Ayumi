@@ -8,13 +8,13 @@ hopper-runner.service; stopped. See docs/runbooks/ava-worker-local-node.md ident
 
 Manual detached launch (node has NO systemd - container; cron/systemd forbidden):
 
-    cd /home/<user>/projects/Ayumi && nohup setsid .venv/bin/python scripts/hopper_runner.py >> logs/hopper_runner.out 2>&1 &
+    cd <repo-root> && nohup setsid .venv/bin/python scripts/hopper_runner.py >> logs/hopper_runner.out 2>&1 &
 
 Auto-restart: scripts/hopper_watchdog.sh (Owner watchdog directive 2026-09-22) - checks
 every 60s, relaunches with the pattern above, aborts after 3 consecutive failed relaunches.
 Launch once alongside the runner:
 
-    cd /home/<user>/projects/Ayumi && nohup setsid /bin/sh scripts/hopper_watchdog.sh >> logs/hopper_watchdog.log 2>&1 &
+    cd <repo-root> && nohup setsid /bin/sh scripts/hopper_watchdog.sh >> logs/hopper_watchdog.log 2>&1 &
 
 Stop cleanly (resume-safe): kill -TERM <pid>   # pid is in data/hopper-queue/state.json
 Status: .venv/bin/python scripts/hopper_runner.py --status
