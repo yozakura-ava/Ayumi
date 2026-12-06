@@ -174,6 +174,16 @@ class TestRunnerFailClosed:
         stop_event.is_set.side_effect = [True]
         monkeypatch.setattr(runner.threading, "Event", lambda: stop_event)
         monkeypatch.setattr(runner, "ForwardTestEngine", MagicMock(return_value=engine))
+        # Card 5e9afde7: the launcher now tears down via the bounded seam;
+        # its mechanics (fail-closed hard-exit, hang bound) are covered by
+        # tests/unit/forex_bot/test_wave5_rotation_failclosed_exit.py. This
+        # test exercises run-loop entry/exit only, under a globally mocked
+        # threading.Event that breaks real Thread bookkeeping — so inline the
+        # stop call instead of spawning the real teardown worker.
+        monkeypatch.setattr(
+            runner, "_stop_engine_bounded",
+            lambda engine, timeout_s=90.0: engine.stop(),
+        )
 
         rc = runner._run(self._fake_run_args(tmp_path))
         assert rc == 0

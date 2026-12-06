@@ -24,6 +24,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOASubscribeSpotsReq,
 )
 from ctrader_open_api.protobuf import Protobuf
+from twisted.application.internet import ClientService as _TwistedClientService
 from twisted.internet import reactor
 
 from .credential_store import CredentialStore
@@ -47,6 +48,30 @@ class SendError(Exception):
 
 class SessionAuthError(Exception):
     """Raised when app or account authentication fails."""
+
+
+def _stop_client_retries(client: Any) -> None:
+    """Card 5e9afde7: stop an SDK client's socket-level retry loop.
+
+    The vendored SDK's ``Client.stopService`` is gated on
+    ``self.running and self.isConnected`` — while the socket is DOWN it is a
+    silent no-op, so a dropped session's Twisted ``ClientService``
+    auto-retries the raw socket forever (live evidence: the 2026-12-05
+    19:14Z → 2026-12-06 05:00Z ConnectionDone storm, ~294k
+    'reconnecting → reconnecting' events while the state pinned at
+    'reconnecting'). A raw socket retry can never produce a working
+    session — app/account auth is session-level state lost on drop — so
+    the retry machine is stopped unconditionally via the Twisted base
+    class. Session-level recovery stays the owner's job (drop → fresh
+    session object → full re-auth).
+
+    Must run on the reactor thread (schedule with
+    ``reactor.callFromThread``). Never raises.
+    """
+    try:
+        _TwistedClientService.stopService(client)
+    except Exception:  # noqa: BLE001 — teardown must never raise here
+        logger.debug("client retry-loop stop raised (contained)", exc_info=True)
 
 
 # ── cTraderSession ─────────────────────────────────────────────────────────
@@ -152,6 +177,11 @@ class cTraderSession:
         self._set_state(SessionState.CONNECTING)
         self._tcp_connected.clear()
 
+        # Card 5e9afde7: stop any PRIOR client's retry loop before replacing
+        # it — an unstopped ClientService keeps retrying the socket forever.
+        prior = self._client
+        if prior is not None:
+            reactor.callFromThread(_stop_client_retries, prior)
         self._client = build_ctrader_client(self._host, self._port)
         self._client.setConnectedCallback(self._on_tcp_connected)
         self._client.setDisconnectedCallback(self._on_tcp_disconnected)
@@ -405,6 +435,14 @@ class cTraderSession:
         self._tcp_connected.clear()
         if self._state != SessionState.DISCONNECTED:
             self._set_state(SessionState.RECONNECTING)
+        # Card 5e9afde7: kill the SDK's socket-level auto-retry loop — left
+        # alive it storms ConnectionDone forever without ever re-authing
+        # (the pinned-'reconnecting' reconnect-loop wedge). Deferred to the
+        # next reactor iteration so the stop never re-enters the disconnect
+        # callback; recovery is the owner's job (fresh session, full auth).
+        client = getattr(self, "_client", None)
+        if client is not None:
+            reactor.callFromThread(_stop_client_retries, client)
         # Card b761beaf rin-r1 LOW-1: the drop is the observable reconnect
         # hook. Pending orders resolve INDETERMINATE (fate on the dropped
         # connection unknown, never fabricated) and the symbol cache
@@ -425,13 +463,16 @@ class cTraderSession:
 
         Stops the SDK client service and resets state.
         """
-        if self._client is not None:
+        client = self._client
+        if client is not None:
+            self._client = None
             try:
                 ReactorManager().ensure_running()
-                reactor.callFromThread(self._client.stopService)
+                # Card 5e9afde7: Twisted base stop — the SDK's override is a
+                # no-op while disconnected, which wedged the retry storm.
+                reactor.callFromThread(_stop_client_retries, client)
             except Exception:
                 logger.debug("Error stopping client service", exc_info=True)
-            self._client = None
 
         self._tcp_connected.clear()
         self._set_state(SessionState.DISCONNECTED)

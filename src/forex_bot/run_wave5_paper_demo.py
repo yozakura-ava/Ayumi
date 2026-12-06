@@ -586,6 +586,45 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
     return strategies, symbols, bar_minutes, strategy_timeframes or None
 
 
+_ENGINE_STOP_BUDGET_S = 90.0
+
+
+def _stop_engine_bounded(
+    engine: ForwardTestEngine,
+    timeout_s: float = _ENGINE_STOP_BUDGET_S,
+) -> None:
+    """Card 5e9afde7 (b): bounded, fail-closed engine teardown.
+
+    ``engine.stop()`` joins the health-monitor thread and tears down feed
+    and collector threads; when the broker IPC peer is dead those paths can
+    block — exactly how the roster wedged silently after 'requesting clean
+    stop' (2026-12-06 00:44Z: PID alive, zero log lines for ~4h). If the
+    stop does not complete within the budget, fail CLOSED: log CRITICAL
+    and hard-exit so systemd restarts the unit — a lost teardown beats a
+    wedged live roster.
+    """
+    done = threading.Event()
+
+    def _run() -> None:
+        try:
+            engine.stop()
+        except Exception:  # noqa: BLE001 — logged; the budget judge decides
+            logger.exception("engine.stop() raised during teardown")
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_run, name="engine-stop", daemon=True)
+    worker.start()
+    if not done.wait(timeout_s):
+        logger.critical(
+            "engine.stop() incomplete after %.0fs (broker IPC dead?) — "
+            "failing closed: hard-exit 3 so systemd restarts the roster",
+            timeout_s,
+        )
+        os._exit(3)
+    worker.join(timeout=5.0)
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -809,9 +848,22 @@ def _run(args: argparse.Namespace) -> int:
                 len(strategies), symbols, bar_minutes, DEMO_HOST)
     try:
         while not stop.is_set():
-            stop.wait(30)
+            stop.wait(5)
+            if not engine.is_running:
+                # Card 5e9afde7 (b): the engine stopped ITSELF — proactive
+                # 24h rotation ('requesting clean stop') or the reconnect
+                # circuit-breaker. Exit NOW so systemd auto-restarts the
+                # unit with a fresh session. Previously this loop waited
+                # only on SIGINT/SIGTERM, so a self-stopped engine left the
+                # process alive and silent for hours (2026-12-06 00:44Z
+                # wedge: PID alive, zero log lines for ~4h).
+                logger.info(
+                    "engine self-stopped (rotation/circuit-breaker) — "
+                    "exiting for systemd auto-restart (fail-closed)"
+                )
+                break
     finally:
-        engine.stop()
+        _stop_engine_bounded(engine)
         logger.info("%s", _stop_summary_line(engine))
         logger.info("engine stopped")
     return 0

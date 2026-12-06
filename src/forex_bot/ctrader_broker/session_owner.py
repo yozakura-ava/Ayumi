@@ -422,7 +422,21 @@ class BrokerSessionOwner:
                 return
             self._last_backoff_s = decision.sleep_seconds
             # Drop the dead session object; the next connect builds a fresh one.
+            # Card 5e9afde7: STOP the orphaned session's client BEFORE dropping
+            # the reference — an orphan keeps its Twisted ClientService retry
+            # loop alive forever (the 2026-12-05 19:14Z ConnectionDone storm
+            # that pinned state at 'reconnecting' for ~10h). disconnect() is
+            # bounded and contained; recovery always proceeds.
+            old_session = self._session
             self._session = None
+            if old_session is not None:
+                try:
+                    old_session.disconnect()
+                except Exception:  # noqa: BLE001 — recovery must proceed
+                    logger.warning(
+                        "orphaned-session disconnect failed (contained)",
+                        exc_info=True,
+                    )
             self._manager.unregister_market_client()
             self._schedule_next_connect(decision.sleep_seconds)
 
