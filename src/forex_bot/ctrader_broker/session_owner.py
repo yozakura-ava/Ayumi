@@ -951,8 +951,9 @@ class BrokerSessionOwner:
             kwargs["timeout"] = float(timeout)
         result = fn(int(pid), **kwargs)
         logger.info(
-            "amend-position handled: position_id=%s status=%s sl=%s tp=%s",
-            pid, result.get("status"), sl, tp,
+            "amend-position handled: position_id=%s status=%s sl=%s tp=%s "
+            "error_code=%s",
+            pid, result.get("status"), sl, tp, result.get("error_code"),
         )
         return result
 
