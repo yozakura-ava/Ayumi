@@ -1026,7 +1026,11 @@ class SessionOrderApi:
           dropped connection is unknown, never fabricated as a fill;
           waiters wake immediately instead of burning the full timeout;
         * the symbol cache clears — wire symbolIds must re-verify on the
-          fresh connection.
+          fresh connection;
+        * pending AMENDS sweep FAIL-CLOSED (rin-r1 MEDIUM-2): in-flight
+          amend verdicts resolve 'rejected'
+          (``error_code="CONNECTION_LOST"``) — unknown fate must never
+          read as accepted; callers re-verify via ``positions()``.
 
         Belt-and-braces: ``session_owner`` also drops the whole session
         object on connection loss (fresh session → fresh SessionOrderApi
@@ -1046,6 +1050,19 @@ class SessionOrderApi:
             # fabricated fill.
             close_pending = list(self._pending_closes.values())
             self._pending_closes.clear()
+        # rin-r1 MEDIUM-2 (card d44d6e86): pending AMENDS sweep too — a
+        # stale pending amend must not survive a reconnect to consume a
+        # post-reconnect 2132 (misattributed rejection of the NEW
+        # connection's amend) or leave a stale waiter hanging.
+        # FAIL-CLOSED semantics (differs from orders/closes, which stay
+        # 'submitted/accepted indeterminate'): an in-flight amend whose
+        # connection died resolves 'rejected' — we do NOT know whether
+        # the amend landed, so the verdict must never read as accepted;
+        # the documented contract is that the caller re-verifies via
+        # positions() (server truth) either way.
+        with self._lock:
+            amend_pending = list(self._pending_amends.values())
+            self._pending_amends.clear()
         for entry in pending:
             if entry.get("result") is None:
                 entry["result"] = {
@@ -1079,6 +1096,27 @@ class SessionOrderApi:
             except Exception:  # noqa: BLE001 — sweep must not die mid-way
                 logger.debug(
                     "SessionOrderApi: reconnect sweep event-set failed",
+                    exc_info=True,
+                )
+        # rin-r1 MEDIUM-2: resolve the swept amends (fail-closed).
+        for amend_entry in amend_pending:
+            if amend_entry.get("result") is None:
+                amend_entry["result"] = {
+                    "status": "rejected",
+                    "accepted": False,
+                    "error_code": "CONNECTION_LOST",
+                    "reason": (
+                        "indeterminate_connection_lost — in-flight amend "
+                        "verdict unknown after reconnect; fail-closed, "
+                        "re-verify via positions()"
+                    ),
+                }
+            try:
+                amend_entry["event"].set()
+            except Exception:  # noqa: BLE001 — sweep must not die mid-way
+                logger.debug(
+                    "SessionOrderApi: reconnect amend sweep event-set "
+                    "failed",
                     exc_info=True,
                 )
 
@@ -1572,9 +1610,36 @@ class SessionOrderApi:
         # so no _pending/_pending_closes entry would match and the event
         # would be silently dropped, leaving a naked position reported
         # as 'accepted'. ProtoOAOrderErrorEvent carries positionId.
+        #
+        # rin-r1 MEDIUM-1 (card d44d6e86): identity analysis FIRST, per
+        # the vendored descriptor (OpenApiMessages_pb2:
+        # ProtoOAOrderErrorEvent = payloadType, ctidTraderAccountId,
+        # errorCode, orderId, positionId, description) and the amend
+        # send path (ProtoOAAmendPositionSLTPReq = positionId only; the
+        # SessionClient-generated clientMsgId is NOT echoed on the error
+        # event). There is NO amend-unique wire identity to exact-match.
+        # Tightened attribution instead: the event belongs to the amend
+        # ONLY when no other in-flight intent can claim it —
+        #   * a pending OPEN ORDER entry matches (sole in-flight / id
+        #     fallback in _match_pending), or
+        #   * a pending CLOSE is registered for the same positionId.
+        # In both cases we fall through to the normal correlation below.
+        # Residual ambiguity (documented, accepted): a SECOND concurrent
+        # amend on the SAME position is indistinguishable on the wire —
+        # mitigated structurally because _pending_amends holds ONE slot
+        # per positionId, so amend_position_sltp calls for a position
+        # are effectively serialized (the second call overwrites the
+        # slot; the first waiter's pop is identity-guarded).
         amend_pid = getattr(payload, "positionId", None)
         amend_pid = int(amend_pid) if amend_pid else None
+        amend_order_id = str(getattr(payload, "orderId", "") or "")
+        amend_claimed_elsewhere = False
         if amend_pid is not None:
+            with self._lock:
+                other_close = self._pending_closes.get(amend_pid) is not None
+            other_order = self._match_pending("", amend_order_id) is not None
+            amend_claimed_elsewhere = other_close or other_order
+        if amend_pid is not None and not amend_claimed_elsewhere:
             with self._lock:
                 amend_entry = self._pending_amends.get(amend_pid)
             if amend_entry is not None:

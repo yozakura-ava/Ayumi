@@ -168,6 +168,126 @@ def test_unrelated_position_error_does_not_reject(extract_identity) -> None:
     assert verdict["accepted"] is True, "unrelated 2132 must NOT reject"
 
 
+# ── 3. Wire send failure still fails closed ───────────────────────────────
+
+
+# ── rin-r1 MEDIUM-1: misattribution guard ─────────────────────────────────
+
+
+def test_error_for_pending_close_same_position_does_not_reject_amend(
+    extract_identity,
+) -> None:
+    """A 2132 for a pending CLOSE on the same position must NOT be
+    stolen by the amend correlation (rin-r1 MEDIUM-1): the close gets
+    the rejection; the amend keeps its structural-ack verdict."""
+    session = FakeAmendSession({42: (3, 50_000, 2)})
+    api = SessionOrderApi(session, _ACCOUNT_ID)
+    api._symbol_digits = {3: 5}
+    close_entry = {
+        "event": threading.Event(),
+        "result": None,
+        "_position_id": 42,
+    }
+    with api._lock:
+        api._pending_closes[42] = close_entry
+    timer = _fire_after(0.05, session, 42, "TRADING_BAD_STOPS")
+    try:
+        verdict = api.amend_position_sltp(
+            42, sl=1.30051, ref_price=1.29971, error_event_wait=0.15
+        )
+    finally:
+        timer.join()
+    assert verdict["accepted"] is True, (
+        "2132 belonging to an in-flight CLOSE must NOT reject the amend"
+    )
+    assert close_entry["result"] is not None
+    assert close_entry["result"]["status"] == "rejected"
+
+
+def test_error_matching_inflight_order_does_not_reject_amend(
+    extract_identity,
+) -> None:
+    """A 2132 for a different ORDER (sole in-flight fallback) on the
+    same connection must NOT be attributed to the pending amend."""
+    session = FakeAmendSession({42: (3, 50_000, 2)})
+    api = SessionOrderApi(session, _ACCOUNT_ID)
+    api._symbol_digits = {3: 5}
+    order_entry = {
+        "event": threading.Event(),
+        "result": None,
+        "_client_order_id": "ord-1",
+    }
+    with api._lock:
+        api._pending["ord-1"] = order_entry
+    timer = _fire_after(0.05, session, 42, "TRADING_BAD_STOPS")
+    try:
+        verdict = api.amend_position_sltp(
+            42, sl=1.30051, ref_price=1.29971, error_event_wait=0.15
+        )
+    finally:
+        timer.join()
+    assert verdict["accepted"] is True, (
+        "2132 belonging to an in-flight ORDER must NOT reject the amend"
+    )
+    assert order_entry["result"] is not None
+
+
+def test_amend_still_rejected_with_no_competing_intent(extract_identity) -> None:
+    """Guard the tightening itself: with NO pending order/close, the
+    same-position 2132 still upgrades the amend verdict to rejected."""
+    session = FakeAmendSession({42: (3, 50_000, 2)})
+    api = SessionOrderApi(session, _ACCOUNT_ID)
+    api._symbol_digits = {3: 5}
+    timer = _fire_after(0.05, session, 42, "TRADING_BAD_STOPS")
+    try:
+        verdict = api.amend_position_sltp(
+            42, sl=1.30051, ref_price=1.29971, error_event_wait=0.15
+        )
+    finally:
+        timer.join()
+    assert verdict["status"] == "rejected"
+    assert verdict["error_code"] == "TRADING_BAD_STOPS"
+
+
+# ── rin-r1 MEDIUM-2: reconnect sweep of pending amends ──────────────────
+
+
+def test_on_reconnect_sweeps_pending_amend_fail_closed(
+    extract_identity,
+) -> None:
+    """A pending amend whose connection drops resolves FAIL-CLOSED
+    ('rejected', CONNECTION_LOST) — never accepted, never hanging, and
+    the pending map is empty afterwards (cannot consume a post-
+    reconnect 2132)."""
+    session = FakeAmendSession({42: (3, 50_000, 2)})
+    api = SessionOrderApi(session, _ACCOUNT_ID)
+    api._symbol_digits = {3: 5}
+    verdict_box: dict = {}
+
+    def _run() -> None:
+        verdict_box["v"] = api.amend_position_sltp(
+            42, sl=1.30051, ref_price=1.29971, error_event_wait=2.0
+        )
+
+    t = threading.Thread(target=_run)
+    t.start()
+    try:
+        import time
+
+        time.sleep(0.05)
+        api.on_reconnect()
+    finally:
+        t.join(timeout=3)
+    assert not t.is_alive(), "amend waiter must wake on reconnect"
+    verdict = verdict_box["v"]
+    assert verdict["status"] == "rejected"
+    assert verdict["accepted"] is False
+    assert verdict["error_code"] == "CONNECTION_LOST"
+    assert "re-verify" in (verdict["reason"] or "")
+    with api._lock:
+        assert api._pending_amends == {}, "no stale pending amend"
+
+
 # ── 3. Wire send failure still fails closed ──────────────────────────────
 
 

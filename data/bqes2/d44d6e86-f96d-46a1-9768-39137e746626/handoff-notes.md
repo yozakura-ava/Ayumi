@@ -98,3 +98,28 @@ changed on this card — investigation only, per fence.)
   implemented here — follow-up card.
 - c85bf4e6 (real ledger symbols) is still unmerged; until it deploys,
   placeholder-symbol remediation fails closed (typed) by design.
+
+## r1 resolution (rin REQUEST_CHANGES, 2026-12-07)
+
+- **M1 (2132 misattribution):** descriptor inspection FIRST —
+  `ProtoOAOrderErrorEvent` = payloadType, ctidTraderAccountId, errorCode,
+  orderId, positionId, description; NO clientMsgId, and the amend send
+  (`ProtoOAAmendPositionSLTPReq`) carries positionId only, with the
+  SessionClient-generated clientMsgId not echoed on the error event. No
+  amend-unique wire identity exists → tightened attribution: the event is
+  attributed to the pending amend ONLY when no other in-flight intent can
+  claim it (pending open-order entry via `_match_pending`, or a pending
+  close for the same positionId — those fall through to normal
+  correlation). Residual ambiguity documented in-code: a second concurrent
+  amend on the SAME position is indistinguishable, mitigated structurally
+  by the single `_pending_amends[pid]` slot. Regression tests: close-claim,
+  order-claim, and no-competitor-still-rejects.
+- **M2 (reconnect sweep):** `on_reconnect()` now sweeps `_pending_amends`
+  FAIL-CLOSED — in-flight amend verdicts resolve `rejected` /
+  `error_code="CONNECTION_LOST"` (never accepted, waiter wakes
+  immediately, map emptied so a post-reconnect 2132 cannot be consumed by
+  a stale entry). Deliberately stricter than orders/closes
+  (`indeterminate_connection_lost`, submitted/accepted) because an
+  unknown amend fate must never read as accepted. Regression test:
+  `test_on_reconnect_sweeps_pending_amend_fail_closed`.
+- Scoped tests: 54 passed (4 files, run_test_scope.sh); full suite NOT run.
