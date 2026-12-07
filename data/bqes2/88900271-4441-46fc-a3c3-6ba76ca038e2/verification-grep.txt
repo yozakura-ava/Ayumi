@@ -1,0 +1,150 @@
+## a) stageb runner: data_admission import + assert_admitted full_window=True
+66:from forex_bot import data_admission  # noqa: E402
+239:# scripts/rsi_e6_data_admission.py + rsi_e6_gap_truncation_audit.py) run
+686:    (:mod:`forex_bot.data_admission`) is written against the TimescaleDB
+724:                       broker=_lit(data_admission.BROKER), csv=_lit(csv_path)))
+735:            """.format(broker=_lit(data_admission.BROKER),
+1382:                         "data_admission.assert_admitted(conn, SYMBOL, 'M15', "
+1436:    # --full-window the run is gated through data_admission.assert_admitted()
+1445:            status = data_admission.assert_admitted(
+1447:        except data_admission.DataDepthError as exc:
+1469:                     if r.startswith(data_admission.FULL_WINDOW_BYPASS_PREFIX)),
+1382:                         "data_admission.assert_admitted(conn, SYMBOL, 'M15', "
+1436:    # --full-window the run is gated through data_admission.assert_admitted()
+1445:            status = data_admission.assert_admitted(
+679:def _build_full_window_admission_connection(market: MarketBars,
+693:    ``full_window=True`` -- i.e. ``--full-window`` could never run.  The
+1383:                         "full_window=True) BEFORE any cell runs (fail-loud on "
+1388:                         "full_window=True and effective_n_trials EXPLICITLY and "
+1414:    if args.full_window and args.max_bars is not None:
+1417:    if args.full_window and args.smoke:
+1421:    full_window = bool(args.full_window)
+1423:    cap: int | None = (None if full_window
+1435:    # The aa278334 full_window override finally has a PRODUCTION caller: with
+1439:    full_window_admission: dict[str, Any] | None = None
+1441:    if full_window:
+1442:        admission_conn, admission_surface = _build_full_window_admission_connection(
+1446:                admission_conn, SYMBOL, "M15", full_window=True)
+1448:            full_window_admission = {
+1449:                "full_window": True,
+1457:            full_window_admission = {
+1458:                "full_window": True,
+1484:    if full_window and not (full_window_admission or {}).get("admitted", False):
+1494:            "full_window": True,
+1495:            "full_window_admission": full_window_admission,
+1806:    if full_window:
+1813:                       "full_window experiment override, card aa278334)"),
+1853:        "full_window": full_window,
+1854:        "full_window_admission": full_window_admission,
+
+## b) zero-signal guard: waiver flag + exit 3
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:1:"""I-14 zero-signal guard + full-window wiring tests (card 88900271).
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:10:* an I-14 zero-signal guard: a cell that produced NO signals fails the
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:12:  non-zero), waivable only via the explicit ``--allow-zero-signals``
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:63:    """zero_signal_lanes(): cells with signal_count == 0, sorted, pure."""
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:65:    def test_no_zero_signal_cells_returns_empty(self, runner):
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:67:        assert runner.zero_signal_lanes(cells) == []
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:69:    def test_zero_signal_cells_are_named(self, runner):
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:71:        assert runner.zero_signal_lanes(cells) == ["b@OOS", "c@IS"]
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:75:        assert runner.zero_signal_lanes(cells) == ["a@IS", "z@IS"]
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:79:        assert runner.zero_signal_lanes({"x@IS": {}}) == ["x@IS"]
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:84:        runner.zero_signal_lanes(cells)
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:92:    """The runner exposes --allow-zero-signals and fails loud on zero cells."""
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:96:        assert "--allow-zero-signals" in src
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:97:        assert "args.allow_zero_signals" in src
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:99:    def test_runner_source_records_zero_signal_lanes_in_cycle_findings(self):
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:101:        assert '"zero_signal_lanes"' in src
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:102:        assert '"zero_signal_waiver"' in src
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:105:    def test_runner_source_returns_non_zero_on_zero_signal_lanes(self):
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:107:        assert "if zero_lanes and not args.allow_zero_signals:" in src
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:108:        assert "return 3" in src
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:114:        fail_at = src.index("if zero_lanes and not args.allow_zero_signals:")
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:153:    def test_zero_signal_helper_is_pure_and_importable(self, runner):
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py:154:        assert callable(runner.zero_signal_lanes)
+scripts/rsi_cycle_runner_stageb.py:754:def zero_signal_lanes(cells: dict) -> list[str]:
+scripts/rsi_cycle_runner_stageb.py:1149:            # the kz-adx family structurally emit zero signals).
+scripts/rsi_cycle_runner_stageb.py:1392:    ap.add_argument("--allow-zero-signals", action="store_true",
+scripts/rsi_cycle_runner_stageb.py:1393:                    help="explicitly WAIVE the I-14 zero-signal guard: cells that "
+scripts/rsi_cycle_runner_stageb.py:1500:                "zero_signal_lanes": [],
+scripts/rsi_cycle_runner_stageb.py:1533:    # I-14 zero-signal guard (card 88900271): a cell that produced NO signals
+scripts/rsi_cycle_runner_stageb.py:1538:    # --allow-zero-signals waives it.
+scripts/rsi_cycle_runner_stageb.py:1539:    zero_lanes = zero_signal_lanes(cells)
+scripts/rsi_cycle_runner_stageb.py:1866:            "zero_signal_lanes": zero_lanes,
+scripts/rsi_cycle_runner_stageb.py:1867:            "zero_signal_waiver": (
+scripts/rsi_cycle_runner_stageb.py:1868:                "--allow-zero-signals (explicitly waived; zero-signal lanes "
+scripts/rsi_cycle_runner_stageb.py:1869:                "recorded, cycle NOT failed)" if (zero_lanes and args.allow_zero_signals)
+scripts/rsi_cycle_runner_stageb.py:1871:            "loud_fail": bool(inert_hits) or bool(zero_lanes and not args.allow_zero_signals),
+scripts/rsi_cycle_runner_stageb.py:1883:    # I-14 zero-signal guard: a cell that produced NO signals fails the cycle
+scripts/rsi_cycle_runner_stageb.py:1885:    # finding is auditable.  --allow-zero-signals waives it explicitly.
+scripts/rsi_cycle_runner_stageb.py:1886:    if zero_lanes and not args.allow_zero_signals:
+scripts/rsi_cycle_runner_stageb.py:1889:        print("[guard] FAILING LOUD: zero-signal lanes (pass --allow-zero-signals "
+scripts/rsi_cycle_runner_stageb.py:1891:        return 3
+scripts/rsi_cycle_runner_stageb.py:1893:        print(f"[guard] zero-signal lanes WAIVED (--allow-zero-signals): "
+
+## c) data_admission: admission_report plumbs full_window into check_admission
+36:it) accept an EXPLICIT per-call ``full_window=True`` override.  In that
+96:    full_window: bool = False
+125:    full_window: bool = False,
+134:    ``full_window=True`` the bar-count floor is bypassed (the cheap proxy)
+155:    if full_window:
+164:                f"for {timeframe} bypassed by explicit full_window=True "
+245:    full_window: bool = False,
+249:    With ``full_window=True`` (card aa278334) the bar-count floor is
+259:        timeframe, count, months, full_window=full_window
+268:        full_window=full_window,
+278:    full_window: bool = False,
+282:    ``full_window=True`` is the explicit experiment override (card
+287:        conn, symbol, timeframe, full_window=full_window
+299:    full_window: bool = False,
+303:    # full_window=True (card 88900271) plumbs the explicit experiment
+312:                conn, symbol, timeframe, full_window=full_window
+
+## d) experiment_ledger: wrap raises LedgerNotInstantiated on missing init row
+180:class LedgerNotInstantiated(RuntimeError):
+428:def _assert_ledger_instantiated(path: Path) -> None:
+429:    """Raise :class:`LedgerNotInstantiated` unless the ledger has a valid
+432:        raise LedgerNotInstantiated(
+442:        raise LedgerNotInstantiated(
+475:    :class:`LedgerNotInstantiated` is raised BEFORE any row is written and
+496:    # LedgerNotInstantiated is raised with ZERO rows written and NO child
+498:    _assert_ledger_instantiated(LEDGER_PATH)
+
+## e) dsr_integration: ValueError when effective_n_trials > n_trials
+234:    nominal_n_trials: int, effective_n_trials: int
+241:    - ``dsr_effective_n_trials`` (int) — the effective count used as the
+255:        round(effective_n_trials / nominal_n_trials, 6)
+263:    if effective_n_trials > nominal_n_trials:
+264:        raise ValueError(
+265:            f"effective_n_trials ({effective_n_trials}) exceeds the nominal "
+270:        "dsr_effective_n_trials": int(effective_n_trials),
+276:            expected_max_sharpe(effective_n_trials)
+277:            if effective_n_trials > 1
+287:    effective_n_trials: int | None = None,
+304:    When ``effective_n_trials`` is passed (explicit, per-run, keyword-only
+307:    ``min_track_record`` are computed against ``effective_n_trials``, and
+310:    :func:`_effective_n_annotation`): ``dsr_effective_n_trials``,
+326:        effective_n_trials: optional explicit per-run effective number of
+335:        ValueError: if ``effective_n_trials`` is not an ``int >= 1``.
+337:    if effective_n_trials is not None and (
+338:        isinstance(effective_n_trials, bool)
+339:        or not isinstance(effective_n_trials, int)
+340:        or effective_n_trials < 1
+342:        raise ValueError(
+343:            "effective_n_trials must be an int >= 1, got "
+344:            f"{effective_n_trials!r}"
+349:    if effective_n_trials is not None and effective_n_trials > n_trials:
+350:        raise ValueError(
+351:            f"effective_n_trials ({effective_n_trials}) exceeds the nominal "
+358:    dsr_n_input = n_trials if effective_n_trials is None else effective_n_trials
+425:        if effective_n_trials is not None:
+427:                _effective_n_annotation(n_trials, effective_n_trials)
+497:    Skips blank lines. Raises :class:`ValueError` if any non-empty line
+509:            raise ValueError(f"{path}: invalid JSON on line {lineno}: {e}") from e
+517:    effective_n_trials: int | None = None,
+523:    :func:`generate_tier_ranking`). When ``effective_n_trials`` is passed
+526:    ``effective_n_trials`` in the wrapper.
+531:        entries, n_trials=n_trials, effective_n_trials=effective_n_trials
+540:    if effective_n_trials is not None:
+541:        wrapper["effective_n_trials"] = int(effective_n_trials)
+566:    effective_n_trials: int | None = None,
+587:            p, n_trials=n_trials, effective_n_trials=effective_n_trials

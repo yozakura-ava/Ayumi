@@ -658,3 +658,57 @@ class TestEffectiveNRecording:
         assert e["dsr_nominal_n_trials"] == 1
         assert e["dsr_effective_n_trials"] == 1
         assert e["dsr_effective_n_ratio"] == 1.0  # 1/1, no ZeroDivisionError
+
+
+class TestEffectiveNTrialsFailLoud:
+    """Card 88900271 (review LOW): the DSR caller contract is enforced.
+
+    The experiment path must pass an EXPLICIT effective trial count, and
+    that count is a CORRECTION of the nominal count -- it can never exceed
+    it.  An incoherent (effective > nominal) request fails loud instead of
+    silently annotating a nonsensical DSR input.
+    """
+
+    def test_effective_greater_than_nominal_is_refused(self):
+        with pytest.raises(ValueError) as exc:
+            annotate_wf_results_with_dsr(
+                [_make_entry()], n_trials=5, effective_n_trials=6
+            )
+        msg = str(exc.value)
+        assert "6" in msg and "5" in msg
+        assert "effective_n_trials" in msg
+
+    def test_effective_greater_than_nominal_refusal_is_loud_and_total(self):
+        # No partial annotation is produced: the whole call raises.
+        with pytest.raises(ValueError):
+            annotate_wf_results_with_dsr(
+                [_make_entry()], n_trials=3, effective_n_trials=4
+            )
+
+    def test_effective_equal_to_nominal_is_accepted(self):
+        annotated = annotate_wf_results_with_dsr(
+            [_make_entry()], n_trials=7, effective_n_trials=7
+        )
+        e = annotated[0]
+        assert e["dsr_effective_n_trials"] == 7
+        assert e["dsr_effective_n_ratio"] == 1.0
+
+    def test_effective_smaller_than_nominal_is_accepted(self):
+        annotated = annotate_wf_results_with_dsr(
+            [_make_entry()], n_trials=20, effective_n_trials=5
+        )
+        e = annotated[0]
+        assert e["dsr_effective_n_trials"] == 5
+        assert e["dsr_effective_n_ratio"] == 0.25
+
+    def test_non_positive_effective_is_refused(self):
+        with pytest.raises(ValueError):
+            annotate_wf_results_with_dsr(
+                [_make_entry()], n_trials=5, effective_n_trials=0
+            )
+
+    def test_non_int_effective_is_refused(self):
+        with pytest.raises(ValueError):
+            annotate_wf_results_with_dsr(
+                [_make_entry()], n_trials=5, effective_n_trials=2.5
+            )

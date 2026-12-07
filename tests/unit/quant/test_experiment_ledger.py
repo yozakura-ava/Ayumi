@@ -95,6 +95,8 @@ class TestCompleteAcceptance:
     """A complete conditions record is admitted with the full field set."""
 
     def test_wrap_complete_run_row_carries_all_fields(self, ledger_env):
+        # Card 88900271: wrap() requires an instantiated ledger (init row).
+        el.instantiate()
         rc = el.wrap(
             [sys.executable, "-c", "print('ok')"],
             experiment_id="E-M3", dataset_id="D-M3",
@@ -104,8 +106,9 @@ class TestCompleteAcceptance:
         )
         assert rc == 0
         rows = el.read_rows(ledger_env)
-        assert len(rows) == 2
-        for row in rows:
+        # init row + attempt_started + terminal
+        assert len(rows) == 3
+        for row in rows[1:]:
             cond = row["conditions"]
             # All six stated-condition fields (code revision = code_commit).
             assert cond["instrument"] == "EURUSD"
@@ -121,6 +124,7 @@ class TestCompleteAcceptance:
             assert row["verified_symbol"] == "EURUSD"
 
     def test_wrap_start_and_terminal_identical_continuity(self, ledger_env):
+        el.instantiate()
         el.wrap(
             [sys.executable, "-c", "print('ok')"],
             experiment_id="E-M3", dataset_id="D-M3",
@@ -129,7 +133,7 @@ class TestCompleteAcceptance:
             hypothesis_id="H-M3-01", candidate="SRMR+", lane="exploratory",
         )
         rows = el.read_rows(ledger_env)
-        start, terminal = rows
+        start, terminal = rows[1], rows[2]
         assert start["event"] == "attempt_started"
         assert terminal["event"] == "completed"
         for field in ("experiment_id", "run_id", "hypothesis_id",
@@ -267,3 +271,125 @@ class TestPipGuardPrecedence:
                 symbol="XAUUSD", pip_size=None,
                 conditions=complete_conditions())
         _zero_rows(ledger_env)
+
+
+class TestLedgerInitPrecondition:
+    """Card 88900271 (review LOW): wrap() requires an instantiated ledger.
+
+    Fail-loud AND fail-closed: a run attempted against a ledger with no
+    'ledger-instantiated' init row is refused BEFORE any row is written and
+    BEFORE the child process is spawned (zero rows, no child, no runs dir).
+    """
+
+    def test_wrap_refuses_uninstantiated_ledger_zero_rows(self, ledger_env):
+        with pytest.raises(el.LedgerNotInstantiated):
+            el.wrap([sys.executable, "-c", "print('should not run')"],
+                    experiment_id="E-1", dataset_id="D-1",
+                    dataset_fingerprint="fp", conditions=complete_conditions())
+        _zero_rows(ledger_env)
+        # No child was spawned: no runs dir was created.
+        assert not el.RUNS_DIR.exists()
+
+    def test_wrap_refusal_message_states_the_fix(self, ledger_env):
+        with pytest.raises(el.LedgerNotInstantiated) as exc:
+            el.wrap([sys.executable, "-c", "pass"],
+                    experiment_id="E-1", dataset_id="D-1",
+                    dataset_fingerprint="fp", conditions=complete_conditions())
+        msg = str(exc.value)
+        assert "instantiate" in msg
+        assert el.LEDGER_INIT_EVENT in msg
+
+    def test_wrap_refuses_ledger_with_rows_but_no_init_row(self, ledger_env):
+        row = {"schema_version": el.SCHEMA_VERSION, "ts": "t",
+               "event": "attempt_started", "run_id": "r1"}
+        with ledger_env.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+        before = ledger_env.read_text(encoding="utf-8")
+        with pytest.raises(el.LedgerNotInstantiated):
+            el.wrap([sys.executable, "-c", "pass"],
+                    experiment_id="E-1", dataset_id="D-1",
+                    dataset_fingerprint="fp", conditions=complete_conditions())
+        # The pre-existing row is untouched and NO new row was appended.
+        assert ledger_env.read_text(encoding="utf-8") == before
+
+    def test_wrap_accepts_instantiated_ledger(self, ledger_env):
+        el.instantiate()
+        rc = el.wrap(
+            [sys.executable, "-c", "print('ok')"],
+            experiment_id="E-1", dataset_id="D-1",
+            dataset_fingerprint="fp", conditions=complete_conditions(),
+        )
+        assert rc == 0
+        events = [r["event"] for r in el.read_rows(ledger_env)]
+        assert events == [el.LEDGER_INIT_EVENT, "attempt_started", "completed"]
+
+    def test_conditions_refusal_takes_precedence_over_init_refusal(
+        self, ledger_env
+    ):
+        # An incomplete conditions record is refused with
+        # ConditionsIncomplete (the pre-existing fail-closed contract),
+        # not LedgerNotInstantiated.
+        conditions = complete_conditions()
+        del conditions["timeframe"]
+        with pytest.raises(ConditionsIncomplete):
+            el.wrap([sys.executable, "-c", "pass"],
+                    experiment_id="E-1", dataset_id="D-1",
+                    dataset_fingerprint="fp", conditions=conditions)
+        _zero_rows(ledger_env)
+
+    def test_pip_guard_refusal_takes_precedence_over_init_refusal(
+        self, ledger_env
+    ):
+        # M1 pip guard precedence is preserved: an unverified XAUUSD run
+        # still raises RunPreambleError (not LedgerNotInstantiated).
+        with pytest.raises(RunPreambleError):
+            el.wrap([sys.executable, "-c", "pass"],
+                    experiment_id="E-1", dataset_id="D-1",
+                    dataset_fingerprint="fp", symbol="XAUUSD",
+                    pip_size=None, conditions=complete_conditions())
+        _zero_rows(ledger_env)
+
+
+class TestStartsWithoutInitReconciliation:
+    """reconcile() reports attempt_started rows that precede the init row."""
+
+    def _start_row(self, **extra) -> dict:
+        row = {
+            "schema_version": el.SCHEMA_VERSION, "ts": "t",
+            "event": "attempt_started", "run_id": "r1",
+            "experiment_id": "E", "hypothesis_id": "H-M3-01",
+            "candidate": None, "lane": None, "code_commit": "c",
+            "status": "running", "argv": [],
+        }
+        row.update(extra)
+        return row
+
+    def test_reconcile_counts_a_start_without_init(self, ledger_env):
+        # A hand-crafted ledger: attempt_started BEFORE any init row.
+        row = self._start_row(conditions=complete_conditions())
+        with ledger_env.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+        rep = el.reconcile(ledger_env)
+        assert rep["init_rows"] == 0
+        assert rep["starts_without_init"] == 1
+        assert rep["starts_without_init_run_ids"] == ["r1"]
+
+    def test_reconcile_clean_ledger_reports_zero_starts_without_init(
+        self, ledger_env
+    ):
+        el.instantiate()
+        el.admit_run_row(self._start_row(conditions=complete_conditions()))
+        terminal = dict(self._start_row(conditions=complete_conditions()),
+                        event="completed", status="completed")
+        el.admit_run_row(terminal)
+        rep = el.reconcile(ledger_env)
+        assert rep["starts_without_init"] == 0
+        assert rep["starts_without_init_run_ids"] == []
+
+    def test_format_report_includes_the_starts_without_init_line(
+        self, ledger_env
+    ):
+        el.instantiate()
+        rep = el.reconcile(ledger_env)
+        text = el.format_report(rep)
+        assert "starts w/o init" in text

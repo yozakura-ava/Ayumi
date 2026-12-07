@@ -256,6 +256,16 @@ def _effective_n_annotation(
         if nominal_n_trials > 0
         else None
     )
+    # Card 88900271 (review LOW): an EFFECTIVE count ABOVE the nominal count
+    # is incoherent -- the nominal count is the number of trials actually
+    # performed, so an "effective" count larger than it cannot be a
+    # correction.  Fail-loud, naming BOTH counts.
+    if effective_n_trials > nominal_n_trials:
+        raise ValueError(
+            f"effective_n_trials ({effective_n_trials}) exceeds the nominal "
+            f"n_trials ({nominal_n_trials}); the effective count is a "
+            f"correction of the nominal count and can never exceed it"
+        )
     return {
         "dsr_effective_n_trials": int(effective_n_trials),
         "dsr_n_convention": DSR_N_CONVENTION_EFFECTIVE,
@@ -332,6 +342,15 @@ def annotate_wf_results_with_dsr(
         raise ValueError(
             "effective_n_trials must be an int >= 1, got "
             f"{effective_n_trials!r}"
+        )
+    # Card 88900271 (review LOW): effective > nominal is incoherent -- fail
+    # loud BEFORE any annotation is produced, naming BOTH counts.  Equal or
+    # smaller effective values annotate exactly as before.
+    if effective_n_trials is not None and effective_n_trials > n_trials:
+        raise ValueError(
+            f"effective_n_trials ({effective_n_trials}) exceeds the nominal "
+            f"n_trials ({n_trials}); the effective count is a correction of "
+            f"the nominal count and can never exceed it"
         )
 
     # DSR multiple-testing input: nominal by default; flips to the

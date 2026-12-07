@@ -201,8 +201,29 @@ def evaluate_rules(
 # ── DB-backed helpers (same DSN resolution as the backfill) ───────────────────
 
 
+def _is_duckdb_connection(conn) -> bool:
+    """True for a duckdb connection (the market snapshot's own DB handle).
+
+    The canonical admission surface is TimescaleDB (``market_bars``), but
+    the RSI harness walks a duckdb SNAPSHOT of the market DB, whose table is
+    ``bars`` with a different column surface.  The duckdb branch of
+    :func:`fetch_depth` therefore queries the SAME logical relation name
+    (``market_bars``) with duckdb parameter placeholders -- the caller
+    (the RSI runner) exposes that relation as a view over the union of the
+    frozen CSV history and the snapshot bars it actually walks.
+    """
+    return type(conn).__name__ == "DuckDBPyConnection"
+
+
 def fetch_depth(conn, symbol: str, timeframe: str) -> tuple[int, datetime | None, datetime | None]:
     """Return (bar_count, first_open_time, last_open_time) for one combo."""
+    if _is_duckdb_connection(conn):
+        row = conn.execute(
+            "SELECT COUNT(*), MIN(open_time), MAX(open_time) FROM market_bars "
+            "WHERE symbol = ? AND timeframe = ? AND broker = ?",
+            [symbol, timeframe, BROKER]).fetchone()
+        count, first, last = row if row else (0, None, None)
+        return int(count or 0), first, last
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -274,12 +295,22 @@ def admission_report(
     conn,
     symbols: Iterable[str],
     timeframes: Iterable[str],
+    *,
+    full_window: bool = False,
 ) -> dict[str, AdmissionStatus]:
     """Build a full {\"SYM/TF\": status} report for the requested grid."""
     report: dict[str, AdmissionStatus] = {}
+    # full_window=True (card 88900271) plumbs the explicit experiment
+    # override into EVERY combo's check_admission call, so a report
+    # requested for a full-window experiment is evaluated on the same terms
+    # as a single-cell check (bypassed bar-count floor, retained
+    # time-depth floor, LOUD FULL-WINDOW-BYPASS statement).  The default
+    # path is unchanged.
     for symbol in symbols:
         for timeframe in timeframes:
-            report[f"{symbol}/{timeframe}"] = check_admission(conn, symbol, timeframe)
+            report[f"{symbol}/{timeframe}"] = check_admission(
+                conn, symbol, timeframe, full_window=full_window
+            )
     return report
 
 

@@ -177,6 +177,21 @@ class LedgerCorruptionError(RuntimeError):
     broken ledger, so instantiate() refuses loudly."""
 
 
+class LedgerNotInstantiated(RuntimeError):
+    """Raised when a run is wrapped against a ledger that was never
+    instantiated (card 88900271, review LOW: attempt_started coupling).
+
+    Fail-loud and fail-CLOSED: :func:`wrap` refuses BEFORE any row is
+    written and BEFORE the child process is spawned, so a run can never
+    start on a ledger that lacks its ``ledger-instantiated`` init row
+    (the init row is what makes the ledger's rows interpretable: schema
+    version, code commit, instantiation point).
+
+    Fix: call :func:`instantiate` (idempotent) on the same ledger path
+    first -- ``python -m forex_bot.quant.experiment_ledger instantiate``.
+    """
+
+
 def validate_conditions(conditions: dict | None) -> dict:
     """Validate a stated run-conditions record; return a canonical copy.
 
@@ -410,6 +425,29 @@ def admit_run_row(
     return admitted
 
 
+def _assert_ledger_instantiated(path: Path) -> None:
+    """Raise :class:`LedgerNotInstantiated` unless the ledger has a valid
+    init row (card 88900271). Read-only; raises BEFORE any append."""
+    if not path.exists() or path.stat().st_size == 0:
+        raise LedgerNotInstantiated(
+            f"Ledger {path} was never instantiated (no rows, no "
+            f"'{LEDGER_INIT_EVENT}' init row). Call instantiate() "
+            f"first: python -m forex_bot.quant."
+            f"experiment_ledger instantiate --ledger {path}. Refusing to "
+            f"write an attempt_started row onto an un-instantiated ledger."
+        )
+    rows = _read_lines_strict(path)
+    init_rows = [r for r in rows if r.get("event") == LEDGER_INIT_EVENT]
+    if not init_rows:
+        raise LedgerNotInstantiated(
+            f"Ledger {path} has {len(rows)} row(s) but no "
+            f"'{LEDGER_INIT_EVENT}' init row. Call instantiate() first: "
+            f"python -m forex_bot.quant.experiment_ledger instantiate "
+            f"--ledger {path}. Refusing to write an attempt_started row "
+            f"onto an un-instantiated ledger."
+        )
+
+
 def wrap(argv: list[str], *, experiment_id: str, dataset_id: str,
          dataset_fingerprint: str, symbol: str | None = None,
          pip_size: float | None = None, conditions: dict | None = None,
@@ -430,10 +468,34 @@ def wrap(argv: list[str], *, experiment_id: str, dataset_id: str,
     When ``symbol`` is provided, the run preamble is verified (fail-closed)
     BEFORE the attempt_started row is written: an unverified or mismatched
     XAUUSD/precious-metal run raises ``RunPreambleError`` with zero rows
-    written (M1 precondition). """
+    written (M1 precondition).
+
+    Ledger-init precondition (card 88900271): the ledger must already carry
+    its ``ledger-instantiated`` init row, otherwise
+    :class:`LedgerNotInstantiated` is raised BEFORE any row is written and
+    BEFORE the child is spawned (zero rows, no child).  Call
+    :func:`instantiate` (idempotent) on the same ledger path first.
+
+    CALLER CONTRACT (card 88900271): experiment dispatch callers must pass
+    ``full_window=True`` (the explicit full-window admission override) and
+    ``effective_n_trials`` EXPLICITLY -- never ambient -- and must state the
+    window they walked in the ledger's ``conditions`` record
+    (``conditions['window'] = {'start': ..., 'end': ...}``), so the ledger
+    row says which window the run actually covered.
+    """
     # Conditions FIRST, before any mkdir/append/child spawn: an incomplete
     # record must leave ZERO rows and never launch the wrapped command.
     validated = validate_conditions(conditions)
+    # M1 pip guard (precedence preserved): an unverified/mismatched
+    # precious-metal run is refused with RunPreambleError and ZERO rows,
+    # exactly as before this card.
+    verify_run_preamble(symbol, pip_size)
+    # Ledger-init precondition (card 88900271, review LOW): the ledger must
+    # carry its 'ledger-instantiated' init row before ANY run row is written
+    # and before the child process is spawned.  Fail-loud + fail-closed:
+    # LedgerNotInstantiated is raised with ZERO rows written and NO child
+    # launched; the message states the fix (call instantiate() first).
+    _assert_ledger_instantiated(LEDGER_PATH)
     script_name = Path(argv[0]).name if argv else "unknown"
     params_json = json.dumps(argv, sort_keys=True)
     params_hash = hashlib.sha256(params_json.encode()).hexdigest()[:16]
@@ -527,12 +589,15 @@ def reconcile(path: Path = LEDGER_PATH) -> dict:
     starts: dict[str, dict] = {}
     terminals: dict[str, dict] = {}
     init_rows = 0
+    init_seen = False
+    starts_without_init: list[str] = []
     anomalies: list[dict] = []
     for i, row in enumerate(rows, start=1):
         ev = row.get("event")
         rid = row.get("run_id", "?")
         if ev == LEDGER_INIT_EVENT:
             init_rows += 1
+            init_seen = True
             if init_rows > 1:
                 anomalies.append({"line": i, "run_id": "-",
                                   "issue": "duplicate ledger-instantiated "
@@ -542,6 +607,11 @@ def reconcile(path: Path = LEDGER_PATH) -> dict:
             if rid in starts:
                 anomalies.append({"line": i, "run_id": rid,
                                   "issue": "duplicate attempt_started"})
+            if not init_seen:
+                # Card 88900271 (review LOW): an attempt_started row recorded
+                # BEFORE any ledger-instantiated init row -- the coupling
+                # wrap() now refuses.  Reported, never silently ignored.
+                starts_without_init.append(rid)
             if "conditions" not in row:
                 anomalies.append({"line": i, "run_id": rid,
                                   "issue": "missing stated run conditions "
@@ -575,6 +645,8 @@ def reconcile(path: Path = LEDGER_PATH) -> dict:
         "ledger_path": str(path),
         "total_rows": len(rows),
         "init_rows": init_rows,
+        "starts_without_init": len(starts_without_init),
+        "starts_without_init_run_ids": starts_without_init,
         "attempt_starts": len(starts),
         "terminal_events": len(terminals),
         "paired": len(pairs),
@@ -593,6 +665,7 @@ def format_report(rep: dict) -> str:
         f"ledger: {rep['ledger_path']}",
         f"total rows:          {rep['total_rows']}",
         f"init rows:           {rep.get('init_rows', 0)}",
+        f"starts w/o init:     {rep.get('starts_without_init', 0)}",
         f"attempt_started:     {rep['attempt_starts']}",
         f"terminal events:     {rep['terminal_events']}",
         f"paired runs:         {rep['paired']}",
