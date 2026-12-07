@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import warnings
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -11,6 +13,9 @@ from core.types import (
     StrategySignal,
     TradeDirection,
 )
+from utils.pip_value import DEFAULT_PIP, JPY_PIP, pip_value_for_symbol
+
+logger = logging.getLogger(__name__)
 
 NO_SIGNAL = None
 
@@ -32,6 +37,7 @@ class SessionRangeMRConfig:
     use_session_range_sl: bool = True
     session_range_sl_fraction: float = 0.6
     pip_value: float | None = None
+    symbol: str | None = None  # set to enable symbol-aware pip-size lookup
 
 
 _ASIAN_START = SessionRangeHours.ASIAN_START
@@ -46,15 +52,59 @@ _LONDON_NY_OVERLAP_END = SessionRangeHours.LONDON_NY_OVERLAP_END
 _NY_CLOSE_START = SessionRangeHours.NY_CLOSE_START
 _NY_CLOSE_END = SessionRangeHours.NY_CLOSE_END
 
-_DEFAULT_PIP = 0.0001
-_JPY_PIP = 0.01
 _MIN_SL_PIPS = 5.0
 
 
-def _pip_value_for_price(price: float) -> float:
+def _resolve_pip_size(symbol: str | None, price: float) -> float:
+    """Resolve pip size for a bar using symbol when available.
+
+    Ports the proven ``srmr_plus._resolve_pip_size`` pattern: prefers the
+    symbol-name lookup (``utils.pip_value.pip_value_for_symbol``), which is
+    correct for XAUUSD (pip=0.1). The old price heuristic mis-classified
+    gold's ~2000 price as a JPY pair (pip=0.01), corrupting XAUUSD results.
+
+    Fallback (when ``symbol`` is None/empty):
+    - Forex-range prices (<50): use ``DEFAULT_PIP`` (legacy behavior for
+      non-JPY pairs; explicit ``config.pip_value`` remains the override).
+    - Gold/silver-range prices (>=50 and <10000): raise. Ambiguous without
+      a symbol — could be XAUUSD (0.1), XAGUSD (0.001), BTCUSD (1.0), or
+      JPY (0.01). The old heuristic returned the JPY value, which is the
+      bug this fixes. Callers MUST set ``SessionRangeMRConfig.symbol``.
+    """
+    if symbol:
+        return pip_value_for_symbol(symbol)
     if price >= 50:
-        return _JPY_PIP
-    return _DEFAULT_PIP
+        raise ValueError(
+            f"SessionRangeMR cannot determine pip size for price={price} "
+            f"without a symbol. Set SessionRangeMRConfig.symbol "
+            f"(e.g. 'XAUUSD') and retry. See the XAUUSD pip-sizing "
+            f"migration in the experiment resourcing plan (M1)."
+        )
+    logger.debug(
+        "SessionRangeMR legacy pip default (no symbol configured, price=%.5f)",
+        price,
+    )
+    return DEFAULT_PIP
+
+
+def _pip_value_for_price(price: float) -> float:  # pragma: no cover - shim
+    """DEPRECATED: use ``utils.pip_value.pip_value_for_symbol`` instead.
+
+    The price-based heuristic mis-classifies XAUUSD as JPY because gold's
+    ~1900-2200 price range triggers the ``price >= 50`` branch. Retained
+    only for backward-compat with importers; legacy return values are
+    preserved. New code must set ``SessionRangeMRConfig.symbol`` and rely
+    on ``_resolve_pip_size``.
+    """
+    warnings.warn(
+        "_pip_value_for_price is deprecated and mis-classifies XAUUSD; "
+        "use utils.pip_value.pip_value_for_symbol instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    if price >= 50:
+        return JPY_PIP
+    return DEFAULT_PIP
 
 
 def _get_bar_session(bar_time: datetime) -> SessionType:
@@ -285,7 +335,11 @@ class SessionRangeMeanReversionStrategy:
             )
 
         session_range_price = session_high - session_low
-        pip = self.config.pip_value if self.config.pip_value is not None else _pip_value_for_price(latest.close)
+        pip = (
+            self.config.pip_value
+            if self.config.pip_value is not None
+            else _resolve_pip_size(self.config.symbol, latest.close)
+        )
         session_range_width = session_range_price / pip
         if session_range_width < self.config.session_range_min_pips:
             return None
