@@ -152,6 +152,47 @@ ADMISSION_MIN_BARS: dict[str, int] = {
 }
 ADMISSION_SOURCE_CARD: str = "a0165343-ddca-4070-ac68-bfe81c837ef5"
 
+
+#: Full-window experiment override card (M5 pre-flight, I-13).  See
+#: :func:`evaluate_admission` below.
+FULL_WINDOW_SOURCE_CARD: str = "aa278334-c595-4c9f-9d03-9d8a4b7c659c"
+
+
+def evaluate_admission(
+    timeframe: str,
+    bar_count: int,
+    window_months: float | None = None,
+    *,
+    full_window: bool = False,
+) -> tuple[bool, list[str]]:
+    """Evaluate the derived-CSV admission rule for one (symbol, TF) cell.
+
+    Identical semantics to the engine site
+    (:func:`forex_bot.data_admission.evaluate_rules`, card aa278334):
+    passes if ``bar_count >= ADMISSION_MIN_BARS[timeframe]`` OR
+    ``window_months >= MIN_WINDOW_MONTHS``; unknown timeframes fail
+    closed. With ``full_window=True`` the bar-count floor for this cell is
+    bypassed (the bar count is a cheap proxy for depth of time -- the cap
+    existed so production walks never silently trained on a thin window)
+    while the honest ``MIN_WINDOW_MONTHS`` time-depth floor is retained,
+    and the result carries a loud ``FULL-WINDOW-BYPASS`` statement naming
+    the bypassed floor so experiment runs can prove a full-window walk.
+    ``ADMISSION_MIN_BARS`` itself is never mutated: engine defaults for
+    live/paper lanes are unchanged.
+
+    Implemented by delegating to the engine rule evaluator with THIS
+    floor table, so both cap sites share one code path (no site drift).
+    """
+    from forex_bot.data_admission import evaluate_rules
+
+    return evaluate_rules(
+        timeframe,
+        bar_count,
+        window_months,
+        full_window=full_window,
+        min_bars=ADMISSION_MIN_BARS,
+    )
+
 #: M5 grids are conditional until the post-backfill depth passes admission.
 M5_ADMISSION_GATED: bool = True
 
@@ -520,6 +561,7 @@ __all__ = [
     "FAMILY_GRIDS",
     "FamilyGrid",
     "FULL_GRID_TF",
+    "FULL_WINDOW_SOURCE_CARD",
     "MIN_TP1_PIPS",
     "M5_ADMISSION_GATED",
     "TIMEFRAMES",
@@ -530,4 +572,5 @@ __all__ = [
     "candidates_for_family",
     "default_template_registry",
     "dedupe_candidates",
+    "evaluate_admission",
 ]
