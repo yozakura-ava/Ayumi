@@ -166,6 +166,8 @@ class TestRepairSucceeds:
         assert not any(
             "missing from symbol catalog" in r.getMessage() for r in caplog.records
         ), "repair success must NOT hit the loud placeholder path"
+        # Card c85bf4e6: the batched catalog details fetch alone
+        # resolves the id — no per-id repair send at all.
         assert client.symbol_by_id_sends == [USDJPY_SYMBOL_ID]
 
     def test_broken_catalog_fetch_still_repairs(self):
@@ -185,15 +187,124 @@ class TestRepairSucceeds:
         assert positions[0].volume_lots == Decimal("1")
 
 
+class TestNameOnlyRepairSucceedsCardC85bf4e6:
+    """Card c85bf4e6: a SymbolByIdRes that proves the NAME but carries
+    lotSize=0 (the live demo shape for ids 1/2/4) is a SUCCESSFUL
+    repair — (name, 0) — not exhaustion."""
+
+    def test_name_only_repair_returns_name_and_zero_lot(self, caplog):
+        client = _demo_client(
+            [{"position_id": "951", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
+            by_id_name="USDJPY",
+            by_id_lot_size=0,
+        )
+        with caplog.at_level(logging.WARNING):
+            positions = get_open_positions(client, ACCT_A)
+        pos = positions[0]
+        assert pos.symbol == "USDJPY", "real name, no SYMBOL_ placeholder"
+        assert pos.volume_lots == Decimal("1"), "legacy /100_000 scale"
+        assert not any(
+            "missing from symbol catalog" in r.getMessage() for r in caplog.records
+        ), "no placeholder warning on name-only repair"
+        assert not any(
+            "symbol repair: exhausted" in r.getMessage() for r in caplog.records
+        ), "name-only proof must NOT exhaust the repair budget"
+        # bcb6b232 lot-missing warning stays loud for the unproven lot.
+        assert any(
+            "name 'USDJPY' proven but lotSize missing" in r.getMessage()
+            for r in caplog.records
+        )
+        # The supplemental catalog details fetch returns (name, 0) →
+        # the catalog entry alone resolves the position; the per-id
+        # repair closure is never invoked.
+        assert client.symbol_by_id_sends == [USDJPY_SYMBOL_ID]
+
+
+class TestAbsentIdSupplementalCatalogFetch:
+    """Card c85bf4e6 fix 4: reconcile-position ids absent from the
+    light-list catalog join the BATCHED details round-trip."""
+
+    def test_absent_id_requested_in_catalog_details_fetch(self, caplog):
+        # by_id carries a FULL entry (name + lot): the catalog fetch
+        # alone must resolve id 4 — no repair round-trip at all.
+        client = _demo_client(
+            [{"position_id": "961", "symbol_id": USDJPY_SYMBOL_ID, "volume": 750_000}],
+            by_id_name="USDJPY",
+            by_id_lot_size=750_000,
+        )
+        with caplog.at_level(logging.INFO):
+            positions = get_open_positions(client, ACCT_A)
+        pos = positions[0]
+        assert pos.symbol == "USDJPY"
+        assert pos.volume_lots == Decimal("1")
+        assert client.symbol_by_id_sends == [USDJPY_SYMBOL_ID], (
+            "the single send must be the batched catalog details fetch, "
+            "not the per-id repair"
+        )
+        assert not any(
+            "missing from symbol catalog" in r.getMessage() for r in caplog.records
+        )
+        assert not any(
+            "lotSize missing" in r.getMessage() for r in caplog.records
+        ), "catalog entry carries the proven lot — no legacy-scale warning"
+
+
+class TestCatalogInfoDiagnostic:
+    """Card c85bf4e6 fix 5: one INFO line per successful catalog fetch."""
+
+    def test_info_line_emitted_once_per_fetch(self, caplog):
+        client = _demo_client(
+            [{"position_id": "971", "symbol_id": USDJPY_SYMBOL_ID, "volume": 750_000}],
+            by_id_name="USDJPY",
+            by_id_lot_size=750_000,
+        )
+        with caplog.at_level(logging.INFO):
+            get_open_positions(client, ACCT_A)
+        info_lines = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.INFO
+            and r.getMessage().startswith("symbol catalog: account=")
+        ]
+        assert len(info_lines) == 1, "exactly one INFO diagnostic per fetch"
+        msg = info_lines[0].getMessage()
+        assert f"account={ACCT_A}" in msg
+        assert "entries=2" in msg, "EURUSD light entry + repaired USDJPY"
+        assert "lot_unproven=0" in msg
+
+
+class TestGenuinelyUnknownIdStillLoud:
+    """Card c85bf4e6 regression guard: a NAMELESS id everywhere keeps
+    the exhaustion + placeholder path loud and bounded."""
+
+    def test_nameless_everywhere_exhausts_loud(self, caplog):
+        client = _demo_client(
+            [{"position_id": "981", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
+            by_id_name="",  # nameless everywhere → genuinely unknown
+        )
+        with caplog.at_level(logging.WARNING):
+            positions = get_open_positions(client, ACCT_A)
+        assert positions[0].symbol == f"SYMBOL_{USDJPY_SYMBOL_ID}"
+        assert any(
+            "symbol repair: exhausted" in r.getMessage() for r in caplog.records
+        )
+        assert any(
+            "missing from symbol catalog" in r.getMessage() for r in caplog.records
+        )
+        # Supplemental catalog send + MAX repair attempts.
+        assert len(client.symbol_by_id_sends) == 1 + _SYMBOL_REPAIR_MAX_ATTEMPTS
+
+
 class TestRepairExhaustedFallsThroughLoud:
     def test_repair_exhausted_loud_warning_placeholder(self, caplog):
-        """Server omits lotSize even on the details round-trip (the live
-        demo behavior) → bounded retries exhaust → the EXISTING loud
-        warning fires and legacy placeholder + /100_000 scale apply."""
+        """Server proves NO name even on the details round-trip (the
+        genuinely-unknown shape post-c85bf4e6; card c85bf4e6 made
+        name-only proof a SUCCESS) → bounded retries exhaust → the
+        EXISTING loud warning fires and legacy placeholder + /100_000
+        scale apply — no new silent fallback."""
         client = _demo_client(
             [{"position_id": "903", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
-            by_id_name="USDJPY",
-            by_id_lot_size=0,  # demo server omits it here too
+            by_id_name="",  # nameless everywhere → genuinely unknown
         )
         with caplog.at_level(logging.WARNING):
             positions = get_open_positions(client, ACCT_A)
@@ -207,9 +318,10 @@ class TestRepairExhaustedFallsThroughLoud:
         assert warnings, "fallback must stay LOUD"
         assert str(USDJPY_SYMBOL_ID) in warnings[0].getMessage()
         assert str(ACCT_A) in warnings[0].getMessage()
-        # Bounded: exactly _SYMBOL_REPAIR_MAX_ATTEMPTS wire round-trips.
+        # Bounded: supplemental catalog send + exactly
+        # _SYMBOL_REPAIR_MAX_ATTEMPTS repair round-trips.
         assert (
-            len(client.symbol_by_id_sends) == _SYMBOL_REPAIR_MAX_ATTEMPTS
+            len(client.symbol_by_id_sends) == 1 + _SYMBOL_REPAIR_MAX_ATTEMPTS
         )
         assert any(
             "symbol repair: exhausted" in r.getMessage() for r in caplog.records
@@ -223,8 +335,10 @@ class TestRepairExhaustedFallsThroughLoud:
         caplog.set_level(logging.DEBUG)
         positions = get_open_positions(client, ACCT_A)
         assert positions[0].symbol == f"SYMBOL_{USDJPY_SYMBOL_ID}"
+        # Card c85bf4e6: +1 supplemental catalog send (which also fails
+        # → catalog None) before the MAX bounded repair attempts.
         assert (
-            len(client.symbol_by_id_sends) == _SYMBOL_REPAIR_MAX_ATTEMPTS
+            len(client.symbol_by_id_sends) == 1 + _SYMBOL_REPAIR_MAX_ATTEMPTS
         )
         assert any(
             "ProtoOASymbolByIdReq failed" in r.getMessage()
@@ -246,7 +360,9 @@ class TestRepairCache:
         )
         positions = get_open_positions(client, ACCT_A)
         assert len(positions) == 2
-        assert client.symbol_by_id_sends == [USDJPY_SYMBOL_ID]
+        assert client.symbol_by_id_sends == [USDJPY_SYMBOL_ID], (
+            "one batched catalog details fetch resolves BOTH positions"
+        )
         assert positions[0].symbol == "USDJPY"
         assert positions[1].volume_lots == Decimal("2")
 
@@ -258,7 +374,9 @@ class TestRepairCache:
         )
         get_open_positions(client, ACCT_A)
         get_open_positions(client, ACCT_A)
-        assert client.symbol_by_id_sends == [USDJPY_SYMBOL_ID]
+        # Each query does one batched catalog details fetch (which
+        # resolves the id) — two sends total, no repair.
+        assert client.symbol_by_id_sends == [USDJPY_SYMBOL_ID] * 2
 
     def test_per_account_cache_isolation(self):
         """Account A's cached repair must NOT serve account B — B issues
@@ -279,7 +397,8 @@ class TestRepairCache:
         pos_b = get_open_positions(client_b, ACCT_B)[0]
         assert client_a.symbol_by_id_sends == [USDJPY_SYMBOL_ID]
         assert client_b.symbol_by_id_sends == [USDJPY_SYMBOL_ID], (
-            "account B must not reuse account A's cache entry"
+            "account B must issue its own batched catalog details fetch — "
+            "caches are per account"
         )
         assert pos_a.symbol == "USDJPY-A"
         assert pos_b.symbol == "USDJPY-B"
@@ -295,13 +414,13 @@ class TestSessionLifetimeBoundAcrossQueries:
         WARNING."""
         client = _demo_client(
             [{"position_id": "941", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
-            by_id_lot_size=0,  # server never supplies lotSize → repair exhausts
+            by_id_name="",  # nameless everywhere → repair exhausts (c85bf4e6)
         )
         with caplog.at_level(logging.WARNING):
             get_open_positions(client, ACCT_A)
         assert (
-            len(client.symbol_by_id_sends) == _SYMBOL_REPAIR_MAX_ATTEMPTS
-        )
+            len(client.symbol_by_id_sends) == 1 + _SYMBOL_REPAIR_MAX_ATTEMPTS
+        ), "supplemental catalog fetch + MAX repair attempts"
         assert any(
             "symbol repair: exhausted" in r.getMessage() for r in caplog.records
         ), "first exhaustion must be LOUD"
@@ -310,8 +429,9 @@ class TestSessionLifetimeBoundAcrossQueries:
         get_open_positions(client, ACCT_A)  # second query, same session
         assert client.symbol_by_id_sends == [
             USDJPY_SYMBOL_ID
-        ] * _SYMBOL_REPAIR_MAX_ATTEMPTS, (
-            "per-session bound: second query must issue NO new wire sends"
+        ] * (2 + _SYMBOL_REPAIR_MAX_ATTEMPTS), (
+            "per-session bound: second query issues only its supplemental "
+            "catalog send — NO new repair attempts"
         )
         assert not any(
             "symbol repair: exhausted" in r.getMessage() for r in caplog.records
@@ -327,18 +447,18 @@ class TestSessionLifetimeBoundAcrossQueries:
         client_a = _demo_client(
             [{"position_id": "942", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
             account=ACCT_A,
-            by_id_lot_size=0,
+            by_id_name="",
         )
         client_b = _demo_client(
             [{"position_id": "943", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
             account=ACCT_B,
-            by_id_lot_size=0,
+            by_id_name="",
         )
         get_open_positions(client_a, ACCT_A)
         get_open_positions(client_b, ACCT_B)
         # B's exhaustion is independent of A's: B pays its own budget.
         assert (
-            len(client_b.symbol_by_id_sends) == _SYMBOL_REPAIR_MAX_ATTEMPTS
+            len(client_b.symbol_by_id_sends) == 1 + _SYMBOL_REPAIR_MAX_ATTEMPTS
         )
 
 
@@ -441,7 +561,7 @@ class TestConfigSymbolIdMap:
         placeholder path is avoided."""
         client = _demo_client(
             [{"position_id": "931", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
-            by_id_lot_size=0,
+            by_id_name="",  # nameless → genuine miss, map path (c85bf4e6)
         )
         with caplog.at_level(logging.WARNING):
             positions = get_open_positions(
@@ -481,7 +601,7 @@ class TestConfigSymbolIdMap:
         loud placeholder warning, no map logging."""
         client = _demo_client(
             [{"position_id": "933", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
-            by_id_lot_size=0,
+            by_id_name="",
         )
         with caplog.at_level(logging.WARNING):
             positions = get_open_positions(client, ACCT_A)
@@ -498,7 +618,7 @@ class TestConfigSymbolIdMap:
         as if absent."""
         client = _demo_client(
             [{"position_id": "934", "symbol_id": USDJPY_SYMBOL_ID, "volume": 100_000}],
-            by_id_lot_size=0,
+            by_id_name="",
         )
         positions = get_open_positions(
             client, ACCT_A, symbol_id_map={99: ("EURUSD", 100_000)}

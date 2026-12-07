@@ -50,7 +50,7 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -326,7 +326,10 @@ def get_open_positions(
     symbol_catalog: dict[int, tuple[str, int]] | None = None
     try:
         symbol_catalog = _fetch_symbol_catalog(
-            client, ctid_trader_account_id, timeout=timeout
+            client,
+            ctid_trader_account_id,
+            timeout=timeout,
+            extra_ids=_extract_position_symbol_ids(response, Protobuf=Protobuf),
         )
     except Exception as exc:
         logger.warning(
@@ -741,6 +744,29 @@ def _parse_trader_money(trader: Any) -> tuple[Decimal, int]:
     return Decimal(int(raw_balance)) / divisor, money_digits_int
 
 
+def _extract_position_symbol_ids(response: Any, *, Protobuf: Any) -> list[int]:
+    """Collect symbolIds from a ``ProtoOAReconcileRes`` (card c85bf4e6).
+
+    Pure-function seam used by ``get_open_positions`` to thread the
+    reconcile positions' symbolIds into ``_fetch_symbol_catalog`` as
+    ``extra_ids`` BEFORE parsing (best-effort: wire/parse trouble here
+    must never degrade the positions read — returns ``[]``).
+    """
+    payload = response
+    if hasattr(response, "DESCRIPTOR") and not hasattr(response, "position"):
+        try:
+            payload = Protobuf.extract(response)
+        except Exception:
+            payload = response
+    ids: list[int] = []
+    for raw in getattr(payload, "position", None) or []:
+        try:
+            ids.append(int(getattr(getattr(raw, "tradeData", None), "symbolId")))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return ids
+
+
 def _parse_reconcile_response(
     response: Any,
     *,
@@ -845,8 +871,10 @@ def _parse_one_position(
         )
         if repaired is not None and repaired[0]:
             symbol_name = repaired[0]
-            if repaired[1]:
-                catalog_entry = repaired
+            # Card c85bf4e6: a (name, 0) repair result counts as a proven
+            # catalog entry — the existing bcb6b232 block below emits the
+            # loud lot-missing warning and the legacy scale stays.
+            catalog_entry = repaired
         else:
             if symbol_catalog is not None:
                 # Card f6f22701: the catalog PROVED a symbol table for this
@@ -1022,14 +1050,19 @@ def _fetch_symbol_catalog(
     ctid_trader_account_id: int,
     *,
     timeout: float = _DEFAULT_TIMEOUT_SEC,
+    extra_ids: Iterable[int] = (),
 ) -> dict[int, tuple[str, int]]:
     """Resolve ``symbolId -> (symbolName, lotSize)`` (card d6f9384d).
 
     ONE ``ProtoOASymbolsListReq`` round-trip provides the id→name map;
     entries without a usable ``lotSize`` on the light list (the demo
     server omits it — card 0c3fb6b0 lesson) are proven via one
-    ``ProtoOASymbolByIdReq`` details round-trip. Raises on wire trouble;
-    the caller (``get_open_positions``) owns the fallback decision.
+    ``ProtoOASymbolByIdReq`` details round-trip. ``extra_ids`` (card
+    c85bf4e6) are symbolIds observed on the reconcile positions but
+    ABSENT from the light-list catalog: they join the same batched
+    details request, giving absent ids one batched second chance per
+    poll. Raises on wire trouble; the caller (``get_open_positions``)
+    owns the fallback decision.
     """
     from ctrader_open_api.messages.OpenApiMessages_pb2 import (
         ProtoOASymbolByIdReq,
@@ -1082,6 +1115,19 @@ def _fetch_symbol_catalog(
         else:
             missing_ids.append(sid)
 
+    # Card c85bf4e6: reconcile-position symbolIds absent from the light
+    # list (observed live: feed resolver saw ids 1/2/4 at attach while
+    # this catalog came back without them) join the SAME batched
+    # details round-trip — one supplemental wire call per poll, not
+    # one per id.
+    for extra_sid in extra_ids:
+        try:
+            sid = int(extra_sid)
+        except (TypeError, ValueError):
+            continue
+        if sid not in catalog and sid not in missing_ids:
+            missing_ids.append(sid)
+
     if missing_ids:
         detail_req = ProtoOASymbolByIdReq()
         detail_req.ctidTraderAccountId = ctid_trader_account_id
@@ -1118,6 +1164,17 @@ def _fetch_symbol_catalog(
             if name:
                 catalog[sid] = (name, lot)
 
+    # Card c85bf4e6: one INFO diagnostic per successful fetch — the
+    # post-deploy journal evidence path for Ava (AC: zero 'missing from
+    # symbol catalog' lines for the affected accounts).
+    lot_unproven = sum(1 for _, lot in catalog.values() if not lot)
+    logger.info(
+        "symbol catalog: account=%d entries=%d lot_unproven=%d",
+        ctid_trader_account_id,
+        len(catalog),
+        lot_unproven,
+    )
+
     return catalog
 
 
@@ -1140,6 +1197,13 @@ def _make_symbol_repair_fn(
     3. OPTIONAL config ``symbol_id_map`` (id -> (name, lot_size)) —
        consulted ONLY after catalog + retry miss; its use is
        loud-logged. Map absent (default) = current behavior.
+
+    Lookup-order note (card c85bf4e6): cached/repair entries may be
+    ``(name, 0)`` — the details round-trip can prove the NAME while
+    the demo server omits ``lotSize``. ``(name, 0)`` is a successful
+    repair (the per-position bcb6b232 lot-missing warning covers the
+    unproven lot); exhaustion fires only on a genuine miss (no name
+    proven anywhere).
 
     Returns ``None`` on persistent miss; the caller keeps its existing
     loud placeholder warning. Failures are loud at every layer. The
@@ -1227,9 +1291,14 @@ def _repair_symbol_by_id(
 ) -> tuple[str, int] | None:
     """ONE single-id ``ProtoOASymbolByIdReq`` details round-trip.
 
-    Returns ``(name, lotSize)`` only when BOTH are usable; ``None``
-    otherwise (so the bounded retry loop can decide). Raises on wire
-    trouble / timeouts (caller logs loud).
+    Card c85bf4e6: returns ``(name, lotSize)`` when BOTH are usable,
+    or ``(name, 0)`` when the entry proves the NAME but the server
+    omits ``lotSize`` (the known light/demo shape — the bcb6b232
+    catalog contract already treats (name, 0) as proven-for-name; the
+    per-position loud lot-missing warning keeps the scale non-silent).
+    Returns ``None`` only when the id is genuinely absent or nameless
+    (so the bounded retry loop can decide). Raises on wire trouble /
+    timeouts (caller logs loud).
     """
     from ctrader_open_api.messages.OpenApiMessages_pb2 import (
         ProtoOASymbolByIdReq,
@@ -1261,6 +1330,19 @@ def _repair_symbol_by_id(
         lot = int(getattr(sym, "lotSize", 0) or 0)
         if name and lot:
             return (name, lot)
+        if name:
+            # Card c85bf4e6: name-only proof is a successful repair —
+            # same contract as the bcb6b232 catalog entries. The DEBUG
+            # line stays for wire observability.
+            logger.debug(
+                "symbol repair: ProtoOASymbolByIdRes entry for symbolId=%d "
+                "proves name only (name=%r lotSize=0) — returning (name, 0) "
+                "per card c85bf4e6 (account=%d)",
+                sid,
+                name,
+                ctid_trader_account_id,
+            )
+            return (name, 0)
         logger.debug(
             "symbol repair: ProtoOASymbolByIdRes entry for symbolId=%d "
             "incomplete (name=%r lotSize=%d) from server (account=%d)",
