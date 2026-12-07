@@ -1,0 +1,43 @@
+=== grep: engine override path wired (data_admission.py) ===
+36:it) accept an EXPLICIT per-call ``full_window=True`` override.  In that
+96:    full_window: bool = False
+125:    full_window: bool = False,
+134:    ``full_window=True`` the bar-count floor is bypassed (the cheap proxy)
+155:    if full_window:
+164:                f"for {timeframe} bypassed by explicit full_window=True "
+224:    full_window: bool = False,
+228:    With ``full_window=True`` (card aa278334) the bar-count floor is
+238:        timeframe, count, months, full_window=full_window
+247:        full_window=full_window,
+257:    full_window: bool = False,
+261:    ``full_window=True`` is the explicit experiment override (card
+266:        conn, symbol, timeframe, full_window=full_window
+
+=== grep: catalog override path wired (catalog.py) ===
+157:#: :func:`evaluate_admission` below.
+158:FULL_WINDOW_SOURCE_CARD: str = "aa278334-c595-4c9f-9d03-9d8a4b7c659c"
+161:def evaluate_admission(
+166:    full_window: bool = False,
+174:    closed. With ``full_window=True`` the bar-count floor for this cell is
+192:        full_window=full_window,
+564:    "FULL_WINDOW_SOURCE_CARD",
+575:    "evaluate_admission",
+
+=== grep: module dicts unchanged ===
+56:MIN_BARS: dict[str, int] = {
+57-    "H1": 8_000,
+58-    "M15": 20_000,
+59-    "M5": 50_000,
+60-}
+150:ADMISSION_MIN_BARS: dict[str, int] = {
+151-    "H1": 8_000, "M30": 10_000, "M15": 20_000, "M5": 50_000,
+152-}
+
+=== grep: bypass statement present ===
+68:FULL_WINDOW_BYPASS_PREFIX = "FULL-WINDOW-BYPASS"
+139:    ``FULL_WINDOW_BYPASS`` statement naming the bypassed floor so
+163:                f"{FULL_WINDOW_BYPASS_PREFIX}: bar-count floor {minimum} "
+
+=== grep: test file pins the literals ===
+95:        assert MIN_BARS == {"H1": 8_000, "M15": 20_000, "M5": 50_000}
+98:        assert ADMISSION_MIN_BARS == {
