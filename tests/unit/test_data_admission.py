@@ -28,9 +28,11 @@ from forex_bot.data_admission import (
     MIN_WINDOW_MONTHS,
     AdmissionStatus,
     DataDepthError,
+    admission_report,
     assert_admitted,
     check_admission,
     evaluate_rules,
+    fetch_depth,
 )
 from forex_bot.factory.templates.catalog import (
     ADMISSION_MIN_BARS,
@@ -286,3 +288,100 @@ class TestM30Coverage:
         # entry, so it fails closed there even with the override.
         passed, _ = evaluate_rules("M30", 100_000, MONTHS_DEEP, full_window=True)
         assert passed is False
+
+
+# ── 7. Card 88900271: report plumbing + duckdb depth surface ──────────────────
+
+
+class TestAdmissionReportFullWindow:
+    """admission_report(..., full_window=True) plumbs the override into EVERY
+    combo's check_admission call (card 88900271, review LOW)."""
+
+    def test_report_default_path_is_unaffected(self):
+        report = admission_report(
+            _fake_conn(BARS_BELOW_H1_FLOOR, MONTHS_SHALLOW), ["XAUUSD"], ["H1"]
+        )
+        status = report["XAUUSD/H1"]
+        assert status.passed is False
+        assert status.full_window is False
+
+    def test_report_full_window_path_bypasses_the_bar_floor(self):
+        report = admission_report(
+            _fake_conn(BARS_BELOW_H1_FLOOR, MONTHS_DEEP), ["XAUUSD"], ["H1"],
+            full_window=True,
+        )
+        status = report["XAUUSD/H1"]
+        assert status.passed is True
+        assert status.full_window is True
+        assert any(r.startswith(FULL_WINDOW_BYPASS_PREFIX)
+                   for r in status.reasons)
+
+    def test_report_full_window_still_enforces_the_time_floor(self):
+        report = admission_report(
+            _fake_conn(BARS_BELOW_H1_FLOOR, MONTHS_SHALLOW), ["XAUUSD"], ["H1"],
+            full_window=True,
+        )
+        status = report["XAUUSD/H1"]
+        assert status.passed is False
+
+    def test_report_full_window_applies_to_every_combo(self):
+        report = admission_report(
+            _fake_conn(BARS_BELOW_H1_FLOOR, MONTHS_DEEP), ["XAUUSD"],
+            ["H1", "M15"], full_window=True,
+        )
+        assert set(report) == {"XAUUSD/H1", "XAUUSD/M15"}
+        assert all(s.full_window is True for s in report.values())
+
+
+class TestDuckDbDepthSurface:
+    """fetch_depth() understands a duckdb connection exposing the logical
+    'market_bars' view (the RSI runner's CSV+snapshot union surface)."""
+
+    def test_duckdb_connection_is_recognised(self):
+        import forex_bot.data_admission as da
+
+        duckdb = pytest.importorskip("duckdb")
+        con = duckdb.connect(":memory:")
+        try:
+            assert da._is_duckdb_connection(con) is True
+        finally:
+            con.close()
+
+    def test_fetch_depth_queries_the_market_bars_view(self):
+        import forex_bot.data_admission as da
+
+        duckdb = pytest.importorskip("duckdb")
+        con = duckdb.connect(":memory:")
+        try:
+            con.execute(
+                "CREATE VIEW market_bars AS SELECT * FROM (VALUES "
+                "('XAUUSD', 'M15', 'ctrader', TIMESTAMP '2024-01-01 00:00:00'), "
+                "('XAUUSD', 'M15', 'ctrader', TIMESTAMP '2024-03-01 00:00:00'), "
+                "('EURUSD', 'M15', 'ctrader', TIMESTAMP '2024-01-01 00:00:00')"
+                ") t(symbol, timeframe, broker, open_time)"
+            )
+            count, first, last = fetch_depth(con, "XAUUSD", "M15")
+        finally:
+            con.close()
+        # Only the XAUUSD rows are counted (symbol/timeframe/broker are
+        # all filtered), and the span is the XAUUSD span.
+        assert count == 2
+        assert first.year == 2024 and first.month == 1
+        assert last.year == 2024 and last.month == 3
+
+    def test_fetch_depth_on_an_empty_duckdb_view_returns_zero(self):
+        import forex_bot.data_admission as da
+
+        duckdb = pytest.importorskip("duckdb")
+        con = duckdb.connect(":memory:")
+        try:
+            con.execute(
+                "CREATE VIEW market_bars AS SELECT * FROM (VALUES "
+                "('XAUUSD', 'M15', 'ctrader', TIMESTAMP '2024-01-01 00:00:00')"
+                ") t(symbol, timeframe, broker, open_time)"
+            )
+            count, first, last = fetch_depth(con, "EURUSD", "M15")
+        finally:
+            con.close()
+        assert count == 0
+        assert first is None and last is None

@@ -1,0 +1,178 @@
+===== tests/unit/test_data_admission.py =====
+=== tests/unit/test_data_admission.py ===
+==> Running scope: single-file (1 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: tsubaki)
+cpu_guard: scope cpuguard-tsubaki-1350739.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring
+configfile: pytest.ini
+plugins: anyio-4.16.0, xdist-3.8.0, memray-1.11.0, cov-7.1.0, timeout-2.4.0, asyncio-1.5.0, platformdirs-4.14.5
+timeout: 30.0s
+timeout method: thread
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 30 items
+
+tests/unit/test_data_admission.py ..............................         [100%]
+
+============================== 30 passed in 4.67s ==============================
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+===== tests/unit/quant/test_experiment_ledger.py =====
+==> Running scope: single-file (1 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: tsubaki)
+cpu_guard: scope cpuguard-tsubaki-1351122.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring
+configfile: pytest.ini
+plugins: anyio-4.16.0, xdist-3.8.0, memray-1.11.0, cov-7.1.0, timeout-2.4.0, asyncio-1.5.0, platformdirs-4.14.5
+timeout: 30.0s
+timeout method: thread
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 31 items
+
+tests/unit/quant/test_experiment_ledger.py ............................. [ 93%]
+..                                                                       [100%]
+
+============================== 31 passed in 4.30s ==============================
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+===== tests/unit/quant/test_dsr_integration.py =====
+=== tests/unit/quant/test_dsr_integration.py ===
+==> Running scope: single-file (1 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: tsubaki)
+cpu_guard: scope cpuguard-tsubaki-1350927.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring
+configfile: pytest.ini
+plugins: anyio-4.16.0, xdist-3.8.0, memray-1.11.0, cov-7.1.0, timeout-2.4.0, asyncio-1.5.0, platformdirs-4.14.5
+timeout: 30.0s
+timeout method: thread
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 47 items
+
+tests/unit/quant/test_dsr_integration.py .............................s. [ 65%]
+................                                                         [100%]
+
+======================== 46 passed, 1 skipped in 5.45s =========================
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+===== data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py =====
+=== data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py ===
+==> Running scope: single-file (1 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: tsubaki)
+cpu_guard: scope cpuguard-tsubaki-1351009.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring
+configfile: pytest.ini
+plugins: anyio-4.16.0, xdist-3.8.0, memray-1.11.0, cov-7.1.0, timeout-2.4.0, asyncio-1.5.0, platformdirs-4.14.5
+timeout: 30.0s
+timeout method: thread
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 16 items
+
+data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py . [  6%]
+...............                                                          [100%]
+
+============================== 16 passed in 0.07s ==============================
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+
+===== quality gate (pre-commit, staged diff) =====
+
+============================================================
+Builder Quality Gate: PASS
+============================================================
+Files checked: 10
+Checks: 31 passed, 0 failed, 0 skipped
+
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/scripts/rsi_cycle_runner_stageb.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/data_admission.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/dsr_integration.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/experiment_ledger.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_dsr_integration.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_experiment_ledger.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/test_data_admission.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/scripts/rsi_cycle_runner_stageb.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/data_admission.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/dsr_integration.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/experiment_ledger.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_dsr_integration.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_experiment_ledger.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/test_data_admission.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/scripts/rsi_cycle_runner_stageb.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/data_admission.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/dsr_integration.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/experiment_ledger.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_dsr_integration.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_experiment_ledger.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/test_data_admission.py
+  ✓ path_constant_consistency: 
+  ✓ unwired_function: 
+  ✓ targeted_test: 
+  ✓ targeted_test: 
+  ✓ targeted_test: 
+  ✓ targeted_test: 
+  ✓ targeted_test: 
+
+Report: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/data/ops/quality_gate_reports/20261207T020056.json
+
+===== quality gate (committed branch c492a295) =====
+
+============================================================
+Builder Quality Gate: PASS
+============================================================
+Files checked: 11
+Checks: 31 passed, 0 failed, 0 skipped
+
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/scripts/rsi_cycle_runner_stageb.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/data_admission.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/dsr_integration.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/experiment_ledger.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_dsr_integration.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_experiment_ledger.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/test_data_admission.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/scripts/rsi_cycle_runner_stageb.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/data_admission.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/dsr_integration.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/experiment_ledger.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_dsr_integration.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_experiment_ledger.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/test_data_admission.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/data/bqes2/88900271-4441-46fc-a3c3-6ba76ca038e2/test_zero_signal_guard.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/scripts/rsi_cycle_runner_stageb.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/data_admission.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/dsr_integration.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/src/forex_bot/quant/experiment_ledger.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_dsr_integration.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/quant/test_experiment_ledger.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/tests/unit/test_data_admission.py
+  ✓ path_constant_consistency: 
+  ✓ unwired_function: 
+  ✓ targeted_test: 
+  ✓ targeted_test: 
+  ✓ targeted_test: 
+  ✓ targeted_test: 
+  ✓ targeted_test: 
+
+Report: /home/ava-agent/projects/Ayumi/wt/88900271-full-window-wiring/data/ops/quality_gate_reports/20261207T020141.json

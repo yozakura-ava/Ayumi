@@ -61,7 +61,14 @@ for _p in (str(REPO_ROOT / "src"), str(REPO_ROOT / "src" / "forex_bot"),
 # Card 1b852817 Part A: per-trade JSONL emission beside the review JSON.
 from rsi_v2 import per_trade_emission as PTE  # noqa: E402
 
+# Card 88900271: the aa278334 full-window experiment override finally gets a
+# PRODUCTION caller -- this runner is the experiment harness.
+from forex_bot import data_admission  # noqa: E402
+
 SYMBOL = "XAUUSD"
+#: Default per-cell bar cap when neither --max-bars nor --full-window is given.
+#: Byte-identical to the pre-card default (--max-bars 8000).
+DEFAULT_MAX_BARS = 8000
 # AC4 (card ddc7e36f, ANOMALY-2 stale-metadata class): CYCLE_ID is
 # parameterized so review JSONs self-identify truthfully.  Precedence:
 # --cycle-id CLI > RSI_CYCLE_ID env > legacy default (kept identical to the
@@ -667,6 +674,93 @@ class MarketBars:
 
 #: Set by main(); every load_bars() call dispatches to this source.
 _MARKET_SOURCE: MarketBars | None = None
+
+
+def _build_full_window_admission_connection(market: MarketBars,
+                                            symbol: str = SYMBOL,
+                                            timeframe: str = "M15"):
+    """DuckDB connection exposing a ``market_bars`` view over the union of the
+    frozen CSV history and the duckdb snapshot bars this run walks.
+
+    WHY A DEDICATED CONNECTION (card 88900271): the admission surface
+    (:mod:`forex_bot.data_admission`) is written against the TimescaleDB
+    ``market_bars`` relation, while the RSI harness walks a duckdb SNAPSHOT
+    of the market DB (table ``bars``) plus the frozen git-tracked CSV that
+    carries the pre-duckdb history.  The snapshot alone holds only the
+    recent slice of the history (verified live: XAUUSD/M15 in the snapshot
+    spans ~4.4 months), so a snapshot-only depth would ALWAYS fail the
+    retained ``MIN_WINDOW_MONTHS`` time floor even under
+    ``full_window=True`` -- i.e. ``--full-window`` could never run.  The
+    admission surface therefore measures the depth of the data the run
+    ACTUALLY walks: the union of the CSV history and the snapshot bars,
+    deduped on bar timestamp.
+
+    The view keeps the canonical relation name and column surface
+    (``symbol``, ``timeframe``, ``broker``, ``open_time``) so the admission
+    module's own query is unchanged.
+    """
+    import duckdb  # noqa: PLC0415 -- venv interpreter (image duckdb < storage v999)
+
+    def _lit(value: str) -> str:
+        """SQL string literal for a value (single quotes doubled)."""
+        return "'" + str(value).replace("'", "''") + "'"
+
+    con = duckdb.connect(":memory:")
+    con.execute("SET TimeZone='UTC'")
+    csv_path = market.csv_root / f"{symbol}_{timeframe}_full.csv"
+    has_csv = csv_path.exists()
+    if has_csv:
+        con.execute(
+            """
+            CREATE VIEW csv_bars AS
+            SELECT CAST({symbol} AS VARCHAR) AS symbol,
+                   CAST({timeframe} AS VARCHAR) AS timeframe,
+                   CAST({broker} AS VARCHAR) AS broker,
+                   CAST("Date" AS TIMESTAMP) AS open_time
+            FROM read_csv({csv}, header = true, columns = {{
+                'Date': 'TIMESTAMP', 'Open': 'DOUBLE', 'High': 'DOUBLE',
+                'Low': 'DOUBLE', 'Close': 'DOUBLE', 'Volume': 'DOUBLE'}})
+            """.format(symbol=_lit(symbol), timeframe=_lit(timeframe),
+                       broker=_lit(data_admission.BROKER), csv=_lit(csv_path)))
+    snap_path = (market.provenance or {}).get("snapshot_path")
+    has_snap = bool(snap_path) and Path(snap_path).exists()
+    if has_snap:
+        con.execute(f"ATTACH {_lit(snap_path)} AS snap (READ_ONLY)")
+        con.execute(
+            """
+            CREATE VIEW snap_bars AS
+            SELECT symbol, timeframe, CAST({broker} AS VARCHAR) AS broker,
+                   CAST(to_timestamp(timestamp_utc) AS TIMESTAMP) AS open_time
+            FROM snap.bars WHERE symbol = {symbol} AND timeframe = {timeframe}
+            """.format(broker=_lit(data_admission.BROKER),
+                       symbol=_lit(symbol), timeframe=_lit(timeframe)))
+    parts = []
+    if has_csv:
+        parts.append("csv_bars")
+    if has_snap:
+        parts.append("snap_bars")
+    if not parts:
+        raise SnapshotError(
+            "full-window admission surface is EMPTY: neither the frozen CSV "
+            f"({csv_path}) nor a duckdb snapshot is available")
+    # UNION (not UNION ALL) dedupes the CSV/snapshot overlap on bar timestamp.
+    con.execute("CREATE VIEW market_bars AS "
+                + " UNION ".join(f"SELECT * FROM {p}" for p in parts))
+    return con, {"csv_bars": has_csv, "snapshot_bars": has_snap,
+                 "csv_path": str(csv_path) if has_csv else None,
+                 "snapshot_path": snap_path if has_snap else None}
+
+
+def zero_signal_lanes(cells: dict) -> list[str]:
+    """Pure helper (I-14 guard): cell keys whose ``signal_count`` is zero.
+
+    A cell that produced NO signals is a LOUD cycle failure -- it cannot
+    discriminate a regime from a broken wiring, and a silently empty cell
+    is indistinguishable from a genuinely quiet market.  Pure (no I/O, no
+    globals) so it is directly unit-testable.
+    """
+    return sorted(key for key, cell in cells.items()
+                  if int(cell.get("signal_count", 0)) == 0)
 
 
 def init_market_source(market: MarketBars) -> None:
@@ -1279,8 +1373,26 @@ def _mfe_r(bars, trade, sig_by_bar, include_exit_bar: bool = True):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="data/rsi/cycle-003-review.json")
-    ap.add_argument("--max-bars", type=int, default=8000)
+    ap.add_argument("--max-bars", type=int, default=None,
+                    help="per-cell bar cap (default 8000); MUTUALLY EXCLUSIVE with "
+                         "--full-window")
+    ap.add_argument("--full-window", action="store_true",
+                    help="EXPERIMENT PATH (card 88900271): walk the FULL in-sample "
+                         "window -- NO bar cap at all -- and gate the run through "
+                         "data_admission.assert_admitted(conn, SYMBOL, 'M15', "
+                         "full_window=True) BEFORE any cell runs (fail-loud on "
+                         "refusal). The bar-count floor is bypassed (loud "
+                         "FULL-WINDOW-BYPASS statement) while the honest "
+                         "MIN_WINDOW_MONTHS time-depth floor is retained. "
+                         "CALLER CONTRACT: experiment dispatch callers must pass "
+                         "full_window=True and effective_n_trials EXPLICITLY and "
+                         "must state the walked window in the experiment ledger's "
+                         "conditions record.")
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--allow-zero-signals", action="store_true",
+                    help="explicitly WAIVE the I-14 zero-signal guard: cells that "
+                         "produced no signals are recorded in the review JSON as a "
+                         "waived marker instead of failing the cycle (exit 0)")
     ap.add_argument("--cycle-id", default=None,
                     help="cycle identity recorded in the review JSON (AC4: --cycle-id > "
                          "RSI_CYCLE_ID env > legacy default '" + CYCLE_ID_DEFAULT + "')")
@@ -1296,13 +1408,109 @@ def main() -> int:
                          "emission is additive and never changes cell aggregates)")
     args = ap.parse_args()
     trade_rows: list[dict] = []
-    cap = 300 if args.smoke else args.max_bars
+    # --max-bars and --full-window are MUTUALLY EXCLUSIVE (loud argparse error
+    # when both are given): a capped walk and a full-window walk are different
+    # experiments and the review JSON must state exactly which one ran.
+    if args.full_window and args.max_bars is not None:
+        ap.error("--full-window and --max-bars are mutually exclusive: a "
+                 "full-window walk applies NO bar cap")
+    if args.full_window and args.smoke:
+        ap.error("--full-window and --smoke are mutually exclusive: --smoke "
+                 "truncates the window to 300 bars, --full-window walks the "
+                 "whole window")
+    full_window = bool(args.full_window)
+    # Default path is byte-identical to current main: cap 8000, smoke 300.
+    cap: int | None = (None if full_window
+                       else (300 if args.smoke
+                             else (args.max_bars if args.max_bars is not None
+                                   else DEFAULT_MAX_BARS)))
     cycle_id, cycle_id_source = _resolve_cycle_id(args.cycle_id)
     market = MarketBars(source=args.bars_source, csv_justification=args.csv_justification)
     init_market_source(market)
     print(f"[source] {args.bars_source} cycle_id={cycle_id} ({cycle_id_source}) "
           f"snapshot={market.provenance['snapshot_path'] if market.provenance else 'n/a'}",
           flush=True)
+
+    # ── Full-window admission gate (card 88900271) ────────────────────────────
+    # The aa278334 full_window override finally has a PRODUCTION caller: with
+    # --full-window the run is gated through data_admission.assert_admitted()
+    # BEFORE any cell runs.  Fail-loud: a refusal aborts the cycle (the review
+    # JSON is still written so the refusal is auditable).
+    full_window_admission: dict[str, Any] | None = None
+    admission_conn = None
+    if full_window:
+        admission_conn, admission_surface = _build_full_window_admission_connection(
+            market)
+        try:
+            status = data_admission.assert_admitted(
+                admission_conn, SYMBOL, "M15", full_window=True)
+        except data_admission.DataDepthError as exc:
+            full_window_admission = {
+                "full_window": True,
+                "admitted": False,
+                "error": str(exc),
+                "surface": admission_surface,
+            }
+            print(f"[admission] FULL-WINDOW REFUSED for {SYMBOL}/M15: {exc}",
+                  flush=True)
+        else:
+            full_window_admission = {
+                "full_window": True,
+                "admitted": bool(status.passed),
+                "status_summary": status.summary(),
+                "bar_count": status.bar_count,
+                "window_months": status.window_months,
+                "window_start": (status.first_bar.isoformat()
+                                 if status.first_bar else None),
+                "window_end": (status.last_bar.isoformat()
+                               if status.last_bar else None),
+                "bypass_statement": next(
+                    (r for r in status.reasons
+                     if r.startswith(data_admission.FULL_WINDOW_BYPASS_PREFIX)),
+                    None),
+                "reasons": list(status.reasons),
+                "surface": admission_surface,
+            }
+            print(f"[admission] FULL-WINDOW OK {SYMBOL}/M15: {status.summary()}",
+                  flush=True)
+        finally:
+            if admission_conn is not None:
+                admission_conn.close()
+
+    # I-14 refusal (card 88900271): the admission gate is fail-loud BEFORE any
+    # cell runs -- a refused full-window walk must not produce a single
+    # (misleading) metric.  The refusal IS still recorded in the review JSON
+    # so it is auditable, and main() returns non-zero.
+    if full_window and not (full_window_admission or {}).get("admitted", False):
+        refusal_review = {
+            "schema": "rsi_cycle_review_v2",
+            "cycle_id": cycle_id,
+            "cycle_id_source": cycle_id_source,
+            "card": "4864096b-2c8a-4d1f-81f9-46b203be33f6",
+            "stage": "B", "autonomy_level": "(a) proposals-only",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "symbol": SYMBOL, "timeframes": ["M15"],
+            "bar_cap_per_cell": None,
+            "full_window": True,
+            "full_window_admission": full_window_admission,
+            "cells": {},
+            "proposals": [],
+            "cycle_findings": {
+                "inert_parameter_guard_fails": [],
+                "zero_signal_lanes": [],
+                "loud_fail": True,
+                "admission_refused": True,
+                "holdout_data_holes": {},
+            },
+            "data_source": {"source": args.bars_source,
+                            "snapshot": market.provenance},
+        }
+        out_refusal = REPO_ROOT / args.out
+        out_refusal.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(out_refusal, json.dumps(refusal_review, indent=2) + "\n")
+        market.close()
+        print(f"[done] wrote {out_refusal} ADMISSION-REFUSED (no cells run)")
+        return 2
 
     cells: dict[str, Any] = {}
     plans = []
@@ -1321,6 +1529,14 @@ def main() -> int:
             cells[key] = cell
             print(f"[cell] {key} trades={cell['trades']['count']} "
                   f"expR={cell['trades']['expectancy_r']} {cell['seconds']}s", flush=True)
+
+    # I-14 zero-signal guard (card 88900271): a cell that produced NO signals
+    # cannot discriminate a regime from a broken wiring.  The lanes are
+    # computed HERE (right after the cells loop) and recorded in the review
+    # JSON; the cycle itself still finishes so the review JSON is written and
+    # the finding is auditable -- main() returns non-zero at the end unless
+    # --allow-zero-signals waives it.
+    zero_lanes = zero_signal_lanes(cells)
 
     if not args.no_trade_emission:
         _out = Path(args.out)
@@ -1587,24 +1803,46 @@ def main() -> int:
         "oos_gap_ledger_open": admission["OOS"]["known_holes_cited"],
         "oos_unexpected_gaps": admission["OOS"]["unexpected_gaps"],
     }
-    bar_budget = {
-        "cap_per_cell": cap,
-        "policy": ("only the most recent `cap` bars of each window are walked (the holdout "
-                   "end is kept); the remainder of the window is NOT walked and is not "
-                   "represented in any metric below"),
-        "windows": {w: {**window_bars[f"meta_{w}"],
-                        "bars_dropped": window_bars[f"meta_{w}"]["bars_available_in_window"]
-                                        - window_bars[f"meta_{w}"]["bars_used"],
-                        "fraction_of_window_walked": round(
-                            window_bars[f"meta_{w}"]["bars_used"]
-                            / window_bars[f"meta_{w}"]["bars_available_in_window"], 4)}
-                    for w in WINDOWS},
-        "disclosure": ("TRUNCATION: the IS window holds "
-                       f"{window_bars['meta_IS']['bars_available_in_window']:,} M15 bars and the OOS "
-                       f"window {window_bars['meta_OOS']['bars_available_in_window']:,}; only the most "
-                       f"recent {cap:,} of each were walked, so every IS/OOS metric here covers "
-                       f"{cap:,} bars, not the full window."),
-    }
+    if full_window:
+        # FULL-WINDOW DISCLOSURE: the truncation disclosure is REPLACED by a
+        # full-window statement -- nothing was dropped, the whole window walked.
+        bar_budget = {
+            "cap_per_cell": None,
+            "policy": ("FULL WINDOW: every bar of each window is walked; NO bar cap "
+                       "is applied and no bar of the window is dropped (the "
+                       "full_window experiment override, card aa278334)"),
+            "windows": {w: {**window_bars[f"meta_{w}"],
+                            "bars_dropped": window_bars[f"meta_{w}"]["bars_available_in_window"]
+                                            - window_bars[f"meta_{w}"]["bars_used"],
+                            "fraction_of_window_walked": round(
+                                window_bars[f"meta_{w}"]["bars_used"]
+                                / window_bars[f"meta_{w}"]["bars_available_in_window"], 4)}
+                        for w in WINDOWS},
+            "disclosure": ("FULL-WINDOW: the IS window holds "
+                           f"{window_bars['meta_IS']['bars_available_in_window']:,} M15 bars and the OOS "
+                           f"window {window_bars['meta_OOS']['bars_available_in_window']:,}; ALL of each "
+                           "were walked (no bar cap), so every IS/OOS metric here covers "
+                           "the full window."),
+        }
+    else:
+        bar_budget = {
+            "cap_per_cell": cap,
+            "policy": ("only the most recent `cap` bars of each window are walked (the holdout "
+                       "end is kept); the remainder of the window is NOT walked and is not "
+                       "represented in any metric below"),
+            "windows": {w: {**window_bars[f"meta_{w}"],
+                            "bars_dropped": window_bars[f"meta_{w}"]["bars_available_in_window"]
+                                            - window_bars[f"meta_{w}"]["bars_used"],
+                            "fraction_of_window_walked": round(
+                                window_bars[f"meta_{w}"]["bars_used"]
+                                / window_bars[f"meta_{w}"]["bars_available_in_window"], 4)}
+                        for w in WINDOWS},
+            "disclosure": ("TRUNCATION: the IS window holds "
+                           f"{window_bars['meta_IS']['bars_available_in_window']:,} M15 bars and the OOS "
+                           f"window {window_bars['meta_OOS']['bars_available_in_window']:,}; only the most "
+                           f"recent {cap:,} of each were walked, so every IS/OOS metric here covers "
+                           f"{cap:,} bars, not the full window."),
+        }
     review = {
         "schema": "rsi_cycle_review_v2", "cycle_id": cycle_id,
         "cycle_id_source": cycle_id_source,
@@ -1612,6 +1850,8 @@ def main() -> int:
         "data_source_card": "ddc7e36f-a677-46d0-820b-a89b9ba6e7d2",
         "stage": "B", "autonomy_level": "(a) proposals-only", "generated_at": datetime.now(timezone.utc).isoformat(),
         "symbol": SYMBOL, "timeframes": ["M15"], "bar_cap_per_cell": cap,
+        "full_window": full_window,
+        "full_window_admission": full_window_admission,
         "cost_model": {"name": "Liora FTMO table via tournament.harness.cost_model_for('XAUUSD')",
                        "applied_to_all_trades": True},
         "rr_floor": floor_anchor,
@@ -1623,7 +1863,12 @@ def main() -> int:
         "proposals": proposals,
         "cycle_findings": {
             "inert_parameter_guard_fails": inert_hits,
-            "loud_fail": bool(inert_hits),
+            "zero_signal_lanes": zero_lanes,
+            "zero_signal_waiver": (
+                "--allow-zero-signals (explicitly waived; zero-signal lanes "
+                "recorded, cycle NOT failed)" if (zero_lanes and args.allow_zero_signals)
+                else None),
+            "loud_fail": bool(inert_hits) or bool(zero_lanes and not args.allow_zero_signals),
             "holdout_data_holes": holes,
         },
         "data_source": data_source,
@@ -1635,6 +1880,18 @@ def main() -> int:
     _atomic_write_text(out, json.dumps(review, indent=2) + "\n")
     market.close()
     print(f"[done] wrote {out} proposals={len(proposals)} inert_fails={len(inert_hits)}")
+    # I-14 zero-signal guard: a cell that produced NO signals fails the cycle
+    # LOUDLY (non-zero exit) -- the review JSON is still written above so the
+    # finding is auditable.  --allow-zero-signals waives it explicitly.
+    if zero_lanes and not args.allow_zero_signals:
+        print(f"[guard] ZERO-SIGNAL LANES (I-14): {len(zero_lanes)} cell(s) "
+              f"produced no signals: {', '.join(zero_lanes)}", flush=True)
+        print("[guard] FAILING LOUD: zero-signal lanes (pass --allow-zero-signals "
+              "to waive explicitly)", flush=True)
+        return 3
+    if zero_lanes:
+        print(f"[guard] zero-signal lanes WAIVED (--allow-zero-signals): "
+              f"{', '.join(zero_lanes)}", flush=True)
     return 0
 
 
