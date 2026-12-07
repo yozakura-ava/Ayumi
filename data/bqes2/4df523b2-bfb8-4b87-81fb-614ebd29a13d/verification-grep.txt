@@ -1,0 +1,111 @@
+# Verification grep proof — card 4df523b2 (branch build/4df523b2-threshold-n (tip: see git log; single commit))
+
+## 1. New effective-N fields + convention marker + derivation wired in src/forex_bot/quant/dsr_integration.py
+87:DSR_N_CONVENTION_EFFECTIVE = "effective-n"
+95:DSR_N_CONVENTION_SOURCE = (
+234:    nominal_n_trials: int, effective_n_trials: int
+241:    - ``dsr_effective_n_trials`` (int) — the effective count used as the
+243:    - ``dsr_n_convention`` (str) — ``"effective-n"`` marker.
+244:    - ``dsr_n_convention_source`` (str) — the B3/owner-ruling citation.
+245:    - ``dsr_nominal_n_trials`` (int) — the nominal count it replaces.
+246:    - ``dsr_effective_n_ratio`` (float | None) —
+250:    - ``dsr_effective_expected_max_sr`` (float) — ``E[max SR | null]``
+255:        round(effective_n_trials / nominal_n_trials, 6)
+260:        "dsr_effective_n_trials": int(effective_n_trials),
+261:        "dsr_n_convention": DSR_N_CONVENTION_EFFECTIVE,
+262:        "dsr_n_convention_source": DSR_N_CONVENTION_SOURCE,
+263:        "dsr_nominal_n_trials": int(nominal_n_trials),
+264:        "dsr_effective_n_ratio": ratio,
+265:        "dsr_effective_expected_max_sr": float(
+266:            expected_max_sharpe(effective_n_trials)
+267:            if effective_n_trials > 1
+277:    effective_n_trials: int | None = None,
+294:    When ``effective_n_trials`` is passed (explicit, per-run, keyword-only
+297:    ``min_track_record`` are computed against ``effective_n_trials``, and
+300:    :func:`_effective_n_annotation`): ``dsr_effective_n_trials``,
+301:    ``dsr_n_convention`` (``"effective-n"``), ``dsr_n_convention_source``,
+302:    ``dsr_nominal_n_trials``, ``dsr_effective_n_ratio``, and
+303:    ``dsr_effective_expected_max_sr``. Without the keyword, the annotated
+316:        effective_n_trials: optional explicit per-run effective number of
+325:        ValueError: if ``effective_n_trials`` is not an ``int >= 1``.
+327:    if effective_n_trials is not None and (
+328:        isinstance(effective_n_trials, bool)
+329:        or not isinstance(effective_n_trials, int)
+330:        or effective_n_trials < 1
+333:            "effective_n_trials must be an int >= 1, got "
+334:            f"{effective_n_trials!r}"
+339:    dsr_n_input = n_trials if effective_n_trials is None else effective_n_trials
+406:        if effective_n_trials is not None:
+408:                _effective_n_annotation(n_trials, effective_n_trials)
+498:    effective_n_trials: int | None = None,
+504:    :func:`generate_tier_ranking`). When ``effective_n_trials`` is passed
+507:    ``effective_n_trials`` in the wrapper.
+512:        entries, n_trials=n_trials, effective_n_trials=effective_n_trials
+521:    if effective_n_trials is not None:
+522:        wrapper["effective_n_trials"] = int(effective_n_trials)
+547:    effective_n_trials: int | None = None,
+568:            p, n_trials=n_trials, effective_n_trials=effective_n_trials
+613:    "DSR_N_CONVENTION_EFFECTIVE",
+614:    "DSR_N_CONVENTION_SOURCE",
+
+## 2. Explicit per-run keyword gate (keyword-only param, default None) + DSR input flip
+277:    effective_n_trials: int | None = None,
+339:    dsr_n_input = n_trials if effective_n_trials is None else effective_n_trials
+354:                n_trials=dsr_n_input,
+382:                n_trials=dsr_n_input,
+498:    effective_n_trials: int | None = None,
+547:    effective_n_trials: int | None = None,
+
+## 3. Convention source citation in source (B3 synthesis-v2, owner-ratified 2026-12-07)
+90:#: synthesis-v2 §3 condition C2 M6, owner-ratified 2026-12-07 (ledger row
+91:#: v2-owner-rulings-0001): "a hundred nominal trials collapse to 6 to 8" —
+96:    "B3 synthesis-v2 §3 condition C2 M6, owner-ratified 2026-12-07 "
+98:    "collapse to 6 to 8' — nominal trial counts overstate independent "
+306:    Trial-count convention (B3 synthesis-v2 §3 condition C2 M6,
+307:    owner-ratified 2026-12-07, ledger row v2-owner-rulings-0001): "a
+308:    hundred nominal trials collapse to 6 to 8" — nominal trial counts
+
+## 4. Ladder pins present in tests/unit/quant/test_dsr_integration.py
+477:class TestMinWindowsLadderPins:
+481:    ``v2-owner-rulings-0001`` (experiment-resourcing plan §0 precondition
+490:        """go_nogo_criteria default min_windows_passed == 3 (I-04 fix).
+496:        assert AggregateCriteria().min_windows_passed == 3
+499:        """oos_gate GateConfig default min_windows_passed == 3 (I-04 fix).
+505:        assert GateConfig().min_windows_passed == 3
+513:        assert TIER_A_PRODUCTION.min_windows_passed == 5
+515:        assert TIER_C_PAPER.min_windows_passed == 3
+524:        assert [t.min_windows_passed for t in TIER_THRESHOLDS] == [5, 4, 3]
+532:class TestEffectiveNRecording:
+536:    2026-12-07 (ledger row v2-owner-rulings-0001) — "a hundred nominal
+
+## 5. Nominal path untouched — default adds no new keys (absent-when-not-requested pin)
+543:    EFFECTIVE_FIELDS = (
+578:        for field in self.EFFECTIVE_FIELDS:
+580:                f"{field} must be absent on the nominal (default) path"
+590:        for field in self.EFFECTIVE_FIELDS:
+339:    dsr_n_input = n_trials if effective_n_trials is None else effective_n_trials
+406:        if effective_n_trials is not None:
+521:    if effective_n_trials is not None:
+
+## 6. n_trials=1 edge (expected_max_sr 0.0 path, no division by zero)
+tests/unit/quant/test_dsr_integration.py:644:    def test_n_trials_one_edge_records_convention_consistently(self):
+src/forex_bot/quant/dsr_integration.py:267:            if effective_n_trials > 1
+src/forex_bot/quant/dsr_integration.py:397:                "dsr_expected_max_sr": float(expected_max_sharpe(n_trials) if n_trials > 1 else 0.0),
+
+## 7. Zero-touch: files changed vs origin/main (only the two allowed source/test files in the commit)
+src/forex_bot/quant/dsr_integration.py
+tests/unit/quant/test_dsr_integration.py
+
+## 8. Zero-touch files unchanged (no diff vs origin/main)
+UNCHANGED: docs/research/oos-gate-research-2026-07-08.md
+UNCHANGED: src/forex_bot/quant/srmr_plus.py
+UNCHANGED: src/forex_bot/quant/session_range_mean_reversion.py
+UNCHANGED: src/forex_bot/quant/experiment_ledger.py
+UNCHANGED: src/forex_bot/quant/oos_gate.py
+UNCHANGED: src/forex_bot/quant/go_nogo_criteria.py
+UNCHANGED: tests/unit/quant/test_experiment_ledger.py
+UNCHANGED: tests/unit/strategies/test_srmr_plus_pip.py
+
+## 9. Commit + tip
+BRANCH_TIP feat(quant): record effective-N DSR trial convention + pin min_windows ladder
+BRANCH_TIP (git rev-parse HEAD at review)

@@ -467,3 +467,194 @@ class TestEndToEndOnRealReports:
         # At least some streams must reach Tier A/B in the SRMR+ set,
         # otherwise our integration is wrong.
         assert s["tier_a_count"] + s["tier_b_count"] + s["tier_c_count"] > 0
+
+
+# ---------------------------------------------------------------------------
+# min_windows ladder pins (owner ruling 2026-12-07)
+# ---------------------------------------------------------------------------
+
+
+class TestMinWindowsLadderPins:
+    """Pin the owner-ratified min_windows ladder (2026-12-07 ruling).
+
+    Source: owner ruling recorded 2026-12-07, ledger row
+    ``v2-owner-rulings-0001`` (experiment-resourcing plan §0 precondition
+    2 — the trial-count/window ladder must be fixed and recorded BEFORE
+    any DSR expectation is asserted). If any pin below fails, the breaker
+    is whoever changed the landed ladder (I-04 fix):
+    ``AggregateCriteria`` default 3, OOS gate default 3, tier ladder
+    A(production)=5 / B(demo)=4 / C(paper)=3.
+    """
+
+    def test_aggregate_criteria_default_min_windows_is_3(self):
+        """go_nogo_criteria default min_windows_passed == 3 (I-04 fix).
+
+        Breaker: changes to go_nogo_criteria.AggregateCriteria defaults.
+        """
+        from quant.go_nogo_criteria import AggregateCriteria
+
+        assert AggregateCriteria().min_windows_passed == 3
+
+    def test_oos_gate_default_min_windows_is_3(self):
+        """oos_gate GateConfig default min_windows_passed == 3 (I-04 fix).
+
+        Breaker: changes to oos_gate.GateConfig defaults.
+        """
+        from quant.oos_gate import GateConfig
+
+        assert GateConfig().min_windows_passed == 3
+
+    def test_tier_ladder_is_5_4_3_production_demo_paper(self):
+        """Tier ladder pinned: A=5, B=4, C=3 in production/demo/paper order.
+
+        Breaker: changes to TIER_A_PRODUCTION / TIER_B_DEMO /
+        TIER_C_PAPER in oos_gate (research doc §8 values).
+        """
+        assert TIER_A_PRODUCTION.min_windows_passed == 5
+        assert TIER_B_DEMO.min_windows_passed == 4
+        assert TIER_C_PAPER.min_windows_passed == 3
+
+    def test_dsr_integration_tier_thresholds_ladder_is_5_4_3(self):
+        """DSR-integration tier table mirrors the pinned 5/4/3 ladder.
+
+        Breaker: changes to TIER_THRESHOLDS in dsr_integration (it must
+        keep mirroring the oos_gate tier ladder in A/B/C order).
+        """
+        assert [t.tier for t in TIER_THRESHOLDS] == ["A", "B", "C"]
+        assert [t.min_windows_passed for t in TIER_THRESHOLDS] == [5, 4, 3]
+
+
+# ---------------------------------------------------------------------------
+# Effective-N trial-count convention (B3 synthesis-v2 §3 C2 M6)
+# ---------------------------------------------------------------------------
+
+
+class TestEffectiveNRecording:
+    """Effective-N convention recording in annotate_wf_results_with_dsr.
+
+    Convention source: B3 synthesis-v2 §3 condition C2 M6, owner-ratified
+    2026-12-07 (ledger row v2-owner-rulings-0001) — "a hundred nominal
+    trials collapse to 6 to 8". Effective-N must be requested explicitly,
+    per run, via the ``effective_n_trials`` keyword; the annotation then
+    records the effective value, the convention marker + citation, and
+    the full nominal → effective derivation.
+    """
+
+    EFFECTIVE_FIELDS = (
+        "dsr_effective_n_trials",
+        "dsr_n_convention",
+        "dsr_n_convention_source",
+        "dsr_nominal_n_trials",
+        "dsr_effective_n_ratio",
+        "dsr_effective_expected_max_sr",
+    )
+
+    def test_nominal_outputs_unchanged_by_default(self):
+        """Default path: every nominal field is byte-identical, pinned.
+
+        Pins dsr_pvalue / dsr_n_trials / dsr_expected_max_sr / tier
+        field-by-field on a fixed WF entry against direct oos_gate calls.
+        """
+        entry = _make_entry()
+        annotated = annotate_wf_results_with_dsr([entry], n_trials=160)
+        e = annotated[0]
+        n_obs = estimate_n_obs(entry)
+        expected_p = deflated_sharpe_ratio(
+            observed_sr=entry["mean_sharpe"],
+            n_trials=160,
+            n_obs=n_obs,
+            skewness=0.0,
+            kurtosis_regular=3.0,
+        )
+        assert e["dsr_pvalue"] == float(expected_p)
+        assert e["dsr_n_trials"] == 160
+        assert e["dsr_expected_max_sr"] == float(expected_max_sharpe(160))
+        assert e["tier"] in ("A", "B", "C", "REJECT")
+        assert e["dsr_n_obs"] == n_obs
+
+    def test_effective_fields_absent_when_not_requested(self):
+        """Explicit-switch pin: no effective-N keys without the keyword."""
+        annotated = annotate_wf_results_with_dsr([_make_entry()])
+        for field in self.EFFECTIVE_FIELDS:
+            assert field not in annotated[0], (
+                f"{field} must be absent on the nominal (default) path"
+            )
+
+    def test_effective_fields_present_with_marker_and_derivation(self):
+        """Requested run records fields + marker + full derivation."""
+        effective = 7  # inside the B3 "6 to 8" band for ~100 nominal
+        annotated = annotate_wf_results_with_dsr(
+            [_make_entry()], n_trials=100, effective_n_trials=effective
+        )
+        e = annotated[0]
+        for field in self.EFFECTIVE_FIELDS:
+            assert field in e, f"{field} must be recorded when requested"
+        assert e["dsr_effective_n_trials"] == 7
+        assert e["dsr_n_convention"] == "effective-n"
+        # Marker must cite the convention source.
+        assert "B3 synthesis-v2" in e["dsr_n_convention_source"]
+        assert "2026-12-07" in e["dsr_n_convention_source"]
+        # Derivation: nominal + ratio make the mapping reversible.
+        assert e["dsr_nominal_n_trials"] == 100
+        assert e["dsr_effective_n_ratio"] == round(7 / 100, 6)
+        assert e["dsr_effective_expected_max_sr"] == float(
+            expected_max_sharpe(7)
+        )
+
+    def test_effective_n_flips_dsr_input(self):
+        """DSR p-value is computed against the effective count, not nominal."""
+        entry = _make_entry()
+        n_obs = estimate_n_obs(entry)
+        effective = 8
+        annotated = annotate_wf_results_with_dsr(
+            [entry], n_trials=160, effective_n_trials=effective
+        )
+        expected_p = deflated_sharpe_ratio(
+            observed_sr=entry["mean_sharpe"],
+            n_trials=effective,
+            n_obs=n_obs,
+            skewness=0.0,
+            kurtosis_regular=3.0,
+        )
+        assert annotated[0]["dsr_pvalue"] == float(expected_p)
+
+    def test_effective_n_via_report_runner(self):
+        """Per-run keyword threads through run_dsr_gate_on_report."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "wf.jsonl"
+            report.write_text(json.dumps(_make_entry()) + "\n")
+            result = run_dsr_gate_on_report(
+                report, n_trials=100, effective_n_trials=7
+            )
+        assert result["effective_n_trials"] == 7
+        e = result["entries"][0]
+        assert e["dsr_n_convention"] == "effective-n"
+        assert e["dsr_nominal_n_trials"] == 100
+
+    def test_effective_n_rejected_when_invalid(self):
+        """effective_n_trials must be an int >= 1."""
+        for bad in (0, -1, 2.5, "7", True):
+            with pytest.raises(ValueError):
+                annotate_wf_results_with_dsr(
+                    [_make_entry()], effective_n_trials=bad
+                )
+
+    def test_n_trials_one_edge_records_convention_consistently(self):
+        """n_trials=1 (expected_max_sr 0.0 path): no division by zero.
+
+        The nominal→effective mapping must stay auditable on the
+        degenerate n==1 path: convention fields present, ratio computed,
+        both expected_max_sr fields 0.0.
+        """
+        annotated = annotate_wf_results_with_dsr(
+            [_make_entry()], n_trials=1, effective_n_trials=1
+        )
+        e = annotated[0]
+        assert e["dsr_expected_max_sr"] == 0.0  # nominal n==1 guard
+        assert e["dsr_effective_expected_max_sr"] == 0.0  # effective n==1
+        assert e["dsr_n_convention"] == "effective-n"
+        assert e["dsr_nominal_n_trials"] == 1
+        assert e["dsr_effective_n_trials"] == 1
+        assert e["dsr_effective_n_ratio"] == 1.0  # 1/1, no ZeroDivisionError

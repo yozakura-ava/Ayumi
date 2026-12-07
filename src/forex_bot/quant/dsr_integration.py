@@ -81,6 +81,24 @@ from .oos_gate import (
 #: conservative count from the oos-gate research doc §6).
 DEFAULT_N_INDEPENDENT_TRIALS = 160
 
+#: Convention marker recorded on annotated entries when the DSR
+#: multiple-testing correction uses the owner-ratified *effective* number
+#: of independent trials instead of the nominal count.
+DSR_N_CONVENTION_EFFECTIVE = "effective-n"
+
+#: Source citation for the effective-N trial-count convention. B3
+#: synthesis-v2 §3 condition C2 M6, owner-ratified 2026-12-07 (ledger row
+#: v2-owner-rulings-0001): "a hundred nominal trials collapse to 6 to 8" —
+#: nominal trial counts overstate the number of independent trials, so a
+#: run that wants its DSR correction to reflect trial dependence must
+#: request effective N explicitly, per run.
+DSR_N_CONVENTION_SOURCE = (
+    "B3 synthesis-v2 §3 condition C2 M6, owner-ratified 2026-12-07 "
+    "(ledger row v2-owner-rulings-0001): 'a hundred nominal trials "
+    "collapse to 6 to 8' — nominal trial counts overstate independent "
+    "trials; effective N is the auditable correction."
+)
+
 #: Conservative sanity floor for estimated total OOS trades. We only use
 #: ``windows_passed`` worth of windows to estimate total trades, but we
 #: never let ``n_obs`` fall below this floor — prevents DSR p-values
@@ -212,9 +230,51 @@ def _determine_tier(
     )
 
 
+def _effective_n_annotation(
+    nominal_n_trials: int, effective_n_trials: int
+) -> dict:
+    """Build the additive effective-N convention fields for one entry.
+
+    Records the effective-N value together with its full derivation so the
+    nominal → effective mapping stays auditable and reversible:
+
+    - ``dsr_effective_n_trials`` (int) — the effective count used as the
+      DSR ``n_trials`` input for this run.
+    - ``dsr_n_convention`` (str) — ``"effective-n"`` marker.
+    - ``dsr_n_convention_source`` (str) — the B3/owner-ruling citation.
+    - ``dsr_nominal_n_trials`` (int) — the nominal count it replaces.
+    - ``dsr_effective_n_ratio`` (float | None) —
+      ``effective / nominal`` (``None`` when ``nominal_n_trials <= 0``;
+      never divides by zero). Effective = nominal × ratio reconstructs
+      the mapping.
+    - ``dsr_effective_expected_max_sr`` (float) — ``E[max SR | null]``
+      under the effective count (0.0 on the ``n == 1`` degenerate path,
+      mirroring the nominal field's guard).
+    """
+    ratio = (
+        round(effective_n_trials / nominal_n_trials, 6)
+        if nominal_n_trials > 0
+        else None
+    )
+    return {
+        "dsr_effective_n_trials": int(effective_n_trials),
+        "dsr_n_convention": DSR_N_CONVENTION_EFFECTIVE,
+        "dsr_n_convention_source": DSR_N_CONVENTION_SOURCE,
+        "dsr_nominal_n_trials": int(nominal_n_trials),
+        "dsr_effective_n_ratio": ratio,
+        "dsr_effective_expected_max_sr": float(
+            expected_max_sharpe(effective_n_trials)
+            if effective_n_trials > 1
+            else 0.0
+        ),
+    }
+
+
 def annotate_wf_results_with_dsr(
     wf_results: Sequence[dict],
     n_trials: int = DEFAULT_N_INDEPENDENT_TRIALS,
+    *,
+    effective_n_trials: int | None = None,
 ) -> list[dict]:
     """Annotate a list of WF JSONL entries with DSR p-values and tiers.
 
@@ -231,13 +291,53 @@ def annotate_wf_results_with_dsr(
     - ``tier_reason`` (str) — short explanation of the tier decision.
     - ``dsr_viable`` (bool) — ``True`` iff ``n_obs > 0``.
 
+    When ``effective_n_trials`` is passed (explicit, per-run, keyword-only
+    — never ambient config), the DSR multiple-testing correction flips to
+    the *effective* number of independent trials: ``dsr_pvalue`` and
+    ``min_track_record`` are computed against ``effective_n_trials``, and
+    the following additive fields record the convention plus the full
+    nominal → effective derivation (see
+    :func:`_effective_n_annotation`): ``dsr_effective_n_trials``,
+    ``dsr_n_convention`` (``"effective-n"``), ``dsr_n_convention_source``,
+    ``dsr_nominal_n_trials``, ``dsr_effective_n_ratio``, and
+    ``dsr_effective_expected_max_sr``. Without the keyword, the annotated
+    output is byte-identical to the nominal path (no new keys).
+
+    Trial-count convention (B3 synthesis-v2 §3 condition C2 M6,
+    owner-ratified 2026-12-07, ledger row v2-owner-rulings-0001): "a
+    hundred nominal trials collapse to 6 to 8" — nominal trial counts
+    overstate the number of independent trials. Effective N is recorded
+    alongside the nominal count so the mapping stays auditable and
+    reversible; a run that wants effective-N DSR must say so per run.
+
     Args:
         wf_results: list of JSONL-decoded dicts (one per WF run).
         n_trials: multiple-testing correction factor (default 160).
+        effective_n_trials: optional explicit per-run effective number of
+            independent trials. When given, DSR math uses it and the
+            effective-N convention fields are recorded. Must be an
+            ``int`` ``>= 1``.
 
     Returns:
         A new list of dicts, preserving the original ``wf_results`` order.
+
+    Raises:
+        ValueError: if ``effective_n_trials`` is not an ``int >= 1``.
     """
+    if effective_n_trials is not None and (
+        isinstance(effective_n_trials, bool)
+        or not isinstance(effective_n_trials, int)
+        or effective_n_trials < 1
+    ):
+        raise ValueError(
+            "effective_n_trials must be an int >= 1, got "
+            f"{effective_n_trials!r}"
+        )
+
+    # DSR multiple-testing input: nominal by default; flips to the
+    # explicit per-run effective count when the caller requests it.
+    dsr_n_input = n_trials if effective_n_trials is None else effective_n_trials
+
     annotated: list[dict] = []
     for entry in wf_results:
         # Extract aggregate metrics (multiple aliases for backward compat).
@@ -251,7 +351,7 @@ def annotate_wf_results_with_dsr(
         if dsr_viable and mean_sharpe > 0.0:
             dsr_p = deflated_sharpe_ratio(
                 observed_sr=mean_sharpe,
-                n_trials=n_trials,
+                n_trials=dsr_n_input,
                 n_obs=n_obs,
                 skewness=0.0,
                 kurtosis_regular=3.0,
@@ -279,7 +379,7 @@ def annotate_wf_results_with_dsr(
         if dsr_viable and mean_sharpe > 0.0:
             min_trl = min_track_record_length(
                 observed_sr=mean_sharpe,
-                n_trials=n_trials,
+                n_trials=dsr_n_input,
                 skewness=0.0,
                 kurtosis_regular=3.0,
                 alpha=0.05,
@@ -303,6 +403,10 @@ def annotate_wf_results_with_dsr(
                 "_mean_trade_count": float(mean_trades),
             }
         )
+        if effective_n_trials is not None:
+            annotated_entry.update(
+                _effective_n_annotation(n_trials, effective_n_trials)
+            )
         annotated.append(annotated_entry)
 
     return annotated
@@ -390,23 +494,33 @@ def load_wf_report(report_path: str | Path) -> list[dict]:
 def run_dsr_gate_on_report(
     report_path: str | Path,
     n_trials: int = DEFAULT_N_INDEPENDENT_TRIALS,
+    *,
+    effective_n_trials: int | None = None,
 ) -> dict:
     """Load a WF JSONL report, annotate it with DSR fields, return wrapper.
 
     The returned dict has keys ``source_path``, ``n_trials``, ``entries``
     (annotated list), and ``tier_ranking`` (output of
-    :func:`generate_tier_ranking`).
+    :func:`generate_tier_ranking`). When ``effective_n_trials`` is passed
+    (explicit, per-run, keyword-only), it is forwarded to
+    :func:`annotate_wf_results_with_dsr` and echoed as
+    ``effective_n_trials`` in the wrapper.
     """
     path = Path(report_path)
     entries = load_wf_report(path)
-    annotated = annotate_wf_results_with_dsr(entries, n_trials=n_trials)
+    annotated = annotate_wf_results_with_dsr(
+        entries, n_trials=n_trials, effective_n_trials=effective_n_trials
+    )
     ranking = generate_tier_ranking(annotated)
-    return {
+    wrapper = {
         "source_path": str(path),
         "n_trials": int(n_trials),
         "entries": annotated,
         "tier_ranking": ranking,
     }
+    if effective_n_trials is not None:
+        wrapper["effective_n_trials"] = int(effective_n_trials)
+    return wrapper
 
 
 # ---------------------------------------------------------------------------
@@ -429,6 +543,8 @@ def write_combined_annotated_report(
     report_paths: Sequence[str | Path],
     output_path: str | Path,
     n_trials: int = DEFAULT_N_INDEPENDENT_TRIALS,
+    *,
+    effective_n_trials: int | None = None,
 ) -> Path:
     """Annotate all reports, write a combined JSON, and return the path.
 
@@ -447,7 +563,12 @@ def write_combined_annotated_report(
         }
     """
     paths = [Path(p) for p in report_paths]
-    per_report = [run_dsr_gate_on_report(p, n_trials=n_trials) for p in paths]
+    per_report = [
+        run_dsr_gate_on_report(
+            p, n_trials=n_trials, effective_n_trials=effective_n_trials
+        )
+        for p in paths
+    ]
 
     combined_entries: list[dict] = []
     for r in per_report:
@@ -489,6 +610,8 @@ def write_combined_annotated_report(
 
 __all__ = [
     "DEFAULT_N_INDEPENDENT_TRIALS",
+    "DSR_N_CONVENTION_EFFECTIVE",
+    "DSR_N_CONVENTION_SOURCE",
     "TIER_THRESHOLDS",
     "DSRTierThresholds",
     "estimate_n_obs",
