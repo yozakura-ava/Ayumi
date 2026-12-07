@@ -91,11 +91,51 @@ def attach_live_blend_runner(engine: ForwardTestEngine,
     Returns True when the runner was constructed and attached.
     """
     live_dir = (os.environ.get("RSI_V2_LIVE_ARTIFACTS_DIR") or "").strip()
+    account_id = None
+    account_scope_key = None
+    try:
+        from forward_test.blend_runner import (
+            account_scoped_live_dir,
+            resolve_account_scope,
+        )
+
+        # Card 0d5597f6: the account this roster trades on — the roster
+        # config's slot alias first (it resolves to the real id through the
+        # gitignored local config), then the per-account unit's env value.
+        # A candidate that cannot be resolved to a numeric id is skipped
+        # (fail-closed — never a fabricated id, never the broker default).
+        _candidates = [
+            str(getattr(config, "account", "") or "").strip(),
+            (os.environ.get("AYUMI_ROSTER_ACCOUNT") or "").strip(),
+        ]
+        for _candidate in _candidates:
+            if not _candidate:
+                continue
+            _acc_id, _scope = resolve_account_scope(_candidate, REPO)
+            if _acc_id:
+                account_id, account_scope_key = _acc_id, _scope
+                break
+            if _scope and not account_scope_key:
+                account_scope_key = _scope
+        if not live_dir and account_scope_key:
+            # Card 0d5597f6: the per-account unit did not pin a dir —
+            # derive the account's OWN dir so live emission (ladder gate C
+            # + tft_trade_v1 rows) stays active for this account instead
+            # of going dormant, and two accounts never share one dir.
+            live_dir = str(account_scoped_live_dir(account_scope_key))
+        if account_scope_key and not account_id:
+            # Fail-closed on the numeric id (never claim one we cannot
+            # prove) but keep the rows attributable to the account slot.
+            account_id = account_scope_key
+    except Exception as exc:  # noqa: BLE001 — never into the trading path
+        logger.error(
+            "per-account live artifacts resolution failed (non-fatal): %r", exc,
+        )
     if not live_dir:
         logger.warning(
-            "RSI_V2_LIVE_ARTIFACTS_DIR unset — B1a live emission stays "
-            "DORMANT (no BlendForwardTestRunner attached; fill/close rows "
-            "will not emit)")
+            "RSI_V2_LIVE_ARTIFACTS_DIR unset and no account scope resolvable "
+            "— B1a live emission stays DORMANT (no BlendForwardTestRunner "
+            "attached; fill/close rows will not emit)")
         return False
     from forward_test.blend_runner import BlendForwardTestRunner
 
@@ -112,12 +152,16 @@ def attach_live_blend_runner(engine: ForwardTestEngine,
         "rsi_v2_live_artifacts_dir": live_dir,
         "service_name": "wave5_live_roster",
     }
+    if account_id:
+        blend_cfg["account_id"] = account_id
+    if account_scope_key:
+        blend_cfg["account_scope_key"] = account_scope_key
     runner = BlendForwardTestRunner(config=blend_cfg)
     engine._blend_runner = runner
     logger.info(
         "B1a live emission ATTACHED: BlendForwardTestRunner dir=%s "
-        "balance=%.2f daily_cap=%.4f", live_dir, blend_cfg["account_balance"],
-        blend_cfg["daily_risk_cap_pct"])
+        "balance=%.2f daily_cap=%.4f account=%s", live_dir, blend_cfg["account_balance"],
+        blend_cfg["daily_risk_cap_pct"], account_id or "unknown")
     return True
 
 REPO = Path(__file__).resolve().parents[2]
