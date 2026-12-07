@@ -888,6 +888,24 @@ def _parse_one_position(
         contract_size = lot_size_lookup(raw_symbol_id) if raw_symbol_id is not None else _CONTRACT_SIZE
     else:
         contract_size = _CONTRACT_SIZE
+    if (
+        catalog_entry is not None
+        and catalog_entry[0]
+        and not catalog_entry[1]
+    ):
+        # Card bcb6b232: the symbol NAME is proven but the lotSize is not
+        # (evidence class: name proven, lot unproven). The legacy scale
+        # fallback below must never be silent — log it loudly every time
+        # so a wrong-scale read is always diagnosable.
+        logger.warning(
+            "Reconcile: symbolId=%s name %r proven but lotSize missing "
+            "(account=%d) — using legacy /%d volume scale for this "
+            "position; verify the scale before trusting notional values",
+            raw_symbol_id,
+            catalog_entry[0],
+            ctid_trader_account_id,
+            _CONTRACT_SIZE,
+        )
     volume_lots = Decimal(int(raw_volume)) / Decimal(contract_size)
 
     entry_price_raw = getattr(raw, "price", 0) or 0
@@ -1051,8 +1069,16 @@ def _fetch_symbol_catalog(
             continue
         name = str(getattr(sym, "symbolName", "") or "").strip().upper()
         lot = int(getattr(sym, "lotSize", 0) or 0)
-        if lot:
+        # Card bcb6b232: NAME and LOT-SIZE are proven SEPARATELY. Keep the
+        # entry whenever the name is proven, even when the light list omits
+        # lotSize (the demo server's observed shape) — store (name, 0) and
+        # let the details round-trip below upgrade it if it proves a lot.
+        # A genuinely unknown id (no proven name anywhere) stays out of the
+        # catalog and keeps the existing loud placeholder path fail-closed.
+        if name:
             catalog[sid] = (name, lot)
+            if not lot:
+                missing_ids.append(sid)
         else:
             missing_ids.append(sid)
 
@@ -1084,7 +1110,12 @@ def _fetch_symbol_catalog(
                 continue
             name = str(getattr(sym, "symbolName", "") or "").strip().upper()
             lot = int(getattr(sym, "lotSize", 0) or 0)
-            if lot:
+            # Card bcb6b232: this is the upgrade path for a (name, 0)
+            # light-list entry — the details round-trip proves the lot
+            # (and possibly the name) and overwrites the entry. Entries
+            # still lacking a usable lot stay (name, 0) so the per-position
+            # loud lot-missing warning keeps the legacy scale non-silent.
+            if name:
                 catalog[sid] = (name, lot)
 
     return catalog
