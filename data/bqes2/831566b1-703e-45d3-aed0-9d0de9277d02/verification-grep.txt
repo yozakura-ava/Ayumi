@@ -1,0 +1,61 @@
+== conditions fields validated pre-append ==
+165:class ConditionsIncomplete(ValueError):
+180:def validate_conditions(conditions: dict | None) -> dict:
+193:        ConditionsIncomplete: ``conditions`` is ``None`` or any required
+197:        raise ConditionsIncomplete(
+205:        raise ConditionsIncomplete(
+210:        raise ConditionsIncomplete(
+216:            raise ConditionsIncomplete(
+221:        raise ConditionsIncomplete(
+227:            raise ConditionsIncomplete(
+233:        raise ConditionsIncomplete(
+239:            raise ConditionsIncomplete(
+388:    ZERO rows written. An admitted row is annotated with the symbol-resolved
+
+== continuity in _base_row ==
+23:    ts (UTC ISO-8601), event, argv, and (M3) hypothesis_id, candidate,
+24:    lane, and the stated run ``conditions`` record.
+101:              hypothesis_id: str | None = None,
+102:              candidate: str | None = None,
+103:              lane: str | None = None) -> dict:
+113:        "hypothesis_id": hypothesis_id,
+114:        "candidate": candidate,
+115:        "lane": lane,
+416:         hypothesis_id: str | None = None, candidate: str | None = None,
+417:         lane: str | None = None) -> int:
+427:    (``hypothesis_id`` caller-supplied, ``candidate``, ``lane``) are
+451:        status="running", hypothesis_id=hypothesis_id, candidate=candidate,
+452:        lane=lane,
+503:        hypothesis_id=hypothesis_id, candidate=candidate, lane=lane,
+
+== reconcile extension ==
+297:        init_rows = [r for r in rows if r.get("event") == LEDGER_INIT_EVENT]
+298:        if len(init_rows) > 1:
+300:                f"Ledger {path} has {len(init_rows)} "
+303:        if not init_rows:
+312:            "code_commit": init_rows[0].get("code_commit", "unknown"),
+529:    init_rows = 0
+535:            init_rows += 1
+536:            if init_rows > 1:
+538:                                  "issue": "duplicate ledger-instantiated "
+547:                                  "issue": "missing stated run conditions "
+551:                                  "issue": "missing hypothesis_id "
+577:        "init_rows": init_rows,
+595:        f"init rows:           {rep.get('init_rows', 0)}",
+
+== instantiate ==
+59:LEDGER_INIT_EVENT = "ledger-instantiated"
+252:def _read_lines_strict(path: Path) -> list[dict]:
+277:def instantiate(path: Path | None = None,
+
+== zero-touch files unchanged vs origin/main ==
+--- (above = full changed set; empty beyond listed files means zero-touch holds)
+UNCHANGED src/forex_bot/strategies/srmr_plus.py
+UNCHANGED src/forex_bot/strategies/session_range_mean_reversion.py
+UNCHANGED src/forex_bot/quant/go_nogo_criteria.py
+UNCHANGED src/forex_bot/quant/oos_gate.py
+UNCHANGED src/forex_bot/quant/dsr_integration.py
+UNCHANGED tests/unit/quant/test_dsr_integration.py
+UNCHANGED tests/unit/strategies/test_srmr_plus_pip.py
+UNCHANGED src/forex_bot/quant/hypotheses_ledger.py
+UNCHANGED scripts/reconcile_experiment_ledger.py
