@@ -1,0 +1,33 @@
+== new config fields (SRMRPlusConfig) ==
+71:    dedup_cooldown_bars: int = 0
+76:    dedup_suppress_same_day: bool = False
+
+== suppression check wired on BOTH evaluate() return paths (after _build_signal, before return) ==
+864:            if signal is not None and not self._dedup_register_signal(
+865-                direction, latest.time, state.bars
+866-            ):
+867-                return None
+--
+906:            if signal is not None and not self._dedup_register_signal(
+907-                direction, latest.time, state.bars
+908-            ):
+909-                return None
+
+== risk-param symbols in the branch diff (expect ZERO hunks) ==
+0
+
+== _build_signal function body untouched (diff context check) ==
+0
+
+== files changed on branch ==
+ M src/forex_bot/strategies/srmr_plus.py
+ M tests/unit/strategies/test_srmr_plus_pip.py
+?? data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/
+
+== other allowed files zero-touch check ==
+
+== builder_quality_gate (TEST_SCOPE_PY_PYTEST pin, post-commit) ==
+PASS — 9/9 checks (py_compile x2, ruff x2, mypy x2, path_constant_consistency, unwired_function, targeted_test)
+first run without the pin failed targeted_test only (/usr/bin/python3: No module named pytest) —
+re-run with the documented TEST_SCOPE_PY_PYTEST pin per HR5 worktree rule; report:
+data/ops/quality_gate_reports/20261207T001733.json

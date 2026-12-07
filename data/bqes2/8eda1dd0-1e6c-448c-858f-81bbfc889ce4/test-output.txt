@@ -1,0 +1,224 @@
+==> Running scope: single-file (1 files)
+==> pytest: /home/ava-agent/projects/Ayumi/.venv/bin/pytest (guard: /home/ava-agent/.openclaw/workspace/scripts/cpu_guard.sh, agent: tsubaki)
+cpu_guard: scope cpuguard-tsubaki-1067865.scope (cpu<=2, mem<=6G, swap=0, outside gateway cgroup)
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/ava-agent/projects/Ayumi/wt/8eda1dd0-srmr-dedup
+configfile: pytest.ini
+plugins: anyio-4.16.0, xdist-3.8.0, memray-1.11.0, cov-7.1.0, timeout-2.4.0, asyncio-1.5.0, platformdirs-4.14.5
+timeout: 30.0s
+timeout method: thread
+timeout func_only: False
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 40 items
+
+tests/unit/strategies/test_srmr_plus_pip.py .E.E.E.E.E.E.E.E.E.E.E.E.E.E [ 35%]
+.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E.E                     [100%]
+
+==================================== ERRORS ====================================
+_ ERROR at teardown of TestSymbolPipResolutionBothStrategies.test_session_range_matches_canonical_lookup _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSymbolPipResolutionBothStrategies.test_srmr_plus_matches_canonical_lookup _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSymbolPipResolutionBothStrategies.test_xauusd_resolution_is_tenth_of_a_pip _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestGoldRangeWithoutSymbolRaises.test_session_range_raises _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestGoldRangeWithoutSymbolRaises.test_srmr_plus_raises __
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestForexRegressionPaths.test_config_pip_value_override_beats_symbol _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+___ ERROR at teardown of TestForexRegressionPaths.test_jpy_symbol_resolution ___
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestForexRegressionPaths.test_session_range_evaluate_gold_without_symbol_or_pip_raises _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestForexRegressionPaths.test_session_range_evaluate_pip_value_override_wins _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestForexRegressionPaths.test_session_range_evaluate_symbol_resolves_gold _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestForexRegressionPaths.test_session_range_forex_default_without_symbol _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestForexRegressionPaths.test_srmr_plus_forex_default_without_symbol _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestDeprecatedShims.test_session_range_shim_warns_with_legacy_values _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestDeprecatedShims.test_srmr_plus_shim_warns_with_legacy_values _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestRunPreambleVerification.test_no_symbol_nothing_to_verify _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestRunPreambleVerification.test_non_metal_unverified_symbol_resolves _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestRunPreambleVerification.test_verified_xauusd_passes _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestRunPreambleVerification.test_xauusd_alias_unverified_run_refused _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestRunPreambleVerification.test_xauusd_mismatched_pip_size_refused _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestRunPreambleVerification.test_xauusd_unverified_run_refused _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestAdmitRunRowFailClosed.test_mismatched_xauusd_row_refused_zero_rows _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestAdmitRunRowFailClosed.test_plain_row_without_symbol_still_admitted _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestAdmitRunRowFailClosed.test_unverified_xauusd_row_refused_zero_rows _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestAdmitRunRowFailClosed.test_verified_xauusd_row_written_with_resolved_pip _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+____ ERROR at teardown of TestOosGatePreambleHook.test_forex_run_unaffected ____
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestOosGatePreambleHook.test_gold_alias_run_requires_verified_pip _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestOosGatePreambleHook.test_mismatched_xauusd_run_raises_before_verdict _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestOosGatePreambleHook.test_unverified_xauusd_run_raises_before_verdict _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestOosGatePreambleHook.test_verified_xauusd_run_emits_verdict _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_cooldown_boundary_exactly_at_passes_one_inside_suppresses _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_cooldown_suppresses_same_direction_repeats _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_day_boundary_new_day_first_signal_passes _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_default_config_every_qualifying_bar_emits _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_default_config_fields_disabled _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_default_config_golden_signal_pin _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_default_config_no_dedup_state_written _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_explicitly_disabled_equals_default _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_long_suppression_does_not_suppress_short _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_reinstantiation_resets_dedup_state _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+_ ERROR at teardown of TestSrmrPlusSignalDedup.test_same_day_toggle_suppresses_repeats_per_direction _
+tests/conftest.py:537: in _guard_repo_data_writes
+    pytest.fail(
+E   Failed: Test wrote under <repo>/data/ — use tmp_path-based fixtures instead. Violations: modified: data/bqes2/8eda1dd0-1e6c-448c-858f-81bbfc889ce4/test-output.txt
+=========================== short test summary info ============================
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSymbolPipResolutionBothStrategies::test_session_range_matches_canonical_lookup
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSymbolPipResolutionBothStrategies::test_srmr_plus_matches_canonical_lookup
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSymbolPipResolutionBothStrategies::test_xauusd_resolution_is_tenth_of_a_pip
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestGoldRangeWithoutSymbolRaises::test_session_range_raises
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestGoldRangeWithoutSymbolRaises::test_srmr_plus_raises
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestForexRegressionPaths::test_config_pip_value_override_beats_symbol
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestForexRegressionPaths::test_jpy_symbol_resolution
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestForexRegressionPaths::test_session_range_evaluate_gold_without_symbol_or_pip_raises
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestForexRegressionPaths::test_session_range_evaluate_pip_value_override_wins
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestForexRegressionPaths::test_session_range_evaluate_symbol_resolves_gold
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestForexRegressionPaths::test_session_range_forex_default_without_symbol
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestForexRegressionPaths::test_srmr_plus_forex_default_without_symbol
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestDeprecatedShims::test_session_range_shim_warns_with_legacy_values
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestDeprecatedShims::test_srmr_plus_shim_warns_with_legacy_values
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestRunPreambleVerification::test_no_symbol_nothing_to_verify
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestRunPreambleVerification::test_non_metal_unverified_symbol_resolves
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestRunPreambleVerification::test_verified_xauusd_passes
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestRunPreambleVerification::test_xauusd_alias_unverified_run_refused
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestRunPreambleVerification::test_xauusd_mismatched_pip_size_refused
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestRunPreambleVerification::test_xauusd_unverified_run_refused
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestAdmitRunRowFailClosed::test_mismatched_xauusd_row_refused_zero_rows
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestAdmitRunRowFailClosed::test_plain_row_without_symbol_still_admitted
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestAdmitRunRowFailClosed::test_unverified_xauusd_row_refused_zero_rows
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestAdmitRunRowFailClosed::test_verified_xauusd_row_written_with_resolved_pip
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestOosGatePreambleHook::test_forex_run_unaffected
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestOosGatePreambleHook::test_gold_alias_run_requires_verified_pip
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestOosGatePreambleHook::test_mismatched_xauusd_run_raises_before_verdict
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestOosGatePreambleHook::test_unverified_xauusd_run_raises_before_verdict
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestOosGatePreambleHook::test_verified_xauusd_run_emits_verdict
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_cooldown_boundary_exactly_at_passes_one_inside_suppresses
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_cooldown_suppresses_same_direction_repeats
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_day_boundary_new_day_first_signal_passes
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_default_config_every_qualifying_bar_emits
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_default_config_fields_disabled
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_default_config_golden_signal_pin
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_default_config_no_dedup_state_written
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_explicitly_disabled_equals_default
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_long_suppression_does_not_suppress_short
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_reinstantiation_resets_dedup_state
+ERROR tests/unit/strategies/test_srmr_plus_pip.py::TestSrmrPlusSignalDedup::test_same_day_toggle_suppresses_repeats_per_direction
+======================== 40 passed, 40 errors in 5.49s =========================
+/home/ava-agent/projects/Ayumi/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
