@@ -201,6 +201,14 @@ class SessionOrderApi:
         # positionId, so close correlation rides a separate map keyed by
         # int(positionId). Same entry shape as ``_pending``.
         self._pending_closes: dict[int, dict] = {}
+        # Card d44d6e86: pending AMEND verdicts keyed by positionId.
+        # The structural ack for a SL/TP amend arrives BEFORE a possible
+        # ProtoOAOrderErrorEvent (payloadType 2132) for the same amend
+        # (live incident T0 2026-12-07: TRADING_BAD_STOPS arrived after
+        # the caller had already seen 'accepted'). amend_position_sltp
+        # registers here post-ack and waits a bounded window for a
+        # correlated rejection before reporting 'accepted'.
+        self._pending_amends: dict[int, dict] = {}
         # Card af0b0301: stable intent id → pending/resolved entry. A
         # retried intent (same id) never routes a second wire request; the
         # entry persists AFTER resolution so the recorded verdict answers
@@ -686,6 +694,7 @@ class SessionOrderApi:
         tp: float | None = None,
         ref_price: float,
         timeout: float = 25.0,
+        error_event_wait: float = 2.0,
     ) -> dict:
         """Amend ONE open position's server-side SL/TP (card 51f6e373, D2).
 
@@ -712,7 +721,10 @@ class SessionOrderApi:
         ``ProtoOAAmendPositionSLTPReq`` but no ``Res`` message class, and
         per-symbol min-distance rules are unknown). ``submitted`` means
         "broker acked the request"; ``indeterminate`` means "no response
-        inside ``timeout``"; ``rejected`` means the send failed. The
+        inside ``timeout``"; ``rejected`` means the send failed OR a correlated
+        ``ProtoOAOrderErrorEvent`` (2132) arrived within the bounded
+        post-ack window (``error_event_wait``, default 2s — the error
+        event arrives separately from the ack; card d44d6e86). The
         CALLER re-verifies via a subsequent ``positions()`` reconcile
         (server truth) — that verification is the contract, not the ack.
 
@@ -798,6 +810,7 @@ class SessionOrderApi:
             req.takeProfit = round(float(tp), digits) if digits else float(tp)
 
         tag = f"amend-{pid}-{uuid4().hex[:6]}"
+        error_code: str | None = None
         try:
             response = self._session.send(req, tag, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 — deferred errback surfaces here
@@ -814,6 +827,7 @@ class SessionOrderApi:
                 "position_id": pid,
                 "sl": sl,
                 "tp": tp,
+                "error_code": None,
                 "reason": f"{type(exc).__name__}: {exc}",
             }
         if response is None:
@@ -834,11 +848,48 @@ class SessionOrderApi:
             }
         logger.info(
             "SessionOrderApi: AmendPositionSLTP acked for position_id=%d "
-            "tag=%s response=%s — verdict submitted (structural ack; "
-            "server truth must be re-verified via positions())",
+            "tag=%s response=%s — waiting %.1fs for a correlated "
+            "ProtoOAOrderErrorEvent before accepting (card d44d6e86)",
             pid, tag,
             response.__class__.__name__ if response is not None else "None",
+            max(0.0, float(error_event_wait)),
         )
+        # Card d44d6e86: the structural ack is NOT the final verdict —
+        # a ProtoOAOrderErrorEvent (2132) may arrive SEPARATELY after the
+        # ack (live incident T0 2026-12-07: TRADING_BAD_STOPS after the
+        # caller already saw 'accepted' → naked position). Register a
+        # pending-amend entry under the positionId and wait a BOUNDED
+        # window for a correlated rejection. Timeout with no error event
+        # keeps the current structural-ack accepted semantics — we never
+        # invent a rejection.
+        amend_entry: dict = {"event": threading.Event(), "result": None}
+        with self._lock:
+            self._pending_amends[pid] = amend_entry
+        try:
+            amend_entry["event"].wait(max(0.0, float(error_event_wait)))
+        finally:
+            with self._lock:
+                if self._pending_amends.get(pid) is amend_entry:
+                    self._pending_amends.pop(pid, None)
+        amend_result = amend_entry["result"]
+        if amend_result is not None:
+            error_code = str(amend_result.get("error_code") or "UNKNOWN")
+            logger.error(
+                "SessionOrderApi: AmendPositionSLTP REJECTED POST-ACK for "
+                "position_id=%d tag=%s errorCode=%s reason=%s — verdict "
+                "rejected (naked-SL incident class, card d44d6e86)",
+                pid, tag, error_code, amend_result.get("reason"),
+            )
+            return {
+                "order_id": tag,
+                "status": "rejected",
+                "accepted": False,
+                "position_id": pid,
+                "sl": sl,
+                "tp": tp,
+                "error_code": error_code,
+                "reason": amend_result.get("reason"),
+            }
         return {
             "order_id": tag,
             "status": "submitted",
@@ -848,6 +899,7 @@ class SessionOrderApi:
             "tp": tp,
             "reason": "ack_received_verify_server_side",
             "response_type": type(response).__name__,
+            "error_code": None,
         }
 
     def _await_intent(self, *, entry: dict, timeout: float) -> dict:
@@ -1515,6 +1567,40 @@ class SessionOrderApi:
             getattr(payload, "errorCode", None),
             getattr(payload, "description", None),
         )
+        # Card d44d6e86: correlate a pending AMEND first — the amend's
+        # structural ack raced us (error events arrive AFTER the ack),
+        # so no _pending/_pending_closes entry would match and the event
+        # would be silently dropped, leaving a naked position reported
+        # as 'accepted'. ProtoOAOrderErrorEvent carries positionId.
+        amend_pid = getattr(payload, "positionId", None)
+        amend_pid = int(amend_pid) if amend_pid else None
+        if amend_pid is not None:
+            with self._lock:
+                amend_entry = self._pending_amends.get(amend_pid)
+            if amend_entry is not None:
+                _error_code = str(getattr(payload, "errorCode", "") or "")
+                _description = str(getattr(payload, "description", "") or "")
+                _reason = (
+                    f"{_error_code}: {_description}".strip(": ").strip()
+                    or "order_error"
+                )
+                amend_entry["result"] = {
+                    "status": "rejected",
+                    "accepted": False,
+                    "error_code": _error_code or "UNKNOWN",
+                    "reason": _reason,
+                }
+                amend_entry["event"].set()
+                with self._lock:
+                    if self._pending_amends.get(amend_pid) is amend_entry:
+                        self._pending_amends.pop(amend_pid, None)
+                logger.warning(
+                    "SessionOrderApi: AMEND-ERROR correlated — position_id=%d "
+                    "errorCode=%s reason=%s (2132 arrived after the amend "
+                    "ack; verdict upgraded to rejected, card d44d6e86)",
+                    amend_pid, _error_code or "UNKNOWN", _reason,
+                )
+                return
         # ProtoOAOrderErrorEvent carries orderId/positionId — NO
         # clientOrderId — so correlation rides the orderId a prior
         # execution event recorded, falling back to a sole in-flight order.

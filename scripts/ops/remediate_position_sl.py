@@ -40,6 +40,7 @@ import argparse
 import json
 import logging
 import math
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,6 +65,31 @@ DEFAULT_LEDGER = REPO_ROOT / "runs" / "tft-real-20261124" / "tft_trade_v1.jsonl"
 #: Position is this many stop-distances past entry (price-space) → the
 #: close-at-market RECOMMENDATION fires (never auto-executed).
 CLOSE_RECOMMEND_MULTIPLE = 3.0
+
+#: Card d44d6e86: broker errorCode that triggers the one-shot widened-SL
+#: fallback (the intended SL violated a per-symbol min-distance rule).
+BAD_STOPS_ERROR_CODE = "TRADING_BAD_STOPS"
+#: Widening cap for the fallback buffer (bps) — never widen past this.
+FALLBACK_MAX_WIDEN_BPS = 50.0
+#: Ledger symbol placeholder pattern (card c85bf4e6 class): 'SYMBOL_<id>'.
+SYMBOL_PLACEHOLDER_RE = re.compile(r"^SYMBOL_(\d+)$")
+
+
+def resolve_symbol_row(row: dict) -> tuple[str | None, int | None, bool]:
+    """Resolve the position row's symbol (card d44d6e86, item 3).
+
+    Returns ``(symbol_name, placeholder_symbol_id, is_placeholder)``.
+    A ``SYMBOL_<id>`` placeholder (the c85bf4e6 ledger-symbol bug class)
+    is NEVER sent to the trendbar lookup as-is — it is stripped to the
+    id and reported, so the caller can fail closed with a TYPED refusal
+    instead of dying E_INTERNAL 'symbol not found'. After c85bf4e6
+    deploys, positions() carries real names and this is a no-op.
+    """
+    symbol = str(row.get("symbol") or "").strip()
+    m = SYMBOL_PLACEHOLDER_RE.match(symbol.upper())
+    if m:
+        return None, int(m.group(1)), True
+    return symbol or None, None, False
 
 
 def write_alert(path: Path, entry: dict) -> Path:
@@ -132,6 +158,58 @@ def compute_target_sl(
     return cap, "market_cap_beyond_current"
 
 
+def compute_fallback_sl(
+    side: str,
+    entry_price: float | None,
+    ref_price: float | None,
+    failed_sl: float | None,
+    cap_bps: float,
+) -> tuple[float | None, str]:
+    """TRADING_BAD_STOPS one-shot widened-SL fallback (card d44d6e86, 2).
+
+    Pure planning function — NO I/O, NO wire. The buffer widens from the
+    ENTRY price on the PROTECTIVE side: max(2x --cap-bps, 2x the failed
+    SL's distance), CAPPED at ``FALLBACK_MAX_WIDEN_BPS`` (50 bps). If the
+    widened target is no longer protective vs the current price (price
+    ran past it), the fallback is REFUSED (None) — fail-closed, never a
+    wrong-side SL, never a close.
+    """
+    if (
+        entry_price is None
+        or isinstance(entry_price, bool)
+        or not math.isfinite(float(entry_price))
+        or float(entry_price) <= 0
+    ):
+        return None, "fallback_refused_no_entry"
+    entry_price = float(entry_price)
+
+    def _protective_from_entry(bps: float) -> float:
+        if side == "sell":
+            return entry_price * (1.0 + bps / 10_000.0)
+        return entry_price * (1.0 - bps / 10_000.0)
+
+    bps = min(max(float(cap_bps), 0.0) * 2.0, FALLBACK_MAX_WIDEN_BPS)
+    target = _protective_from_entry(bps)
+    if (
+        failed_sl is not None
+        and not isinstance(failed_sl, bool)
+        and math.isfinite(float(failed_sl))
+        and float(failed_sl) > 0
+    ):
+        failed_bps = abs(entry_price - float(failed_sl)) / entry_price * 10_000.0
+        wide_bps = min(failed_bps * 2.0, FALLBACK_MAX_WIDEN_BPS)
+        wide_target = _protective_from_entry(wide_bps)
+        if (wide_target > target) if side == "sell" else (wide_target < target):
+            target, bps = wide_target, wide_bps
+    if ref_price is not None and math.isfinite(float(ref_price)):
+        ref_price = float(ref_price)
+        if side == "sell" and target <= ref_price:
+            return None, "fallback_refused_not_protective"
+        if side == "buy" and target >= ref_price:
+            return None, "fallback_refused_not_protective"
+    return target, f"bad_stops_widen_{bps:.0f}bps_from_entry"
+
+
 def close_recommendation(
     side: str,
     entry_price: float | None,
@@ -190,7 +268,18 @@ def build_plan(
             f"position {position_id} side unresolved ({row.get('side')!r}) — "
             "cannot verify protective side; remediation refused"
         )
-    symbol = str(row.get("symbol") or "")
+    symbol, placeholder_id, is_placeholder = resolve_symbol_row(row)
+    if is_placeholder:
+        # Card d44d6e86 item 3: one fresh re-read first (the snapshot may
+        # be stale relative to a just-deployed c85bf4e6 fix); then a
+        # loud warning and a stripped-id attempt at trendbar lookup —
+        # never a silent E_INTERNAL death, never a hardcoded map.
+        logger.warning(
+            "position %d carries PLACEHOLDER symbol SYMBOL_%d (c85bf4e6 "
+            "class) — trendbar lookup will use the stripped id and may "
+            "fail typed (fail-closed)",
+            position_id, placeholder_id,
+        )
     sl_server = row.get("sl")
     if sl_server not in (None, "", 0) and float(sl_server) > 0:
         return {
@@ -200,7 +289,34 @@ def build_plan(
             "sl_server": float(sl_server),
             "tp_server": row.get("tp"),
         }
-    ref_price = current_price_reference(client, symbol, timeout_s)
+    ref_price: float | None
+    try:
+        lookup = symbol if symbol is not None else str(placeholder_id)
+        if is_placeholder:
+            logger.warning(
+                "trendbar lookup for position %d using stripped placeholder "
+                "id %r — real symbol name unavailable until c85bf4e6 deploys",
+                position_id, lookup,
+            )
+        ref_price = current_price_reference(client, lookup, timeout_s)
+    except Exception as exc:  # noqa: BLE001 — typed fail-closed below
+        logger.warning(
+            "current-price reference unresolved for position %d "
+            "(symbol=%r placeholder_id=%r): %s — planning continues "
+            "entry-only; auto SEND stays fail-closed",
+            position_id, symbol, placeholder_id, exc,
+        )
+        ref_price = None
+    if is_placeholder and ref_price is None:
+        # Typed, actionable refusal — NOT an E_INTERNAL crash. The SL
+        # decision needs either a real symbol (post-c85bf4e6) or a
+        # resolvable price reference.
+        raise BrokerProtocolError(
+            f"position {position_id} carries placeholder symbol "
+            f"SYMBOL_{placeholder_id} and no price reference could be "
+            "resolved — deploy c85bf4e6 (real ledger symbols) and retry; "
+            "remediation refused fail-closed"
+        )
     intended_sl = None
     try:
         from verify_position_sl import load_ledger_intents
@@ -210,17 +326,26 @@ def build_plan(
     except FileNotFoundError:
         intended_sl = None
     target_sl, basis = compute_target_sl(side, ref_price, intended_sl, cap_bps)
+    fallback_sl, fallback_basis = compute_fallback_sl(
+        side, row.get("entry_price"), ref_price, target_sl, cap_bps
+    )
     tp_server = row.get("tp")
     preserve_tp = float(tp_server) if tp_server not in (None, "", 0) else None
     return {
         "position_id": position_id,
         "action": "amend",
         "symbol": symbol,
+        "symbol_placeholder": is_placeholder,
+        "placeholder_symbol_id": placeholder_id,
         "side": side,
+        "entry_price": row.get("entry_price"),
+        "cap_bps": cap_bps,
         "ref_price": ref_price,
         "intended_sl": intended_sl,
         "target_sl": target_sl,
         "target_basis": basis,
+        "fallback_sl": fallback_sl,
+        "fallback_basis": fallback_basis,
         "preserve_tp": preserve_tp,
         "close_recommended": close_recommendation(
             side, row.get("entry_price"), intended_sl, ref_price
@@ -262,6 +387,58 @@ def execute_amend(
         if verified
         else "NOT verified server-side after amend — INVESTIGATE (fail-loud)",
     }
+
+
+def execute_amend_with_fallback(
+    client: BrokerClient,
+    plan: dict,
+    *,
+    timeout_s: float,
+) -> dict:
+    """amend → on TRADING_BAD_STOPS rejection, ONE widened-SL retry.
+
+    Card d44d6e86 item 2: the first amend now carries the correlated
+    verdict (status='rejected', error_code='TRADING_BAD_STOPS'); the
+    fallback widens the SL from entry (capped) and retries EXACTLY ONCE,
+    then re-verifies via positions() as today. Fallback refusal (no
+    entry / no longer protective) fails closed — no silent anything, no
+    close, never a retry loop.
+    """
+    result = execute_amend(client, plan, timeout_s=timeout_s)
+    verdict = result.get("verdict") or {}
+    if (
+        str(verdict.get("status") or "") != "rejected"
+        or str(verdict.get("error_code") or "").upper() != BAD_STOPS_ERROR_CODE
+    ):
+        return result
+    fb_sl, fb_basis = compute_fallback_sl(
+        str(plan.get("side") or ""),
+        plan.get("entry_price"),
+        plan.get("ref_price"),
+        plan.get("target_sl"),
+        float(plan.get("cap_bps") or 20.0),
+    )
+    result["bad_stops_fallback"] = {
+        "triggered": True,
+        "error_code": verdict.get("error_code"),
+        "attempted": fb_sl is not None,
+        "basis": fb_basis,
+        "target_sl": fb_sl,
+    }
+    if fb_sl is None:
+        result["bad_stops_fallback"]["note"] = (
+            "fallback refused fail-closed (" + fb_basis + ") — NO retry sent"
+        )
+        return result
+    fb_plan = dict(plan)
+    fb_plan["target_sl"] = float(fb_sl)
+    fb_plan["target_basis"] = fb_basis
+    fb_result = execute_amend(client, fb_plan, timeout_s=timeout_s)
+    result["bad_stops_fallback"]["retry"] = fb_result
+    result["sl_after"] = fb_result.get("sl_after")
+    result["sl_verified"] = fb_result.get("sl_verified", False)
+    result["verify_note"] = fb_result.get("verify_note")
+    return result
 
 
 def sl_server_truth(value: Any) -> bool:
@@ -373,7 +550,7 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
 
     # mode == auto (config gate already verified above)
     try:
-        result = execute_amend(client, plan, timeout_s=args.timeout_s)
+        result = execute_amend_with_fallback(client, plan, timeout_s=args.timeout_s)
     except BrokerUnavailableError as exc:
         print(f"BROKER DOWN during amend: {exc}", file=sys.stderr)
         return 3
