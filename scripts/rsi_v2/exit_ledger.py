@@ -41,8 +41,10 @@ path (callers go through the emitter's LOUD-not-fatal emit).
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from rsi_v2.live_emission import LiveRunIdentity, LiveTradeEmitter, build_close_row
@@ -388,3 +390,193 @@ def startup_reconcile(
             summary["closing_deals"],
         )
     return summary
+
+
+# ---------------------------------------------------------------------------
+# scoped, idempotent backfill of an EXISTING ledger (card 1eb3a391)
+# ---------------------------------------------------------------------------
+def backfill_outcome_r(
+    rows: list[dict[str, Any]],
+    deals: list[dict[str, Any]],
+    *,
+    entry_ctx_by_position: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Recompute ``outcome_r`` / ``exit_price`` for EXISTING close rows.
+
+    Card 1eb3a391: the live ledger holds hundreds of close rows whose
+    ``outcome_r`` is ``null`` — the live close seam carries no realised P&L
+    (the broker close event has no P&L on this IPC wire) and no tracked
+    risk denominator, so the R multiple was structurally unreachable. A
+    broker ``deals-history`` export DOES carry the realised P&L per closing
+    deal (``closePositionDetail``); this function joins it back onto the
+    rows that already landed.
+
+    Contract:
+      * SCOPED — only close rows whose ``position_id`` has a matching
+        closing deal in ``deals`` are touched; everything else is returned
+        byte-identical.
+      * IDEMPOTENT — a row that already carries a non-null ``outcome_r``
+        is never rewritten, so re-running the same backfill over the same
+        input produces identical output (and reports 0 updates).
+      * NEVER FABRICATES — a row needs BOTH a realised P&L (from the deal)
+        AND a known risk denominator (the row's own ``risk_amount`` or the
+        tracked entry context). Without both the row stays honestly
+        outcome-less and the reason is counted.
+    """
+    ctx_by_pos = entry_ctx_by_position or {}
+    deals_by_pos: dict[str, dict[str, Any]] = {}
+    for deal in deals or []:
+        if not isinstance(deal, dict) or not is_closing_deal(deal):
+            continue
+        pid = deal.get("position_id")
+        if pid in (None, 0, "0", ""):
+            continue
+        deals_by_pos.setdefault(str(pid), deal)
+
+    stats = {
+        "rows_seen": 0,
+        "updated": 0,
+        "already_had_outcome": 0,
+        "no_closing_deal": 0,
+        "no_realised_pnl": 0,
+        "no_risk_denominator": 0,
+        "updated_position_ids": [],
+    }
+    out: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        stats["rows_seen"] += 1
+        if row.get("event") != "close":
+            out.append(row)
+            continue
+        if row.get("outcome_r") is not None:
+            stats["already_had_outcome"] += 1
+            out.append(row)
+            continue
+        pid_raw = row.get("position_id")
+        pid = str(pid_raw) if pid_raw not in (None, 0, "0", "") else None
+        deal = deals_by_pos.get(pid) if pid else None
+        if deal is None:
+            stats["no_closing_deal"] += 1
+            out.append(row)
+            continue
+        pnl_net, pnl_basis = realised_pnl_net(deal)
+        if pnl_net is None:
+            stats["no_realised_pnl"] += 1
+            out.append(row)
+            continue
+        ctx = ctx_by_pos.get(pid) if pid else None
+        risk = row.get("risk_amount")
+        if risk in (None, 0):
+            risk = (ctx or {}).get("risk_amount") if ctx else None
+        try:
+            risk_f = float(risk) if risk is not None else 0.0
+        except (TypeError, ValueError):
+            risk_f = 0.0
+        if risk_f <= 0:
+            stats["no_risk_denominator"] += 1
+            out.append(row)
+            continue
+        outcome_r = round(float(pnl_net) / risk_f, 6)
+        new_row = dict(row)
+        new_row["outcome_r"] = outcome_r
+        new_row["outcome_r_gross"] = outcome_r  # gross==net live: costs not modeled
+        if new_row.get("exit_price") in (None, "", 0):
+            exit_price = deal.get("execution_price")
+            if exit_price not in (None, "", 0):
+                new_row["exit_price"] = float(exit_price)
+        extras = dict(new_row.get("exit_ledger") or {})
+        extras["backfill"] = {
+            "schema": EXIT_LEDGER_SCHEMA,
+            "deal_id": deal.get("deal_id"),
+            "position_id": pid,
+            "realised_pnl": pnl_net,
+            "realised_pnl_basis": pnl_basis,
+            "risk_amount": risk_f,
+            "risk_amount_basis": (
+                "ledger row" if row.get("risk_amount") not in (None, 0)
+                else "tracked entry context"
+            ),
+        }
+        new_row["exit_ledger"] = extras
+        stats["updated"] += 1
+        if pid:
+            stats["updated_position_ids"].append(pid)
+        out.append(new_row)
+    return out, stats
+
+
+def _read_jsonl(path: str | Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    with Path(path).open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict):
+                rows.append(rec)
+    return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI: backfill ``outcome_r`` on an EXISTING tft_trade_v1 ledger.
+
+    Usage:
+        PYTHONPATH=scripts python3 scripts/rsi_v2/exit_ledger.py \\
+            --rows data/rsi_v2/live/tft_trade_v1.jsonl \\
+            --deals data/exports/ctrader_deals.jsonl \\
+            [--context data/blend_position_context.jsonl] \\
+            --out data/rsi_v2/live/tft_trade_v1.backfilled.jsonl
+
+    The input ledger is NEVER mutated: the result is written to ``--out``
+    (an explicit path) unless ``--in-place`` is passed, which rewrites the
+    input file atomically. Running twice over the same inputs is a no-op
+    (idempotent by contract).
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Backfill outcome_r/exit_price on an existing RSI v2 ledger.",
+    )
+    parser.add_argument("--rows", required=True, help="tft_trade_v1.jsonl to backfill")
+    parser.add_argument("--deals", required=True, help="broker deals-history export (JSONL)")
+    parser.add_argument("--context", default=None, help="blend_position_context.jsonl (risk source)")
+    parser.add_argument("--out", default=None, help="output path (default: <rows>.backfilled.jsonl)")
+    parser.add_argument(
+        "--in-place", action="store_true",
+        help="rewrite the input ledger atomically (default: write --out)",
+    )
+    args = parser.parse_args(argv)
+
+    rows = _read_jsonl(args.rows)
+    deals = _read_jsonl(args.deals)
+    ctx: dict[str, dict[str, Any]] = {}
+    if args.context:
+        for rec in _read_jsonl(args.context):
+            pid = rec.get("position_id")
+            if pid not in (None, 0, "0", ""):
+                ctx[str(pid)] = rec
+    updated_rows, stats = backfill_outcome_r(rows, deals, entry_ctx_by_position=ctx)
+
+    from rsi_v2.artifacts import write_atomic, write_checksum_sidecar
+
+    out_path = Path(args.rows) if args.in_place else Path(
+        args.out or f"{args.rows}.backfilled.jsonl"
+    )
+    payload = "".join(
+        json.dumps(r, default=str, sort_keys=True) + "\n" for r in updated_rows
+    ).encode("utf-8")
+    write_atomic(out_path, payload)
+    write_checksum_sidecar(out_path)
+    print(json.dumps({"out": str(out_path), **stats}, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover — CLI entry point
+    raise SystemExit(main())

@@ -611,6 +611,15 @@ class _EmptyReadGate:
         return self.allow_zero_book_reconcile
 
 
+# Card 1eb3a391: startup exit-reconcile lookback window (hours). The
+# reconcile recovers exits that happened while the roster was DOWN (the
+# broker keeps the truth; the local ledger only has what this process
+# emitted). The window is bounded and generous enough to cover a restart
+# or a weekend gap — the reconcile is exactly-once (the emitter's row-key
+# set), so a wide window never duplicates a row.
+_STARTUP_EXIT_RECONCILE_LOOKBACK_H = 72
+
+
 class ForwardTestEngine:
     # INVARIANT: Strategy evaluation only occurs on CLOSED bars.
     # - self._bars contains finalized bars only
@@ -1307,6 +1316,16 @@ class ForwardTestEngine:
             except Exception:  # noqa: BLE001 — health is best-effort
                 pass
 
+        # Card 1eb3a391: startup exit reconcile — recover the exits that
+        # happened while this process was DOWN (broker deal history) so
+        # close rows carry realised P&L and a non-null ``outcome_r``. Runs
+        # AFTER the preflight/rehydrate (the blend runner's durable
+        # position-context store is the risk source) and is LOUD-not-fatal.
+        try:
+            self._startup_reconcile_exits()
+        except Exception:  # noqa: BLE001 — reconcile must not kill startup
+            logger.exception("startup exit reconcile failed (non-fatal)")
+
         # Card 8244b118 (far-TP gate C): per-session pre-arm smoke — coarse
         # circuit breaker BEFORE the ladder variant is enabled for the session.
         # Read-only: reuses the sanctioned reconcile_positions IPC accessor and
@@ -1383,6 +1402,90 @@ class ForwardTestEngine:
             sorted(self._required_timeframes),
         )
         return True
+
+    # ------------------------------------------------------------------
+    # Startup exit reconcile (card 1eb3a391)
+    # ------------------------------------------------------------------
+    def _pull_startup_deals(self, *, lookback_hours: int | None = None) -> list[dict]:
+        """Pull broker deal history for the startup exit reconcile.
+
+        READ-ONLY over the sanctioned broker IPC socket (the broker owns
+        THE cTrader session — RULE #1; this opens NO cTrader session and
+        sends NO write order). Uses the SAME typed ``deals_history``
+        client the deal-history exporter uses.
+
+        Returns the as-served deal rows (snake_case wire shape). Any
+        failure returns an EMPTY list: the reconcile is best-effort and
+        must never take the startup path down.
+        """
+        hours = lookback_hours or _STARTUP_EXIT_RECONCILE_LOOKBACK_H
+        try:
+            from ctrader_broker.client import BrokerClient
+            from ctrader_broker.config import default_socket_path
+
+            socket_path = (
+                getattr(self._config, "broker_socket", None)
+                or default_socket_path()
+            )
+            client = BrokerClient(socket_path)
+            now_ms = int(time.time() * 1000)
+            from_ms = now_ms - int(hours * 3600 * 1000)
+            account_id = None
+            try:
+                account_id = self._resolve_broker_account_id()
+            except Exception as exc:  # noqa: BLE001 — fail-closed
+                logger.warning(
+                    "startup exit reconcile: broker account id unresolved "
+                    "(%r) — reconcile SKIPPED (no cross-account pulls)",
+                    exc,
+                )
+                return []
+            reply = client.deals_history(
+                from_ms, now_ms, account_id=account_id,
+            )
+            deals = reply.get("deals") if isinstance(reply, dict) else None
+            return list(deals) if isinstance(deals, list) else []
+        except Exception as exc:  # noqa: BLE001 — never into startup
+            logger.warning(
+                "startup exit reconcile: deal-history pull failed (non-fatal): %r",
+                exc,
+            )
+            return []
+
+    def _startup_reconcile_exits(self) -> dict:
+        """Recover exits that happened while the roster was DOWN.
+
+        Card 1eb3a391: the production startup path now calls the exit
+        ledger's startup reconcile over the broker's deal history, so a
+        close that happened while this process was not running lands as a
+        close row WITH realised P&L and (with a tracked risk denominator)
+        a non-null ``outcome_r`` — the R multiple was structurally
+        unreachable before this wiring.
+
+        The reconcile is exactly-once (the emitter's ``close:<position_id>``
+        row-key set), so re-running it never duplicates a row. Failures
+        are LOUD and never fatal — startup continues.
+        """
+        blend_runner = getattr(self, "_blend_runner", None)
+        if blend_runner is None:
+            return {"reconcile_skipped": "no blend runner attached"}
+        if not hasattr(blend_runner, "reconcile_exits_from_deals"):
+            return {"reconcile_skipped": "blend runner has no reconcile seam"}
+        try:
+            deals = self._pull_startup_deals()
+            if not deals:
+                return {"reconcile_skipped": "no deals served in window"}
+            summary = blend_runner.reconcile_exits_from_deals(deals)
+            logger.info(
+                "startup exit reconcile: %s", summary,
+            )
+            return summary
+        except Exception as exc:  # noqa: BLE001 — never into startup
+            logger.error(
+                "startup exit reconcile FAILED (non-fatal, startup continues): %r",
+                exc,
+            )
+            return {"reconcile_error": repr(exc)}
 
     @staticmethod
     def _enforce_remediation_gate(live_mode: bool) -> None:

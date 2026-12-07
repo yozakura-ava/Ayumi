@@ -759,6 +759,48 @@ class BlendForwardTestRunner:
                     ),
                     "lots": float(getattr(_order, "lots", 0.0) or 0.0) or None,
                 }
+            # Card 1eb3a391: enrich the entry context from the DURABLE
+            # position-context store (``blend_position_context.jsonl``).
+            # The in-memory maps only know positions opened in THIS session —
+            # an exit that happened while the roster was down has no
+            # in-memory entry, so the tracked risk denominator (and with it
+            # ``outcome_r``) would be missing. The durable store is the
+            # surviving source of entry price / SL / TP / risk per
+            # position_id. In-memory values WIN (they are fresher); the
+            # durable store only fills gaps.
+            try:
+                for _pid, _rec in self._get_position_context_store().items():
+                    if not isinstance(_rec, dict):
+                        continue
+                    _existing = ctx_by_pos.get(_pid)
+                    if _existing is None:
+                        ctx_by_pos[_pid] = {
+                            "entry_ts": _rec.get("entry_ts"),
+                            "entry_price": _rec.get("entry_price"),
+                            "sl_price": _rec.get("sl_price"),
+                            "tp_price": _rec.get("tp_price"),
+                            "risk_amount": _rec.get("risk_amount"),
+                            "symbol": _rec.get("symbol"),
+                            "direction": _rec.get("direction"),
+                            "strategy": _rec.get("strategy"),
+                            "timeframe": _rec.get("timeframe") or "unknown",
+                            "lots": _rec.get("lots"),
+                        }
+                        continue
+                    for _key in (
+                        "entry_ts", "entry_price", "sl_price", "tp_price",
+                        "risk_amount", "symbol", "direction", "strategy",
+                        "timeframe", "lots",
+                    ):
+                        if _existing.get(_key) in (None, ""):
+                            _value = _rec.get(_key)
+                            if _value not in (None, ""):
+                                _existing[_key] = _value
+            except Exception as exc:  # noqa: BLE001 — ledger-only, never fatal
+                logger.error(
+                    "exit-ledger startup reconcile: durable position-context "
+                    "enrichment failed (non-fatal): %r", exc,
+                )
             return startup_reconcile(
                 deals,
                 emitter=emitter,
@@ -801,6 +843,10 @@ class BlendForwardTestRunner:
             if position_id is not None:
                 # Card 54a2457e: durable upsert — the late-fill path is the
                 # dominant live fill mode and carries the full entry context.
+                # Card 1eb3a391: resolve the risk denominator BEFORE the
+                # durable write — the write would otherwise overwrite a known
+                # risk_amount with the incoming None.
+                risk_amount = self._resolve_risk_amount(position_id, risk_amount)
                 self.record_position_context(
                     position_id, symbol=symbol, strategy=strategy,
                     timeframe=timeframe, direction=direction,
@@ -808,6 +854,10 @@ class BlendForwardTestRunner:
                     sl_price=sl_price, tp_price=tp_price,
                     risk_amount=risk_amount, lots=lots,
                 )
+                # Card 1eb3a391: the tracked risk denominator must reach
+                # the FILL row — without it ``outcome_r`` is structurally
+                # unreachable on the matching close row. In-memory wins;
+                # the durable position-context store gap-fills.
                 row_key = str(position_id)
                 trade_id = f"live/{position_id}"
                 # Card 06e90a1a key convergence: when the id propagated (this
@@ -1034,6 +1084,47 @@ class BlendForwardTestRunner:
             store = {}
         self._position_context = store
         return store
+
+    def _resolve_risk_amount(self, position_id, risk_amount: Any) -> float | None:
+        """Resolve the tracked risk denominator for ONE position (card 1eb3a391).
+
+        Order of evidence (most-trusted first):
+          1. the IN-MEMORY tracked risk (the caller's own value — the live
+             engine sized the order and knows its risk);
+          2. the DURABLE position-context store
+             (``blend_position_context.jsonl``) as a GAP-FILLER — a fill
+             that happened while the roster was down (or before the
+             in-memory tracker existed) still has its entry context there,
+             and without the risk denominator ``outcome_r`` is structurally
+             unreachable;
+          3. ``None`` — honestly unknown, never a fabricated 0.0.
+
+        Returns a positive float or ``None``.
+        """
+        try:
+            if risk_amount is not None:
+                val = float(risk_amount)
+                if val > 0:
+                    return val
+        except (TypeError, ValueError):
+            pass
+        if position_id in (None, "", 0, "0"):
+            return None
+        try:
+            rec = self.lookup_entry_context(position_id)
+        except Exception:  # noqa: BLE001 — never into the trading path
+            logger.exception(
+                "risk-amount resolution: durable context lookup failed "
+                "(non-fatal) for position_id=%r", position_id,
+            )
+            return None
+        if not isinstance(rec, dict):
+            return None
+        try:
+            val = float(rec.get("risk_amount"))
+        except (TypeError, ValueError):
+            return None
+        return val if val > 0 else None
 
     def record_position_context(
         self, position_id, *, symbol=None, strategy=None,
@@ -1797,6 +1888,12 @@ class BlendForwardTestRunner:
                     float(_tracked.get("risk_amount", 0.0) or 0.0)
                     if isinstance(_tracked, dict) else 0.0
                 )
+                # Card 1eb3a391: gap-fill the tracked risk from the DURABLE
+                # position-context store when the in-memory tracker has no
+                # risk for this position (fill resolved after a restart).
+                _risk_amount = self._resolve_risk_amount(
+                    position_id, _risk_amount,
+                ) or 0.0
                 if _order is not None and getattr(_order, "signal", None) is not None:
                     _sig = _order.signal
                     _emitter.emit_fill(
@@ -2059,6 +2156,11 @@ class BlendForwardTestRunner:
                     "close row joined from durable position context "
                     "(position_id=%s)", _position_id,
                 )
+            # Card 1eb3a391: the risk DENOMINATOR must reach the close row
+            # too — without it ``outcome_r`` can never be computed. In-memory
+            # tracked risk wins; the durable position-context store
+            # (``blend_position_context.jsonl``) gap-fills a missing one.
+            _risk_amount = self._resolve_risk_amount(_position_id, _risk_amount)
             # Card eb8063b8: exit-reason classification from tracked context
             # (manual request flag / SL-TP price match), hint fallback —
             # NEVER pnl-sign guessing alone. With no tracked context and no
