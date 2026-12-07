@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -418,3 +419,55 @@ def test_fill_row_risk_amount_gap_filled_from_durable_context(tmp_path):
     assert emitted is True
     rows = _rows(tmp_path / "live")
     assert rows[0]["risk_amount"] == pytest.approx(77.5)
+
+
+# ---------------------------------------------------------------------------
+# FAIL-CLOSED — an unresolved broker account id must NEVER reach the broker
+# ---------------------------------------------------------------------------
+def test_startup_deals_pull_skipped_when_account_id_unresolved(
+    monkeypatch, caplog,
+):
+    """Negative path: ``_resolve_broker_account_id()`` returns ``None``
+    (no exception raised) → the pull is SKIPPED fail-closed.
+
+    A ``None`` account_id would make ``deals_history`` fall back to the
+    broker's default/primary account — a cross-account pull. So the
+    engine must log the skip and must NOT call the broker client at all.
+    """
+    import ctrader_broker.client as broker_client_mod
+    from adapters.ctrader.forward_test_engine import ForwardTestEngine
+
+    calls: list[dict] = []
+
+    class _SpyBrokerClient:
+        def __init__(self, socket_path):
+            self.socket_path = socket_path
+
+        def deals_history(self, from_ms, to_ms, **kwargs):
+            calls.append({"from_ms": from_ms, "to_ms": to_ms, **kwargs})
+            return {"deals": [_closing_deal()]}
+
+    monkeypatch.setattr(
+        broker_client_mod, "BrokerClient", _SpyBrokerClient,
+    )
+
+    engine = ForwardTestEngine.__new__(ForwardTestEngine)
+    engine._config = SimpleNamespace(broker_socket="/tmp/does-not-exist.sock")
+    monkeypatch.setattr(
+        ForwardTestEngine, "_resolve_broker_account_id",
+        lambda self: None,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="ayumi.forward_test"):
+        deals = engine._pull_startup_deals()
+
+    # The broker client was NEVER asked for deals (no cross-account pull).
+    assert calls == []
+    # And the reconcile produced nothing.
+    assert deals == []
+    # The skip is observable in the logs.
+    assert any(
+        "account id unresolved" in rec.getMessage()
+        and "SKIPPED" in rec.getMessage()
+        for rec in caplog.records
+    ), [rec.getMessage() for rec in caplog.records]

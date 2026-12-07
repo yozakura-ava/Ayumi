@@ -1440,6 +1440,17 @@ class ForwardTestEngine:
                     exc,
                 )
                 return []
+            if not account_id:
+                # Fail-closed: an UNRESOLVED account id must never reach
+                # ``deals_history`` — a None account_id makes the broker
+                # fall back to its default/primary account (cross-account
+                # pull). Treat "resolved to None" exactly like the
+                # exception path above: loud, non-fatal, and SKIPPED.
+                logger.warning(
+                    "startup exit reconcile: broker account id unresolved "
+                    "(None) — reconcile SKIPPED (no cross-account pulls)",
+                )
+                return []
             reply = client.deals_history(
                 from_ms, now_ms, account_id=account_id,
             )
