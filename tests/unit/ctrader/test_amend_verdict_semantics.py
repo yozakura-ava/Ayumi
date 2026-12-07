@@ -288,6 +288,107 @@ def test_on_reconnect_sweeps_pending_amend_fail_closed(
         assert api._pending_amends == {}, "no stale pending amend"
 
 
+def test_on_reconnect_sweeps_amend_registered_in_sweep_section(
+    extract_identity,
+) -> None:
+    """rin-r2 MEDIUM (card d44d6e86): reconnect cleanup is ATOMIC.
+
+    Hooks the reconnect lock section and registers an amend exactly
+    while the sweep holds the lock — the old two-section layout swept
+    orders/closes, released the lock, and only then swept amends, so an
+    amend landing in between survived. One atomic section must capture
+    it (or the generation fence must reject it) — either way the stale
+    entry must never outlive the reconnect."""
+    session = FakeAmendSession({42: (3, 50_000, 2)})
+    api = SessionOrderApi(session, _ACCOUNT_ID)
+    api._symbol_digits = {3: 5}
+
+    gap_amend = {
+        "_position_id": 42,
+        "result": None,
+        "event": threading.Event(),
+    }
+    real_lock = threading.Lock()
+    entered = threading.Event()
+
+    class _GapLock:
+        """Wraps _lock; registers an amend on the FIRST entry of the
+        reconnect cleanup section (before its captures run)."""
+
+        def __enter__(self):
+            real_lock.__enter__()
+            if not entered.is_set():
+                entered.set()
+                api._pending_amends[42] = gap_amend
+
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
+
+    api._lock = _GapLock()
+    api.on_reconnect()
+
+    assert gap_amend["event"].is_set(), (
+        "amend registered while the reconnect sweep runs must be "
+        "captured by the same atomic cleanup section"
+    )
+    assert gap_amend["result"] is not None
+    assert gap_amend["result"]["status"] == "rejected"
+    assert gap_amend["result"]["accepted"] is False
+    assert gap_amend["result"]["error_code"] == "CONNECTION_LOST"
+    with real_lock:
+        assert api._pending_amends == {}, "no stale pending amend"
+
+
+def test_amend_in_flight_across_reconnect_fenced_fail_closed(
+    extract_identity,
+) -> None:
+    """rin-r2 generation fence (card d44d6e86): an amend whose WIRE
+    SEND spans the reconnect registers only AFTER the reconnect sweep
+    already ran — the atomic lock section alone cannot catch it. The
+    generation counter must make the registration fail closed
+    (CONNECTION_LOST) instead of sitting stale and later timing out as
+    accepted."""
+    send_gate = threading.Event()
+    send_entered = threading.Event()
+
+    class _BlockingAmendSession(FakeAmendSession):
+        def send(self, req, client_msg_id, timeout=30):
+            if isinstance(req, ProtoOAAmendPositionSLTPReq):
+                send_entered.set()
+                send_gate.wait(timeout=10)
+            return super().send(req, client_msg_id, timeout)
+
+    session = _BlockingAmendSession({42: (3, 50_000, 2)})
+    api = SessionOrderApi(session, _ACCOUNT_ID)
+    api._symbol_digits = {3: 5}
+    verdict_box: dict = {}
+
+    def _run() -> None:
+        verdict_box["v"] = api.amend_position_sltp(
+            42, sl=1.30051, ref_price=1.29971, error_event_wait=2.0
+        )
+
+    t = threading.Thread(target=_run)
+    t.start()
+    try:
+        assert send_entered.wait(timeout=5), "amend send never started"
+        # Reconnect fires WHILE the amend is in flight on the wire.
+        api.on_reconnect()
+        send_gate.set()
+    finally:
+        t.join(timeout=10)
+    assert not t.is_alive(), "fenced amend must resolve immediately"
+    verdict = verdict_box["v"]
+    assert verdict["status"] == "rejected"
+    assert verdict["accepted"] is False
+    assert verdict["error_code"] == "CONNECTION_LOST"
+    assert "reconnect" in (verdict["reason"] or "")
+    with api._lock:
+        assert api._pending_amends == {}, (
+            "fenced amend must never register as a stale pending entry"
+        )
+
+
 # ── 3. Wire send failure still fails closed ──────────────────────────────
 
 

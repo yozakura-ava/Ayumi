@@ -209,6 +209,13 @@ class SessionOrderApi:
         # registers here post-ack and waits a bounded window for a
         # correlated rejection before reporting 'accepted'.
         self._pending_amends: dict[int, dict] = {}
+        # rin-r2 (card d44d6e86): monotonically bumped on every
+        # on_reconnect() — a fence closing the residual race an atomic
+        # lock section alone cannot: an amend sent on the dying
+        # connection that registers AFTER the reconnect sweep already
+        # ran. Registration compares generations under the lock and
+        # fail-closes a stale-flight amend immediately.
+        self._reconnect_gen = 0
         # Card af0b0301: stable intent id → pending/resolved entry. A
         # retried intent (same id) never routes a second wire request; the
         # entry persists AFTER resolution so the recorded verdict answers
@@ -810,6 +817,7 @@ class SessionOrderApi:
             req.takeProfit = round(float(tp), digits) if digits else float(tp)
 
         tag = f"amend-{pid}-{uuid4().hex[:6]}"
+        gen_at_send = self._reconnect_gen
         error_code: str | None = None
         try:
             response = self._session.send(req, tag, timeout=timeout)
@@ -863,14 +871,34 @@ class SessionOrderApi:
         # keeps the current structural-ack accepted semantics — we never
         # invent a rejection.
         amend_entry: dict = {"event": threading.Event(), "result": None}
+        registered = True
         with self._lock:
-            self._pending_amends[pid] = amend_entry
-        try:
-            amend_entry["event"].wait(max(0.0, float(error_event_wait)))
-        finally:
-            with self._lock:
-                if self._pending_amends.get(pid) is amend_entry:
-                    self._pending_amends.pop(pid, None)
+            # rin-r2 generation fence: the reconnect (and its sweep) may
+            # have happened while this amend was in flight on the wire.
+            # If so, do NOT register — fail closed immediately; a stale
+            # amend must never sit in the map consuming a post-
+            # reconnect 2132 nor later time out as accepted.
+            if self._reconnect_gen != gen_at_send:
+                registered = False
+                amend_entry["result"] = {
+                    "status": "rejected",
+                    "accepted": False,
+                    "error_code": "CONNECTION_LOST",
+                    "reason": (
+                        "indeterminate_connection_lost — amend was in "
+                        "flight across a reconnect; fail-closed, "
+                        "re-verify via positions()"
+                    ),
+                }
+            else:
+                self._pending_amends[pid] = amend_entry
+        if registered:
+            try:
+                amend_entry["event"].wait(max(0.0, float(error_event_wait)))
+            finally:
+                with self._lock:
+                    if self._pending_amends.get(pid) is amend_entry:
+                        self._pending_amends.pop(pid, None)
         amend_result = amend_entry["result"]
         if amend_result is not None:
             error_code = str(amend_result.get("error_code") or "UNKNOWN")
@@ -1050,19 +1078,28 @@ class SessionOrderApi:
             # fabricated fill.
             close_pending = list(self._pending_closes.values())
             self._pending_closes.clear()
-        # rin-r1 MEDIUM-2 (card d44d6e86): pending AMENDS sweep too — a
-        # stale pending amend must not survive a reconnect to consume a
-        # post-reconnect 2132 (misattributed rejection of the NEW
-        # connection's amend) or leave a stale waiter hanging.
+        # rin-r1 MEDIUM-2 (card d44d6e86) + r2 ATOMICITY fix: pending
+        # AMENDS sweep happens INSIDE THE SAME lock section as the
+        # orders/closes sweep. The earlier two-section version released
+        # _lock between the order/close sweep and the amend sweep; an
+        # amend completing its send and registering in that gap survived
+        # the reconnect sweep (stale amend consuming a post-reconnect
+        # 2132, or timing out as accepted). One section → no gap: any
+        # amend registered before OR during the sweep is captured.
         # FAIL-CLOSED semantics (differs from orders/closes, which stay
         # 'submitted/accepted indeterminate'): an in-flight amend whose
-        # connection died resolves 'rejected' — we do NOT know whether
+        # connection died resolves 'rejected'
+        # (``error_code="CONNECTION_LOST"``) — we do NOT know whether
         # the amend landed, so the verdict must never read as accepted;
         # the documented contract is that the caller re-verifies via
         # positions() (server truth) either way.
-        with self._lock:
             amend_pending = list(self._pending_amends.values())
             self._pending_amends.clear()
+            # rin-r2 generation fence: bump INSIDE the same atomic
+            # section so any amend registering after this point (even
+            # one whose send predated the reconnect) sees the new
+            # generation and fail-closes at registration.
+            self._reconnect_gen += 1
         for entry in pending:
             if entry.get("result") is None:
                 entry["result"] = {

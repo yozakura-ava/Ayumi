@@ -123,3 +123,34 @@ changed on this card — investigation only, per fence.)
   unknown amend fate must never read as accepted. Regression test:
   `test_on_reconnect_sweeps_pending_amend_fail_closed`.
 - Scoped tests: 54 passed (4 files, run_test_scope.sh); full suite NOT run.
+
+## rin-r2 resolution — reconnect race closed (atomic section + generation fence)
+
+Rin r2 MEDIUM: `on_reconnect()` released `_lock` after the orders/closes
+sweep and re-acquired it to sweep `_pending_amends` — an amend landing in
+that gap could outlive the reconnect. Fixed with BOTH mechanisms (both
+small, same locking style):
+
+1. **Atomic lock section** — the amend capture/clear moved INTO the same
+   `with self._lock:` section as the orders/closes sweep. No gap remains
+   between the sweeps.
+2. **Generation fence** (`self._reconnect_gen`) — the atomic section alone
+   could not catch an amend sent BEFORE the reconnect that registers only
+   AFTER the sweep ran (the broader residual window). `amend_position_sltp`
+   snapshots the generation before the wire send and, at registration
+   (under the lock), fail-closes immediately with
+   `error_code="CONNECTION_LOST"` if the generation moved. The fence bump
+   happens inside the same atomic section. CONNECTION_LOST fail-closed
+   verdict semantics unchanged (caller re-verifies via `positions()`).
+
+Regression tests (tests/unit/ctrader/test_amend_verdict_semantics.py):
+- `test_on_reconnect_sweeps_amend_registered_in_sweep_section` — lock-hook
+  pins the atomic single-section sweep;
+- `test_amend_in_flight_across_reconnect_fenced_fail_closed` — REAL-path
+  proof the race is closed: amend send blocked mid-wire, reconnect fires,
+  ack returns → verdict rejected/CONNECTION_LOST, no stale registration.
+  Verified this test FAILS on the pre-fix code (git stash check) and the
+  full scoped set passes post-fix.
+
+Scoped tests: 56 passed (4 files, run_test_scope.sh); full suite NOT run.
+No merge/deploy/restart; main untouched. Fence files respected.
