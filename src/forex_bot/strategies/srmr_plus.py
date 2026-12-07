@@ -57,6 +57,23 @@ class SRMRPlusConfig:
     # recent bar that touched the relevant extreme and rejects entries
     # whose bars-since-touch is below the threshold.
     min_bars_since_extreme_touch: int = 0
+    # Strategy-layer signal dedup/cooldown (experiment-resourcing-plan.md
+    # §2 experiment-2 precondition: "strategy-layer dedup/cooldown
+    # implemented (no risk-param change)"). Both default to disabled so
+    # the default config path is byte-identical to the pre-change
+    # behavior (every qualifying bar emits, ~5.5/day L1 / ~11/day L2
+    # candidate flow). Arms B/C of experiment 2 opt in.
+    #
+    # dedup_cooldown_bars: suppress a same-direction repeat signal until
+    # this many bars have elapsed since the last EMITTED signal on the
+    # current trading day. A repeat exactly AT the boundary passes; one
+    # bar inside the window suppresses. 0 = disabled.
+    dedup_cooldown_bars: int = 0
+    # dedup_suppress_same_day: when True, only the FIRST signal per
+    # direction per trading day (derived from bar timestamps) passes;
+    # all same-direction repeats later that day are suppressed
+    # regardless of cooldown. Default False = disabled.
+    dedup_suppress_same_day: bool = False
 
 
 _LONDON_START = SessionRangeHours.LONDON_START
@@ -600,6 +617,13 @@ class SRMRPlusStrategy(ISignalStrategy):
         # default "SRMR+" preserves backward compatibility for callers
         # that don't pass an explicit name.
         self._name = name
+        # Strategy-layer signal dedup state (experiment-resourcing-plan.md
+        # §2 precondition, card 8eda1dd0). Keyed per direction; value is
+        # (trading_day, bar_time) of the last EMITTED signal. State is
+        # per-instance by design: a fresh SRMRPlusStrategy starts with a
+        # clean slate (documented in the card tests), and the default
+        # config (dedup disabled) never touches this dict — zero drift.
+        self._dedup_last_signal: dict[TradeDirection, tuple[date, datetime]] = {}
         self._dxy_overlay: DxyRegimeOverlay | None = None
         if self.config.dxy_overlay and DxyRegimeOverlay is not None:
             self._dxy_overlay = DxyRegimeOverlay()
@@ -626,6 +650,72 @@ class SRMRPlusStrategy(ISignalStrategy):
             self._bars_processed,
         )
         super().shutdown()
+
+    def _dedup_enabled(self) -> bool:
+        """True when any dedup mechanism is opted in (default: disabled)."""
+        return (
+            self.config.dedup_cooldown_bars > 0
+            or self.config.dedup_suppress_same_day
+        )
+
+    def _dedup_register_signal(
+        self,
+        direction: TradeDirection,
+        bar_time: datetime,
+        bars: list[Bar],
+    ) -> bool:
+        """Strategy-layer dedup/cooldown gate (experiment-resourcing-plan.md §2).
+
+        Called on evaluate()'s return path AFTER signal construction and
+        BEFORE the signal is returned. Returns True (and records state) when
+        the signal may pass; returns False (state untouched) when it must be
+        suppressed (evaluate then returns None).
+
+        Rules, keyed on (direction, trading day derived from bar timestamps):
+        * dedup disabled (default) → always True, no state written (zero
+          drift: default-config behavior is identical to pre-change).
+        * FIRST signal per direction per setup-day always passes.
+        * dedup_suppress_same_day → any same-direction repeat that day
+          is suppressed.
+        * dedup_cooldown_bars → a same-direction repeat passes only when
+          at least that many bars have elapsed since the last emitted
+          signal (a repeat exactly AT the boundary passes; one bar inside
+          suppresses).
+        """
+        if not self._dedup_enabled():
+            return True
+
+        current_day = bar_time.date()
+        last = self._dedup_last_signal.get(direction)
+        if last is None or last[0] != current_day:
+            # New setup-day (or first signal ever): first per direction
+            # always passes, and stale prior-day state is discarded.
+            self._dedup_last_signal[direction] = (current_day, bar_time)
+            return True
+
+        if self.config.dedup_suppress_same_day:
+            logger.debug(
+                "SRMR+ %s: %s signal suppressed — same-day dedup (day=%s)",
+                self._name,
+                direction.name,
+                current_day,
+            )
+            return False
+
+        bars_since = sum(1 for b in bars if b.time > last[1])
+        if bars_since >= self.config.dedup_cooldown_bars:
+            self._dedup_last_signal[direction] = (current_day, bar_time)
+            return True
+
+        logger.debug(
+            "SRMR+ %s: %s signal suppressed — cooldown (%d/%d bars, day=%s)",
+            self._name,
+            direction.name,
+            bars_since,
+            self.config.dedup_cooldown_bars,
+            current_day,
+        )
+        return False
 
     def evaluate(self, state: MarketState) -> StrategySignal | None:
         min_required = max(
@@ -757,7 +847,7 @@ class SRMRPlusStrategy(ISignalStrategy):
                 f"RSI={rsi:.1f}, ADX={adx:.1f}, range={session_range_width:.1f} pips"
             )
             spread_price = latest.spread_pips * pip
-            return _build_signal(
+            signal = _build_signal(
                 direction,
                 price,
                 atr,
@@ -769,6 +859,13 @@ class SRMRPlusStrategy(ISignalStrategy):
                 pip,
                 spread_price=spread_price,
             )
+            # Strategy-layer dedup gate (card 8eda1dd0): after signal
+            # construction, before return. No-op with default config.
+            if signal is not None and not self._dedup_register_signal(
+                direction, latest.time, state.bars
+            ):
+                return None
+            return signal
 
         if (
             price >= session_high - entry_near_extreme_pips
@@ -792,7 +889,7 @@ class SRMRPlusStrategy(ISignalStrategy):
                 f"RSI={rsi:.1f}, ADX={adx:.1f}, range={session_range_width:.1f} pips"
             )
             spread_price = latest.spread_pips * pip
-            return _build_signal(
+            signal = _build_signal(
                 direction,
                 price,
                 atr,
@@ -804,6 +901,13 @@ class SRMRPlusStrategy(ISignalStrategy):
                 pip,
                 spread_price=spread_price,
             )
+            # Strategy-layer dedup gate (card 8eda1dd0): after signal
+            # construction, before return. No-op with default config.
+            if signal is not None and not self._dedup_register_signal(
+                direction, latest.time, state.bars
+            ):
+                return None
+            return signal
 
         logger.debug(
             "SRMR+ %s: no signal condition met (price=%.5f session_low=%.5f session_high=%.5f rsi=%.1f)",

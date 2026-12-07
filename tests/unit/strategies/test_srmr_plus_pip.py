@@ -16,11 +16,11 @@ from __future__ import annotations
 import tempfile
 import unittest
 import warnings
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from core.types import Bar, MarketState
+from core.types import Bar, MarketState, TradeDirection
 from quant.experiment_ledger import (
     RunPreambleError,
     admit_run_row,
@@ -35,6 +35,7 @@ from strategies.session_range_mean_reversion import (
 )
 from strategies.srmr_plus import (
     SRMRPlusConfig,
+    SRMRPlusStrategy,
     _pip_value_for_price as plus_pip_value_for_price,
     _resolve_pip_size as plus_resolve_pip,
 )
@@ -345,6 +346,254 @@ class TestOosGatePreambleHook(unittest.TestCase):
     def test_forex_run_unaffected(self):
         result = evaluate_oos_gate(self._wf("GBPUSD", None))
         self.assertIsInstance(result, GateResult)
+
+
+# ---------------------------------------------------------------------------
+# Strategy-layer signal dedup/cooldown (card 8eda1dd0, M2 pre-flight)
+# ---------------------------------------------------------------------------
+
+# Deterministic scenario constants: the indicator helpers and the previous
+# session range are patched to fixed values so evaluate() walks its REAL
+# return path (signal construction included — only _build_signal inputs are
+# pinned) and the dedup gate is exercised exactly as wired.
+_FIX_SESSION_HIGH = 1.1050
+_FIX_SESSION_LOW = 1.0950
+_FIX_SESSION_MEAN = 1.1000
+_FIX_RSI_LONG = 20.0  # < rsi_long_level (30) and < 50
+_FIX_RSI_SHORT = 80.0  # > rsi_short_level (70) and > 50
+_FIX_ADX = 10.0  # < adx_max_threshold (20)
+_FIX_ATR = 0.0010
+
+
+def _dedup_bars(latest_time: datetime, close: float, n: int = 60) -> list[Bar]:
+    """n strictly-increasing 15-min bars ending at ``latest_time``.
+
+    The latest bar's close is ``close``; earlier bars hover mid-range so
+    only the latest bar is near an extreme. Times are strictly increasing
+    so the gate's bar-elapsed count is exact.
+    """
+    step = timedelta(minutes=15)
+    bars: list[Bar] = []
+    for i in range(n):
+        t = latest_time - step * (n - 1 - i)
+        c = close if i == n - 1 else 1.1000 + (0.0001 * (i % 7))
+        bars.append(
+            Bar(time=t, open=c, high=c + 0.0002, low=c - 0.0002,
+                close=c, volume=1000)
+        )
+    return bars
+
+
+def _patched_evaluate(strategy, bars, rsi: float = _FIX_RSI_LONG):
+    """evaluate() with deterministic indicator/session inputs.
+
+    Only _calculate_rsi/_calculate_adx/_calculate_atr/
+    _get_previous_session_range are patched; the return path (real
+    _build_signal + dedup gate) is the code under test.
+    """
+    with mock.patch("strategies.srmr_plus._calculate_rsi", return_value=rsi), \
+         mock.patch("strategies.srmr_plus._calculate_adx", return_value=_FIX_ADX), \
+         mock.patch("strategies.srmr_plus._calculate_atr", return_value=_FIX_ATR), \
+         mock.patch(
+             "strategies.srmr_plus._get_previous_session_range",
+             return_value=(_FIX_SESSION_HIGH, _FIX_SESSION_LOW, _FIX_SESSION_MEAN),
+         ):
+        return strategy.evaluate(MarketState(bars=bars))
+
+
+_LONG_DAY1 = datetime(2023, 1, 6, 10, 0)  # Friday, inside LONDON hours
+_LONG_BARS_D1 = _dedup_bars(_LONG_DAY1, close=1.0952)  # near session low
+_SHORT_BARS_D1 = _dedup_bars(
+    _LONG_DAY1 + timedelta(minutes=30), close=1.1048
+)  # near session high
+
+
+class TestSrmrPlusSignalDedup(unittest.TestCase):
+    """Card 8eda1dd0: strategy-layer signal dedup/cooldown on evaluate()'s
+    return path (experiment-resourcing-plan.md §2 precondition).
+
+    Design pinned by these tests:
+    * default config → dedup fully disabled, zero drift;
+    * state is per-instance — re-instantiation resets it;
+    * first signal per (direction, trading day) always passes;
+    * same-day repeats suppressed per cooldown/same-day rules;
+    * a repeat exactly AT cooldown_bars passes, one bar inside suppresses.
+    """
+
+    # -- zero drift -------------------------------------------------------
+
+    def test_default_config_fields_disabled(self):
+        cfg = SRMRPlusConfig()
+        self.assertEqual(cfg.dedup_cooldown_bars, 0)
+        self.assertFalse(cfg.dedup_suppress_same_day)
+
+    def test_default_config_golden_signal_pin(self):
+        # Fixed fixture + default config: the emitted signal is byte-identical
+        # to the pre-change behavior (golden tuple captured from main's
+        # evaluate before this change). Any risk-param/return-path drift
+        # breaks this pin.
+        strategy = SRMRPlusStrategy(SRMRPlusConfig())
+        sig = _patched_evaluate(strategy, _LONG_BARS_D1)
+        self.assertIsNotNone(sig)
+        self.assertEqual(
+            (
+                sig.direction,
+                round(sig.entry_price, 5),
+                round(sig.stop_loss, 5),
+                round(sig.take_profit_1, 5),
+                round(sig.take_profit_2, 5),
+                round(sig.confidence, 4),
+            ),
+            (TradeDirection.LONG, 1.0952, 1.0934, 1.0979, 1.0979, 0.625),
+        )
+
+    def test_default_config_no_dedup_state_written(self):
+        # Zero drift: with dedup disabled the gate writes NO instance state.
+        strategy = SRMRPlusStrategy(SRMRPlusConfig())
+        _patched_evaluate(strategy, _LONG_BARS_D1)
+        self.assertEqual(strategy._dedup_last_signal, {})
+
+    def test_default_config_every_qualifying_bar_emits(self):
+        # Pre-change behavior: stateless evaluate() emits on every call.
+        strategy = SRMRPlusStrategy(SRMRPlusConfig())
+        first = _patched_evaluate(strategy, _LONG_BARS_D1)
+        later = _patched_evaluate(
+            strategy, _dedup_bars(_LONG_DAY1 + timedelta(minutes=15), 1.0952)
+        )
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(later)
+
+    def test_explicitly_disabled_equals_default(self):
+        a = _patched_evaluate(
+            SRMRPlusStrategy(SRMRPlusConfig()), _LONG_BARS_D1
+        )
+        b = _patched_evaluate(
+            SRMRPlusStrategy(
+                SRMRPlusConfig(dedup_cooldown_bars=0,
+                               dedup_suppress_same_day=False)
+            ),
+            _LONG_BARS_D1,
+        )
+        # Default path == explicitly-disabled path (opt-in precedent:
+        # min_bars_since_extreme_touch default 0).
+        self.assertEqual(
+            (a.direction, a.entry_price, a.stop_loss, a.take_profit_1,
+             a.take_profit_2, a.confidence),
+            (b.direction, b.entry_price, b.stop_loss, b.take_profit_1,
+             b.take_profit_2, b.confidence),
+        )
+
+    # -- cooldown suppression ---------------------------------------------
+
+    def test_cooldown_suppresses_same_direction_repeats(self):
+        strategy = SRMRPlusStrategy(SRMRPlusConfig(dedup_cooldown_bars=3))
+        self.assertIsNotNone(_patched_evaluate(strategy, _LONG_BARS_D1))
+        suppressed = _patched_evaluate(
+            strategy, _dedup_bars(_LONG_DAY1 + timedelta(minutes=15), 1.0952)
+        )
+        self.assertIsNone(suppressed)
+
+    def test_cooldown_boundary_exactly_at_passes_one_inside_suppresses(self):
+        # Off-by-one pin: a repeat exactly AT cooldown_bars passes; one bar
+        # inside the window suppresses. Cooldown counts bars elapsed since
+        # the last EMITTED signal (suppressed attempts do not re-arm it).
+        strategy = SRMRPlusStrategy(SRMRPlusConfig(dedup_cooldown_bars=3))
+        self.assertIsNotNone(_patched_evaluate(strategy, _LONG_BARS_D1))
+        # +1 bar: one bar inside → suppressed
+        self.assertIsNone(
+            _patched_evaluate(
+                strategy,
+                _dedup_bars(_LONG_DAY1 + timedelta(minutes=15), 1.0952),
+            )
+        )
+        # +2 bars: still inside → suppressed
+        self.assertIsNone(
+            _patched_evaluate(
+                strategy,
+                _dedup_bars(_LONG_DAY1 + timedelta(minutes=30), 1.0952),
+            )
+        )
+        # +3 bars: exactly AT the boundary → passes
+        self.assertIsNotNone(
+            _patched_evaluate(
+                strategy,
+                _dedup_bars(_LONG_DAY1 + timedelta(minutes=45), 1.0952),
+            )
+        )
+
+    # -- same-day per-direction suppression --------------------------------
+
+    def test_same_day_toggle_suppresses_repeats_per_direction(self):
+        strategy = SRMRPlusStrategy(
+            SRMRPlusConfig(dedup_suppress_same_day=True)
+        )
+        self.assertIsNotNone(_patched_evaluate(strategy, _LONG_BARS_D1))
+        self.assertIsNone(
+            _patched_evaluate(
+                strategy,
+                _dedup_bars(_LONG_DAY1 + timedelta(minutes=60), 1.0952),
+            )
+        )
+
+    # -- day-boundary reset -------------------------------------------------
+
+    def test_day_boundary_new_day_first_signal_passes(self):
+        # Two consecutive trading days: day-1 emits then suppresses; the
+        # FIRST signal of day 2 passes (fresh setup-day), and day-2 repeats
+        # are suppressed again from day-2's own emission.
+        strategy = SRMRPlusStrategy(SRMRPlusConfig(dedup_cooldown_bars=3))
+        self.assertIsNotNone(_patched_evaluate(strategy, _LONG_BARS_D1))
+        self.assertIsNone(
+            _patched_evaluate(
+                strategy,
+                _dedup_bars(_LONG_DAY1 + timedelta(minutes=15), 1.0952),
+            )
+        )
+        day2 = datetime(2023, 1, 9, 10, 0)  # next trading day (Monday)
+        self.assertIsNotNone(
+            _patched_evaluate(strategy, _dedup_bars(day2, 1.0952))
+        )
+        self.assertIsNone(
+            _patched_evaluate(
+                strategy, _dedup_bars(day2 + timedelta(minutes=15), 1.0952)
+            )
+        )
+
+    # -- per-direction independence -----------------------------------------
+
+    def test_long_suppression_does_not_suppress_short(self):
+        strategy = SRMRPlusStrategy(SRMRPlusConfig(dedup_cooldown_bars=3))
+        self.assertIsNotNone(_patched_evaluate(strategy, _LONG_BARS_D1))
+        self.assertIsNone(
+            _patched_evaluate(
+                strategy,
+                _dedup_bars(_LONG_DAY1 + timedelta(minutes=30), 1.0952),
+            )
+        )
+        # SHORT on the same day, within LONG's cooldown window: must pass.
+        short_sig = _patched_evaluate(
+            strategy, _SHORT_BARS_D1, rsi=_FIX_RSI_SHORT
+        )
+        self.assertIsNotNone(short_sig)
+        self.assertEqual(short_sig.direction, TradeDirection.SHORT)
+
+    # -- per-instance state --------------------------------------------------
+
+    def test_reinstantiation_resets_dedup_state(self):
+        # Documented per-instance design: dedup state lives on the strategy
+        # object, so a fresh instance starts with a clean slate.
+        cfg = SRMRPlusConfig(dedup_cooldown_bars=3)
+        first = SRMRPlusStrategy(cfg)
+        self.assertIsNotNone(_patched_evaluate(first, _LONG_BARS_D1))
+        self.assertIsNone(
+            _patched_evaluate(
+                first,
+                _dedup_bars(_LONG_DAY1 + timedelta(minutes=15), 1.0952),
+            )
+        )
+        second = SRMRPlusStrategy(cfg)
+        self.assertIsNotNone(_patched_evaluate(second, _LONG_BARS_D1))
+        self.assertEqual(second._dedup_last_signal.keys(), {TradeDirection.LONG})
 
 
 if __name__ == "__main__":
