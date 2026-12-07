@@ -2183,10 +2183,75 @@ class ForwardTestEngine:
         )
 
     def _ladder_state_path(self):
+        """Ladder-state snapshot path — PER ACCOUNT (card 0d5597f6).
+
+        Before this card the path was ``<RSI_V2_LIVE_ARTIFACTS_DIR or
+        data/rsi_v2/live>/ladder_state.json`` — a SHARED file for every
+        roster that shares the working directory, so slot-B restored
+        slot-A's ladder snapshot (cross-account contamination) and slot-B
+        (whose unit sets no artifacts dir) wrote into slot-A's tree.
+
+        Now:
+        * an explicit ``ladder_state_path`` in the roster config wins
+          verbatim (operator pin);
+        * an ``RSI_V2_LIVE_ARTIFACTS_DIR`` env pin wins verbatim (the
+          deployment that owns the historic dir keeps its history
+          readable — the legacy fallback);
+        * otherwise the path is derived per account:
+          ``data/rsi_v2/live/<account_scope>/ladder_state.json``.
+        """
         import os
-        base = os.environ.get("RSI_V2_LIVE_ARTIFACTS_DIR") or "data/rsi_v2/live"
         from pathlib import Path
-        return Path(self._config.ladder_state_path or (str(base) + "/ladder_state.json"))
+        explicit = self._config.ladder_state_path
+        if explicit:
+            return Path(explicit)
+        base = (os.environ.get("RSI_V2_LIVE_ARTIFACTS_DIR") or "").strip()
+        if base:
+            return Path(base) / "ladder_state.json"
+        scope = self._account_scope_key()
+        if scope:
+            return Path("data/rsi_v2/live") / scope / "ladder_state.json"
+        return Path("data/rsi_v2/live/ladder_state.json")
+
+    def _account_scope_key(self) -> str | None:
+        """Resolve this engine's per-account artifact scope key.
+
+        Card 0d5597f6. Resolution order: the roster config's ``account``
+        (a slot alias or a numeric id), then the per-account unit's env
+        ``AYUMI_ROSTER_ACCOUNT``. A slot alias resolves to the real id via
+        the gitignored local config; an unresolvable alias degrades to the
+        sanitized alias token — still per-account unique, never shared.
+        Mirrors the launcher-side resolution in
+        ``run_wave5_paper_demo.attach_live_blend_runner`` so both sides
+        pick the SAME account scope.
+        """
+        import os
+        import re as _re
+        from pathlib import Path as _Path
+
+        raw = str(getattr(self._config, "account", "") or "").strip()
+        if not raw:
+            raw = (os.environ.get("AYUMI_ROSTER_ACCOUNT") or "").strip()
+        if not raw:
+            return None
+        if raw.upper().startswith("ACCT_SLOT_"):
+            token = raw.upper()
+            try:
+                from forex_bot.slot_accounts import resolve_account
+
+                root = _Path(__file__).resolve().parents[4]
+                resolved = str(resolve_account(root, token) or "").strip()
+            except Exception as exc:  # noqa: BLE001 — fail-closed, loud
+                logger.warning(
+                    "slot alias %s unresolved for the ladder-state scope (%r) "
+                    "— scope key falls back to the alias token (card 0d5597f6)",
+                    token, exc,
+                )
+                resolved = ""
+            raw = resolved or token
+        if not _re.fullmatch(r"[A-Za-z0-9_-]+", raw):
+            return None
+        return raw
 
     def _persist_ladder_state(self):
         """Snapshot ladder states for restart idempotency (safety-b).

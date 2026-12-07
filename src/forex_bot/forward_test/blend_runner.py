@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 from collections import deque
 from datetime import datetime, timezone
@@ -56,6 +57,117 @@ _HEARTBEAT_ENV_VAR = "STATS_HEARTBEAT_LOG_PATH"
 # context. INLINE in blend_runner.py by card contract — no new module.
 _DEFAULT_POSITION_CONTEXT_PATH = "data/blend_position_context.jsonl"
 _POSITION_CONTEXT_ENV_VAR = "BLEND_POSITION_CONTEXT_PATH"
+
+# ---------------------------------------------------------------------------
+# Per-account scoping (card 0d5597f6)
+# ---------------------------------------------------------------------------
+# Card 0d5597f6: the RSI v2 live artifacts dir, the ladder-state snapshot
+# and the durable position-context store MUST be per ACCOUNT. Both roster
+# units share one working directory, so the historic cwd-relative defaults
+# (``data/rsi_v2/live``, ``data/blend_position_context.jsonl``) resolved to
+# the SAME files for two different broker accounts — slot-B restored
+# slot-A's ladder snapshot and both accounts shared one position-context
+# store.
+#
+# Scoping rules (single source of truth — the launcher and the engine
+# resolve the SAME paths from the SAME helpers):
+#   * ``RSI_V2_LIVE_ARTIFACTS_DIR`` set  -> the operator pinned that dir
+#     to THIS account; it is used verbatim (legacy owner) so its history
+#     is never orphaned;
+#   * unset -> per-account dir ``data/rsi_v2/live/<account_key>/`` and
+#     per-account store ``data/blend_position_context/<account_key>.jsonl``.
+# A scoped account NEVER reads the historical shared files (that is the
+# cross-slot contamination this card removes).
+_ACCOUNT_SCOPE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_LEGACY_LIVE_ROOT = "data/rsi_v2/live"
+_LEGACY_POSITION_CONTEXT = "data/blend_position_context.jsonl"
+_SCOPED_POSITION_CONTEXT_ROOT = "data/blend_position_context"
+
+
+def resolve_account_scope(account_raw: Any = None,
+                          repo_root: Path | None = None
+                          ) -> tuple[Optional[str], Optional[str]]:
+    """Resolve ``(account_id, scope_key)`` for one roster/account.
+
+    Card 0d5597f6. Resolution order for the RAW value: the caller's
+    explicit value (the per-account unit's ``AYUMI_ROSTER_ACCOUNT`` or the
+    roster config's ``account``) — the caller decides precedence.
+
+    * a numeric id passes through;
+    * a slot alias (``ACCT_SLOT_*``) resolves to the real account id via
+      the gitignored ``config/engines/<slot>/account.local.yaml``
+      (:mod:`forex_bot.slot_accounts`);
+    * an UNRESOLVABLE alias yields ``account_id=None`` (FAIL-CLOSED — never
+      a fabricated id, never the broker's default account) and a scope key
+      of the sanitized alias token, so the artifact paths stay
+      per-account-unique (never shared) even when the id is unknown.
+
+    Returns ``(account_id, scope_key)``; both None when nothing is
+    resolvable.
+    """
+    raw = str(account_raw or "").strip()
+    if not raw:
+        return None, None
+    if raw.upper().startswith("ACCT_SLOT_"):
+        token = raw.upper()
+        try:
+            from forex_bot.slot_accounts import resolve_account
+
+            root = repo_root or (Path(__file__).resolve().parents[3])
+            resolved = str(resolve_account(root, token) or "").strip()
+        except Exception as exc:  # noqa: BLE001 — fail-closed, loud
+            logger.warning(
+                "slot alias %s unresolved for the account scope (%r) — "
+                "account_id stays None (fail-closed) and the artifact scope "
+                "key falls back to the sanitized alias token (card 0d5597f6)",
+                token, exc,
+            )
+            resolved = ""
+        if resolved and _ACCOUNT_SCOPE_RE.fullmatch(resolved):
+            return resolved, resolved
+        return None, (token if _ACCOUNT_SCOPE_RE.fullmatch(token) else None)
+    if not _ACCOUNT_SCOPE_RE.fullmatch(raw):
+        return None, None
+    return raw, raw
+
+
+def account_scoped_live_dir(scope_key: Optional[str],
+                            env_dir: str | None = None) -> Path:
+    """Per-account RSI v2 live artifacts dir (card 0d5597f6).
+
+    ``env_dir`` (the operator's ``RSI_V2_LIVE_ARTIFACTS_DIR``) wins
+    verbatim — that deployment owns the dir and its history stays
+    readable (back-compat for the slot-A live dir). Without it the dir is
+    derived per account: ``data/rsi_v2/live/<scope_key>/``.
+    """
+    pinned = (env_dir or "").strip()
+    if pinned:
+        return Path(pinned)
+    if not scope_key:
+        return Path(_LEGACY_LIVE_ROOT)
+    return Path(_LEGACY_LIVE_ROOT) / scope_key
+
+
+def account_scoped_position_context_path(scope_key: Optional[str],
+                                         legacy_shared: bool = False) -> str:
+    """Per-account durable position-context store path (card 0d5597f6).
+
+    ``data/blend_position_context/<scope_key>.jsonl`` for a scoped
+    account. ``legacy_shared`` (a deployment pinned to the shared live
+    dir via ``RSI_V2_LIVE_ARTIFACTS_DIR``) keeps the historic shared
+    store so that deployment's history is not orphaned — it is the only
+    writer of that file.
+    """
+    if legacy_shared or not scope_key:
+        return _LEGACY_POSITION_CONTEXT
+    return str(Path(_SCOPED_POSITION_CONTEXT_ROOT) / f"{scope_key}.jsonl")
+
+
+def legacy_shared_deployment() -> bool:
+    """True when this deployment is pinned to the shared legacy artifacts
+    dir (``RSI_V2_LIVE_ARTIFACTS_DIR`` set) — the deployment that keeps
+    the historic shared ladder/position-context files readable."""
+    return bool((os.environ.get("RSI_V2_LIVE_ARTIFACTS_DIR") or "").strip())
 
 # Card 4efc2be8: close-side exit-reason taxonomy values the caller may
 # hand in pre-classified (``broker`` = broker-side close with no
@@ -208,6 +320,17 @@ class BlendForwardTestRunner:
         self._heartbeat_log_path: str | None = self._heartbeat_log_override
         self._heartbeat: HeartbeatRecorder | None = None
 
+        # Card 0d5597f6: the broker account this runner trades on, and the
+        # artifact/state scope key derived from it. ``account_id`` rides on
+        # every emitted ledger row; the scope key selects this account's
+        # OWN artifacts dir, ladder-state snapshot and position-context
+        # store (two roster units share one cwd — never one file).
+        self._account_id: Optional[str] = (
+            str(config.get("account_id") or "").strip() or None
+        )
+        self._account_scope_key: Optional[str] = (
+            str(config.get("account_scope_key") or "").strip() or None
+        ) or self._account_id
         # RSI v2 B1a (card 3a4b6f1a): live-side per-trade emission into
         # versioned tft_trade_v1 artifacts (spec RSI2-1/15 — NOT the notes'
         # tft_raw sketch). DISABLED unless configured: the live launcher
@@ -220,6 +343,19 @@ class BlendForwardTestRunner:
             or os.environ.get("RSI_V2_LIVE_ARTIFACTS_DIR")
             or ""
         )
+        if not self._live_emission_dir and self._account_scope_key:
+            # Card 0d5597f6: the operator did not pin a dir for this
+            # account — derive a PER-ACCOUNT dir so a scoped roster keeps
+            # its live emission (ladder gate C + ledger rows) instead of
+            # silently going dormant, and so two accounts never share one
+            # artifacts dir. The pinned env/config dir still wins verbatim.
+            self._live_emission_dir = str(
+                account_scoped_live_dir(self._account_scope_key)
+            )
+            logger.info(
+                "RSI v2 live artifacts dir derived per account: %s",
+                self._live_emission_dir,
+            )
         self._live_emission_service: str = config.get("service_name", "blend_forward_test")
         self._live_emitter = None  # lazy: None = disabled or init failed (retried)
         self._ladder_attribution_provider = None  # engine-injected (phase 2d)
@@ -300,10 +436,17 @@ class BlendForwardTestRunner:
 
         # Card 54a2457e: durable position-context store (lazy — no disk
         # touch until first record/lookup, mirroring _get_stats_recorder).
+        # Card 0d5597f6: the default path is now PER ACCOUNT — two roster
+        # units sharing one cwd must never share one store. A deployment
+        # pinned to the shared legacy artifacts dir keeps the historic
+        # shared store readable (it is the only writer of that file).
         self._position_context_path: str = (
             config.get("position_context_path")
             or os.environ.get(_POSITION_CONTEXT_ENV_VAR)
-            or _DEFAULT_POSITION_CONTEXT_PATH
+            or account_scoped_position_context_path(
+                self._account_scope_key,
+                legacy_shared=legacy_shared_deployment(),
+            )
         )
         self._position_context: dict[str, dict] | None = None
         self._position_context_loaded = False
@@ -413,7 +556,30 @@ class BlendForwardTestRunner:
                 code_commit=resolve_code_commit(repo_root),
                 run_start=datetime.now(timezone.utc),
             )
-            self._live_emitter = LiveTradeEmitter(
+
+            # Card 0d5597f6: every emitted row carries the broker account
+            # it belongs to. The attribute is injected on the row the
+            # emitter is about to write (top level, next to the contract
+            # fields) — the contract validator checks field PRESENCE, so
+            # the extra top-level field is contract-safe and the
+            # exactly-once keying is untouched.
+            account_id = self._account_id
+
+            class _AccountScopedEmitter(LiveTradeEmitter):
+                """Emitter that stamps ``account_id`` on every row.
+
+                Card 0d5597f6. Injection happens in ``_emit`` — the ONE
+                seam every row shape (fill / close / rejection /
+                pre-built exit-ledger row) passes through — so no row can
+                reach the ledger without its account.
+                """
+
+                def _emit(self, event, row, alias_row_key=None):
+                    if account_id and isinstance(row, dict):
+                        row = {**row, "account_id": account_id}
+                    return super()._emit(event, row, alias_row_key=alias_row_key)
+
+            self._live_emitter = _AccountScopedEmitter(
                 artifacts_dir=self._live_emission_dir, run=identity,
             )
             logger.info(
