@@ -1,0 +1,38 @@
+== new call sites wired ==
+src/forex_bot/quant/experiment_ledger.py:134:def verify_run_preamble(
+src/forex_bot/quant/experiment_ledger.py:183:def admit_run_row(
+src/forex_bot/quant/experiment_ledger.py:193:    resolved = verify_run_preamble(symbol, pip_size)
+src/forex_bot/quant/experiment_ledger.py:230:    admit_run_row(start_row, symbol=symbol, pip_size=pip_size)
+src/forex_bot/quant/oos_gate.py:53:from quant.experiment_ledger import verify_run_preamble
+src/forex_bot/quant/oos_gate.py:519:    verify_run_preamble(wf_results.pair, wf_results.pip_size)
+
+== session_range pip resolution (evaluate) ==
+src/forex_bot/strategies/session_range_mean_reversion.py:341:            else _resolve_pip_size(self.config.symbol, latest.close)
+src/forex_bot/strategies/srmr_plus.py:671:            else _resolve_pip_size(self.config.symbol, latest.close)
+
+== old heuristic only reachable as deprecated shim (no internal callers) ==
+(empty above = no production call sites; shim only)
+
+== gold-range prices no longer resolve via heuristic in either strategy ==
+    if symbol:
+        return pip_value_for_symbol(symbol)
+    if price >= 50:
+        raise ValueError(
+            f"SessionRangeMR cannot determine pip size for price={price} "
+            f"without a symbol. Set SessionRangeMRConfig.symbol "
+            f"(e.g. 'XAUUSD') and retry. See the XAUUSD pip-sizing "
+            f"migration in the experiment resourcing plan (M1)."
+        )
+    logger.debug(
+        "SessionRangeMR legacy pip default (no symbol configured, price=%.5f)",
+        price,
+    )
+    return DEFAULT_PIP
+
+
+def _pip_value_for_price(price: float) -> float:  # pragma: no cover - shim
+    """DEPRECATED: use ``utils.pip_value.pip_value_for_symbol`` instead.
+
+    The price-based heuristic mis-classifies XAUUSD as JPY because gold's
+    ~1900-2200 price range triggers the ``price >= 50`` branch. Retained
+    only for backward-compat with importers; legacy return values are

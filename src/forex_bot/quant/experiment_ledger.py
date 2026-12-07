@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import signal
 import subprocess
@@ -35,6 +36,8 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+from utils.pip_value import pip_value_for_symbol
 
 SCHEMA_VERSION = 1
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -101,9 +104,110 @@ def read_rows(path: Path = LEDGER_PATH) -> list[dict]:
     return rows
 
 
+# ---------------------------------------------------------------------------
+# Run-preamble verification (fail-closed admission guard)
+#
+# Implements the M1 precondition from the experiment resourcing plan §0:
+# 'XAUUSD pip-sizing fix performed and verified inside the run preamble
+# (XAUUSD results invalid otherwise)'. A run-event row for XAUUSD (or any
+# precious-metal alias) is admitted ONLY when the run's instrument pip
+# sizing resolves via utils.pip_value.pip_value_for_symbol AND matches the
+# recorded pip_size. Unverified or mismatched metal runs are REFUSED by
+# raising BEFORE any row is written (fail-closed, not a warning).
+#
+# This composes with the upcoming full ledger re-instantiation (M3): stated
+# run conditions are checked at admission time, per row.
+# ---------------------------------------------------------------------------
+
+#: Symbols whose pip sizing MUST be explicitly verified before a run row
+#: is admitted (XAUUSD aliases + silver — the instruments the legacy price
+#: heuristic corrupted).
+_PIP_CRITICAL_SYMBOLS = frozenset(
+    {"XAUUSD", "GOLD", "XAU", "XAGUSD", "SILVER", "XAG"}
+)
+
+
+class RunPreambleError(ValueError):
+    """Raised when a run's stated pip sizing fails preamble verification."""
+
+
+def verify_run_preamble(
+    symbol: str | None, pip_size: float | None
+) -> float | None:
+    """Fail-closed run-preamble check on instrument pip sizing.
+
+    Args:
+        symbol: instrument name as stated by the run (case-insensitive;
+            accepts aliases like ``"GOLD"`` or ``"xauusd"``). ``None`` means
+            the run declares no instrument — nothing to verify.
+        pip_size: the pip size the run recorded/states it used. ``None``
+            means the run did not record its pip sizing (unverified).
+
+    Returns:
+        The resolved pip size from ``pip_value_for_symbol`` when a symbol is
+        declared, else ``None``.
+
+    Raises:
+        RunPreambleError:
+            * the symbol is a precious-metal instrument (XAUUSD/GOLD/...) and
+              ``pip_size`` is ``None`` (unverified run), or
+            * ``pip_size`` is recorded but does NOT match the symbol-resolved
+              pip size (mismatched run).
+    """
+    if not symbol:
+        return None
+    normalized = symbol.strip().upper()
+    resolved = pip_value_for_symbol(normalized)
+    if pip_size is None:
+        if normalized in _PIP_CRITICAL_SYMBOLS:
+            raise RunPreambleError(
+                f"Run preamble verification REFUSED: instrument '{normalized}' "
+                f"requires verified pip sizing, but the run recorded none "
+                f"(pip_size=None). Expected pip size {resolved}. Set the "
+                f"run's recorded pip_size to the symbol-resolved value and "
+                f"rerun; XAUUSD results are invalid otherwise (M1 "
+                f"precondition, experiment resourcing plan §0)."
+            )
+        return resolved
+    if not math.isclose(float(pip_size), resolved, rel_tol=0.0, abs_tol=1e-12):
+        raise RunPreambleError(
+            f"Run preamble verification REFUSED: run recorded "
+            f"pip_size={pip_size} for instrument '{normalized}', but the "
+            f"canonical lookup resolves {resolved}. Refusing admission; "
+            f"stated run conditions must match the symbol-resolved pip "
+            f"sizing (M1 precondition, experiment resourcing plan §0)."
+        )
+    return resolved
+
+
+def admit_run_row(
+    row: dict, *, symbol: str | None = None, pip_size: float | None = None
+) -> dict:
+    """Admit a run-event row after preamble verification (fail-closed).
+
+    Verification happens BEFORE ``_append_row``: a refused run raises with
+    ZERO rows written. An admitted row is annotated with the symbol-resolved
+    pip size under ``verified_pip_size`` so downstream consumers (M3 ledger
+    re-instantiation) can check stated run conditions at read time.
+    """
+    resolved = verify_run_preamble(symbol, pip_size)
+    admitted = dict(row)
+    if resolved is not None:
+        admitted["verified_pip_size"] = resolved
+        admitted["verified_symbol"] = symbol.strip().upper()
+    _append_row(admitted)
+    return admitted
+
+
 def wrap(argv: list[str], *, experiment_id: str, dataset_id: str,
-         dataset_fingerprint: str) -> int:
-    """Write attempt_started, then invoke argv; record terminal event."""
+         dataset_fingerprint: str, symbol: str | None = None,
+         pip_size: float | None = None) -> int:
+    """Write attempt_started, then invoke argv; record terminal event.
+
+    When ``symbol`` is provided, the run preamble is verified (fail-closed)
+    BEFORE the attempt_started row is written: an unverified or mismatched
+    XAUUSD/precious-metal run raises ``RunPreambleError`` with zero rows
+    written (M1 precondition). """
     script_name = Path(argv[0]).name if argv else "unknown"
     params_json = json.dumps(argv, sort_keys=True)
     params_hash = hashlib.sha256(params_json.encode()).hexdigest()[:16]
@@ -120,8 +224,10 @@ def wrap(argv: list[str], *, experiment_id: str, dataset_id: str,
         config_hash=config_hash, result_ref=result_ref, result_hash="",
         status="running",
     )
-    # ORDERING IS EXPLICIT: this write happens BEFORE the child is spawned.
-    _append_row(start_row)
+    # ORDERING IS EXPLICIT: this write happens BEFORE the child is spawned,
+    # and only after the run preamble has been verified (fail-closed:
+    # a refused XAUUSD run raises here with ZERO rows written).
+    admit_run_row(start_row, symbol=symbol, pip_size=pip_size)
     start_line_no = _count_lines()  # for ordering proof
 
     with open(result_ref, "w", encoding="utf-8") as log_fh:

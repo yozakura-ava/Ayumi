@@ -50,6 +50,8 @@ from typing import Sequence
 import numpy as np
 from scipy import stats
 
+from quant.experiment_ledger import verify_run_preamble
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -388,6 +390,10 @@ class WalkForwardResults:
     per_window_win_rate: Sequence[float | None] | None = None
     per_window_pf: Sequence[float | None] | None = None
     sample_duration_days: float | None = None
+    #: Pip size the run states it used. Required (and checked against the
+    #: canonical symbol lookup) before any verdict is emitted for a
+    #: precious-metal run such as XAUUSD (M1 precondition).
+    pip_size: float | None = None
 
 
 @dataclass
@@ -504,6 +510,13 @@ def evaluate_oos_gate(
         :class:`GateResult` with verdict, reason, and decomposed components.
     """
     cfg = config or GateConfig()
+
+    # M1 precondition (experiment resourcing plan §0): verify the run
+    # preamble's instrument pip sizing BEFORE any verdict is emitted. A
+    # XAUUSD/precious-metal run that did not record a verified pip size
+    # (or recorded a mismatched one) raises here — its results are invalid
+    # and must not produce a gate verdict.
+    verify_run_preamble(wf_results.pair, wf_results.pip_size)
 
     n_windows = len(wf_results.per_window_trade_returns)
     if n_windows == 0:
