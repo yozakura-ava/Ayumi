@@ -20,7 +20,8 @@ Stdlib only. Opt-in: scripts are wrapped via
 No source changes to wrapped scripts. Ledger fields (core-6 + extras):
     schema_version, experiment_id, run_id, code_commit, dataset_id,
     dataset_fingerprint, config_hash, result_ref, result_hash, status,
-    ts (UTC ISO-8601), event, argv.
+    ts (UTC ISO-8601), event, argv, and (M3) hypothesis_id, candidate,
+    lane, and the stated run ``conditions`` record.
 """
 
 from __future__ import annotations
@@ -46,6 +47,26 @@ RUNS_DIR = REPO_ROOT / "data" / "research" / "runs"
 
 TERMINAL_EVENTS = ("completed", "failed", "interrupted")
 
+# ---------------------------------------------------------------------------
+# M3: ledger re-instantiation + stated run conditions (card 831566b1).
+# Experiment resourcing plan §0 precondition 1: every run records conditions
+# (instrument, timeframe, window, costs, comparison threshold, code
+# revision) and writes run-level events to a re-instantiated experiment
+# ledger; identifier continuity hypothesis -> run -> registry (B3 I-09/I-10).
+# ---------------------------------------------------------------------------
+
+#: Event written exactly once by :func:`instantiate` on a fresh ledger.
+LEDGER_INIT_EVENT = "ledger-instantiated"
+
+#: Required top-level keys of a stated run-conditions record. The code
+# revision is carried separately by the pre-existing ``code_commit`` field.
+CONDITIONS_FIELDS = ("instrument", "timeframe", "window", "costs",
+                     "comparison_threshold")
+#: Required keys inside the ``window`` sub-object.
+CONDITIONS_WINDOW_FIELDS = ("start", "end")
+#: Required keys inside the ``costs`` sub-object.
+CONDITIONS_COSTS_FIELDS = ("spread", "slippage", "commission")
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -67,21 +88,31 @@ def make_run_id(script_name: str, params_hash: str, launch_uuid: str) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
-def _append_row(row: dict) -> None:
-    LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with LEDGER_PATH.open("a", encoding="utf-8") as fh:
+def _append_row(row: dict, path: Path | None = None) -> None:
+    path = LEDGER_PATH if path is None else path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
 
 
 def _base_row(*, event: str, experiment_id: str, run_id: str, argv: list[str],
               dataset_id: str, dataset_fingerprint: str, config_hash: str,
-              result_ref: str, result_hash: str, status: str) -> dict:
+              result_ref: str, result_hash: str, status: str,
+              hypothesis_id: str | None = None,
+              candidate: str | None = None,
+              lane: str | None = None) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
         "ts": _utc_now_iso(),
         "event": event,
         "experiment_id": experiment_id,
         "run_id": run_id,
+        # M3 identifier continuity hypothesis -> run -> registry (B3
+        # I-09/I-10): carried on EVERY event kind, start AND terminal,
+        # with identical values within a run.
+        "hypothesis_id": hypothesis_id,
+        "candidate": candidate,
+        "lane": lane,
         "code_commit": _code_commit(),
         "dataset_id": dataset_id,
         "dataset_fingerprint": dataset_fingerprint,
@@ -129,6 +160,173 @@ _PIP_CRITICAL_SYMBOLS = frozenset(
 
 class RunPreambleError(ValueError):
     """Raised when a run's stated pip sizing fails preamble verification."""
+
+
+class ConditionsIncomplete(ValueError):
+    """Raised when a stated run-conditions record is missing fields.
+
+    Fail-closed (M3, experiment resourcing plan §0 precondition 1): raised
+    BEFORE any row is appended, exactly like the M1 pip guard. The run
+    wrapper :func:`wrap` REQUIRES a complete conditions record.
+    """
+
+
+class LedgerCorruptionError(RuntimeError):
+    """Ledger file is corrupted (garbage/partial line, rows without an
+    init row, or duplicate init rows); appending would silently extend a
+    broken ledger, so instantiate() refuses loudly."""
+
+
+def validate_conditions(conditions: dict | None) -> dict:
+    """Validate a stated run-conditions record; return a canonical copy.
+
+    Required shape (all values non-None; the code revision is carried
+    separately by ``code_commit`` on every row):
+
+    * ``instrument``: str
+    * ``timeframe``: str
+    * ``window``: ``{"start": ..., "end": ...}``
+    * ``costs``: ``{"spread": ..., "slippage": ..., "commission": ...}``
+    * ``comparison_threshold``: number
+
+    Raises:
+        ConditionsIncomplete: ``conditions`` is ``None`` or any required
+            field (top-level or nested) is missing or ``None``.
+    """
+    if conditions is None:
+        raise ConditionsIncomplete(
+            "Stated run conditions REQUIRED (M3, experiment resourcing "
+            "plan §0): pass a conditions record with instrument, "
+            "timeframe, window {start, end}, costs {spread, slippage, "
+            "commission}, comparison_threshold (code revision is carried "
+            "by code_commit)."
+        )
+    if not isinstance(conditions, dict):
+        raise ConditionsIncomplete(
+            f"conditions must be a dict, got {type(conditions).__name__}."
+        )
+    missing = [f for f in CONDITIONS_FIELDS if f not in conditions]
+    if missing:
+        raise ConditionsIncomplete(
+            f"Stated run conditions incomplete: missing {missing} "
+            f"(required: {list(CONDITIONS_FIELDS)})."
+        )
+    for field in CONDITIONS_FIELDS:
+        if conditions[field] is None:
+            raise ConditionsIncomplete(
+                f"Stated run conditions incomplete: {field!r} is None."
+            )
+    window = conditions["window"]
+    if not isinstance(window, dict):
+        raise ConditionsIncomplete(
+            "conditions['window'] must be a dict, got "
+            f"{type(window).__name__}."
+        )
+    for sub in CONDITIONS_WINDOW_FIELDS:
+        if sub not in window or window[sub] is None:
+            raise ConditionsIncomplete(
+                f"Stated run conditions incomplete: window missing "
+                f"{sub!r} (required: {list(CONDITIONS_WINDOW_FIELDS)})."
+            )
+    costs = conditions["costs"]
+    if not isinstance(costs, dict):
+        raise ConditionsIncomplete(
+            "conditions['costs'] must be a dict, got "
+            f"{type(costs).__name__}."
+        )
+    for sub in CONDITIONS_COSTS_FIELDS:
+        if sub not in costs or costs[sub] is None:
+            raise ConditionsIncomplete(
+                f"Stated run conditions incomplete: costs missing "
+                f"{sub!r} (required: {list(CONDITIONS_COSTS_FIELDS)})."
+            )
+    return {
+        "instrument": conditions["instrument"],
+        "timeframe": conditions["timeframe"],
+        "window": {k: window[k] for k in CONDITIONS_WINDOW_FIELDS},
+        "costs": {k: costs[k] for k in CONDITIONS_COSTS_FIELDS},
+        "comparison_threshold": conditions["comparison_threshold"],
+    }
+
+
+def _read_lines_strict(path: Path) -> list[dict]:
+    """Parse the ledger fail-closed: unparseable/partial lines raise."""
+    rows: list[dict] = []
+    text = path.read_text(encoding="utf-8")
+    for i, line in enumerate(text.splitlines(), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise LedgerCorruptionError(
+                f"Ledger {path} corrupted at line {i} (unparseable/partial "
+                f"line: {exc.msg}); refusing to append after garbage. "
+                f"Inspect/repair the file before any further writes."
+            ) from exc
+        if not isinstance(row, dict) or "event" not in row:
+            raise LedgerCorruptionError(
+                f"Ledger {path} corrupted at line {i} (not a row with an "
+                "'event' key); refusing to append after garbage."
+            )
+        rows.append(row)
+    return rows
+
+
+def instantiate(path: Path | None = None,
+                *, code_commit: str | None = None) -> dict:
+    """Instantiate the experiment ledger (idempotent, fail-closed).
+
+    M3 (card 831566b1): on a fresh (missing/empty) ledger, writes exactly
+    ONE ``ledger-instantiated`` init row carrying ``schema_version``,
+    ``ts`` and ``code_commit``. On an existing ledger with a valid init
+    row this is a NO-OP returning the current state. Never appends after
+    garbage: corrupted/partial lines, rows without an init row, or
+    duplicate init rows raise :class:`LedgerCorruptionError` loudly.
+
+    Returns:
+        ``{"status": "instantiated" | "already-instantiated",
+        "path": str, "code_commit": str, "init_row_count": int,
+        "total_rows": int}``.
+    """
+    path = LEDGER_PATH if path is None else path
+    commit = code_commit if code_commit is not None else _code_commit()
+    if path.exists() and path.stat().st_size > 0:
+        rows = _read_lines_strict(path)
+        init_rows = [r for r in rows if r.get("event") == LEDGER_INIT_EVENT]
+        if len(init_rows) > 1:
+            raise LedgerCorruptionError(
+                f"Ledger {path} has {len(init_rows)} "
+                f"'{LEDGER_INIT_EVENT}' rows; exactly one is allowed."
+            )
+        if not init_rows:
+            raise LedgerCorruptionError(
+                f"Ledger {path} has {len(rows)} rows but no "
+                f"'{LEDGER_INIT_EVENT}' init row; will not append an init "
+                f"row after un-instantiated rows."
+            )
+        return {
+            "status": "already-instantiated",
+            "path": str(path),
+            "code_commit": init_rows[0].get("code_commit", "unknown"),
+            "init_row_count": 1,
+            "total_rows": len(rows),
+        }
+    init_row = {
+        "schema_version": SCHEMA_VERSION,
+        "ts": _utc_now_iso(),
+        "event": LEDGER_INIT_EVENT,
+        "code_commit": commit,
+    }
+    _append_row(init_row, path)
+    return {
+        "status": "instantiated",
+        "path": str(path),
+        "code_commit": commit,
+        "init_row_count": 1,
+        "total_rows": 1,
+    }
 
 
 def verify_run_preamble(
@@ -181,7 +379,8 @@ def verify_run_preamble(
 
 
 def admit_run_row(
-    row: dict, *, symbol: str | None = None, pip_size: float | None = None
+    row: dict, *, symbol: str | None = None, pip_size: float | None = None,
+    conditions: dict | None = None,
 ) -> dict:
     """Admit a run-event row after preamble verification (fail-closed).
 
@@ -189,9 +388,21 @@ def admit_run_row(
     ZERO rows written. An admitted row is annotated with the symbol-resolved
     pip size under ``verified_pip_size`` so downstream consumers (M3 ledger
     re-instantiation) can check stated run conditions at read time.
+
+    M3 (card 831566b1): when ``conditions`` is supplied it is validated
+    first (``ConditionsIncomplete`` BEFORE any append — missing
+    instrument/timeframe/window/costs/comparison_threshold fields are
+    refused) and attached to the admitted row under ``conditions``.
+    ``conditions=None`` keeps the raw M1 admission contract used by the M1
+    pip-guard tests; the run wrapper :func:`wrap` always requires a
+    complete conditions record.
     """
+    validated = validate_conditions(conditions) if conditions is not None \
+        else None
     resolved = verify_run_preamble(symbol, pip_size)
     admitted = dict(row)
+    if validated is not None:
+        admitted["conditions"] = validated
     if resolved is not None:
         admitted["verified_pip_size"] = resolved
         admitted["verified_symbol"] = symbol.strip().upper()
@@ -201,13 +412,28 @@ def admit_run_row(
 
 def wrap(argv: list[str], *, experiment_id: str, dataset_id: str,
          dataset_fingerprint: str, symbol: str | None = None,
-         pip_size: float | None = None) -> int:
+         pip_size: float | None = None, conditions: dict | None = None,
+         hypothesis_id: str | None = None, candidate: str | None = None,
+         lane: str | None = None) -> int:
     """Write attempt_started, then invoke argv; record terminal event.
+
+    M3 (card 831566b1, experiment resourcing plan §0 precondition 1): a
+    complete stated run-conditions record (instrument, timeframe, window
+    {start, end}, costs {spread, slippage, commission}, comparison
+    threshold — code revision via ``code_commit``) is REQUIRED at
+    admission. Missing fields raise ``ConditionsIncomplete`` BEFORE any
+    row is written and before the child process is spawned (fail-closed,
+    same contract as the M1 pip guard). Identifier continuity fields
+    (``hypothesis_id`` caller-supplied, ``candidate``, ``lane``) are
+    carried on BOTH the start and the terminal row with identical values.
 
     When ``symbol`` is provided, the run preamble is verified (fail-closed)
     BEFORE the attempt_started row is written: an unverified or mismatched
     XAUUSD/precious-metal run raises ``RunPreambleError`` with zero rows
     written (M1 precondition). """
+    # Conditions FIRST, before any mkdir/append/child spawn: an incomplete
+    # record must leave ZERO rows and never launch the wrapped command.
+    validated = validate_conditions(conditions)
     script_name = Path(argv[0]).name if argv else "unknown"
     params_json = json.dumps(argv, sort_keys=True)
     params_hash = hashlib.sha256(params_json.encode()).hexdigest()[:16]
@@ -222,12 +448,14 @@ def wrap(argv: list[str], *, experiment_id: str, dataset_id: str,
         event="attempt_started", experiment_id=experiment_id, run_id=run_id,
         argv=argv, dataset_id=dataset_id, dataset_fingerprint=dataset_fingerprint,
         config_hash=config_hash, result_ref=result_ref, result_hash="",
-        status="running",
+        status="running", hypothesis_id=hypothesis_id, candidate=candidate,
+        lane=lane,
     )
     # ORDERING IS EXPLICIT: this write happens BEFORE the child is spawned,
     # and only after the run preamble has been verified (fail-closed:
     # a refused XAUUSD run raises here with ZERO rows written).
-    admit_run_row(start_row, symbol=symbol, pip_size=pip_size)
+    admit_run_row(start_row, symbol=symbol, pip_size=pip_size,
+                  conditions=validated)
     start_line_no = _count_lines()  # for ordering proof
 
     with open(result_ref, "w", encoding="utf-8") as log_fh:
@@ -267,12 +495,13 @@ def wrap(argv: list[str], *, experiment_id: str, dataset_id: str,
     if p.exists():
         result_hash = hashlib.sha256(p.read_bytes()).hexdigest()
 
-    _append_row(_base_row(
+    admit_run_row(_base_row(
         event=event, experiment_id=experiment_id, run_id=run_id, argv=argv,
         dataset_id=dataset_id, dataset_fingerprint=dataset_fingerprint,
         config_hash=config_hash, result_ref=result_ref,
         result_hash=result_hash, status=status,
-    ))
+        hypothesis_id=hypothesis_id, candidate=candidate, lane=lane,
+    ), symbol=symbol, pip_size=pip_size, conditions=validated)
     print(f"[experiment_ledger] run_id={run_id} event={event} "
           f"start_line={start_line_no} rc={rc}", file=sys.stderr)
     return 0 if event == "completed" else (rc if rc != 0 else 1)
@@ -286,18 +515,41 @@ def _count_lines() -> int:
 
 
 def reconcile(path: Path = LEDGER_PATH) -> dict:
-    """Pair attempt_started rows with terminal events; report orphans."""
+    """Pair attempt_started rows with terminal events; report orphans.
+
+    M3 (card 831566b1) extensions:
+    * counts ``ledger-instantiated`` init rows and flags duplicates;
+    * flags attempt_started runs whose rows lack a ``conditions`` record
+      or a ``hypothesis_id`` (identifier continuity: hypothesis -> run
+      -> registry, B3 I-09/I-10).
+    """
     rows = read_rows(path)
     starts: dict[str, dict] = {}
     terminals: dict[str, dict] = {}
+    init_rows = 0
     anomalies: list[dict] = []
     for i, row in enumerate(rows, start=1):
         ev = row.get("event")
         rid = row.get("run_id", "?")
+        if ev == LEDGER_INIT_EVENT:
+            init_rows += 1
+            if init_rows > 1:
+                anomalies.append({"line": i, "run_id": "-",
+                                  "issue": "duplicate ledger-instantiated "
+                                           "init row"})
+            continue
         if ev == "attempt_started":
             if rid in starts:
                 anomalies.append({"line": i, "run_id": rid,
                                   "issue": "duplicate attempt_started"})
+            if "conditions" not in row:
+                anomalies.append({"line": i, "run_id": rid,
+                                  "issue": "missing stated run conditions "
+                                           "record"})
+            if not row.get("hypothesis_id"):
+                anomalies.append({"line": i, "run_id": rid,
+                                  "issue": "missing hypothesis_id "
+                                           "(identifier continuity)"})
             starts[rid] = {**row, "line": i}
         elif ev in TERMINAL_EVENTS:
             if rid in terminals:
@@ -322,6 +574,7 @@ def reconcile(path: Path = LEDGER_PATH) -> dict:
     return {
         "ledger_path": str(path),
         "total_rows": len(rows),
+        "init_rows": init_rows,
         "attempt_starts": len(starts),
         "terminal_events": len(terminals),
         "paired": len(pairs),
@@ -339,6 +592,7 @@ def format_report(rep: dict) -> str:
         "=== Experiment ledger reconciliation report ===",
         f"ledger: {rep['ledger_path']}",
         f"total rows:          {rep['total_rows']}",
+        f"init rows:           {rep.get('init_rows', 0)}",
         f"attempt_started:     {rep['attempt_starts']}",
         f"terminal events:     {rep['terminal_events']}",
         f"paired runs:         {rep['paired']}",
@@ -375,7 +629,24 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--experiment-id", default="unspecified")
     w.add_argument("--dataset-id", default="unknown")
     w.add_argument("--dataset-fingerprint", default="")
+    w.add_argument("--symbol", default=None,
+                   help="Instrument for run-preamble pip verification.")
+    w.add_argument("--pip-size", type=float, default=None)
+    w.add_argument("--hypothesis-id", default=None,
+                   help="Identifier continuity: hypothesis (caller-supplied).")
+    w.add_argument("--candidate", default=None,
+                   help="Candidate-named row (mapped to strategies).")
+    w.add_argument("--lane", default=None)
+    w.add_argument("--conditions-json", default=None,
+                   help="JSON stated run-conditions record REQUIRED (M3): "
+                        "instrument, timeframe, window {start, end}, costs "
+                        "{spread, slippage, commission}, "
+                        "comparison_threshold.")
     w.add_argument("command", nargs=argparse.REMAINDER)
+
+    i = sub.add_parser("instantiate",
+                       help="Instantiate the ledger (idempotent, M3).")
+    i.add_argument("--ledger", default=str(LEDGER_PATH))
 
     r = sub.add_parser("reconcile", help="Reconcile attempts vs terminals.")
     r.add_argument("--ledger", default=str(LEDGER_PATH))
@@ -390,8 +661,24 @@ def main(argv: list[str] | None = None) -> int:
         fp = args.dataset_fingerprint
         if not fp:
             fp = hashlib.sha256(json.dumps(cmd, sort_keys=True).encode()).hexdigest()[:16]
+        conditions = None
+        if args.conditions_json:
+            try:
+                conditions = json.loads(args.conditions_json)
+            except json.JSONDecodeError as exc:
+                parser.error(f"--conditions-json is not valid JSON: {exc}")
+        # conditions stays None when not supplied -> wrap() raises
+        # ConditionsIncomplete (fail-closed M3 admission contract).
         return wrap(cmd, experiment_id=args.experiment_id,
-                    dataset_id=args.dataset_id, dataset_fingerprint=fp)
+                    dataset_id=args.dataset_id, dataset_fingerprint=fp,
+                    symbol=args.symbol, pip_size=args.pip_size,
+                    conditions=conditions,
+                    hypothesis_id=args.hypothesis_id,
+                    candidate=args.candidate, lane=args.lane)
+    if args.cmd == "instantiate":
+        state = instantiate(Path(args.ledger))
+        print(json.dumps(state, sort_keys=True))
+        return 0
     rep = reconcile(Path(args.ledger))
     print(format_report(rep))
     return 0

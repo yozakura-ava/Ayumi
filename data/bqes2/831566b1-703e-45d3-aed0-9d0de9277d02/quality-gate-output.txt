@@ -1,0 +1,18 @@
+
+============================================================
+Builder Quality Gate: PASS
+============================================================
+Files checked: 6
+Checks: 9 passed, 0 failed, 0 skipped
+
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/831566b1-ledger/src/forex_bot/quant/experiment_ledger.py
+  ✓ py_compile: /home/ava-agent/projects/Ayumi/wt/831566b1-ledger/tests/unit/quant/test_experiment_ledger.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/831566b1-ledger/src/forex_bot/quant/experiment_ledger.py
+  ✓ ruff: /home/ava-agent/projects/Ayumi/wt/831566b1-ledger/tests/unit/quant/test_experiment_ledger.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/831566b1-ledger/src/forex_bot/quant/experiment_ledger.py
+  ✓ mypy: /home/ava-agent/projects/Ayumi/wt/831566b1-ledger/tests/unit/quant/test_experiment_ledger.py
+  ✓ path_constant_consistency: 
+  ✓ unwired_function: 
+  ✓ targeted_test: 
+
+Report: /home/ava-agent/projects/Ayumi/wt/831566b1-ledger/data/ops/quality_gate_reports/20261207T003040.json
