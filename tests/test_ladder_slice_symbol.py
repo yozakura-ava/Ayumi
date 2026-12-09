@@ -917,3 +917,21 @@ def test_amend_sl_tp_uses_cached_tick_ref_price_end_to_end():
     assert params["ref_price"] == pytest.approx(157.10)
     assert params["sl"] == pytest.approx(156.0)
     assert params["tp"] == pytest.approx(160.0)
+
+
+def test_ladder_tick_routes_one_quote_only_to_matching_fx_symbol(tmp_path):
+    """A real feed tick must not fire an FX rung using another symbol's quote.
+
+    This is the live D2 shape: GBPUSD/USDJPY positions coexist and the engine
+    receives one BrokerSpotFeed tick at a time.  The matching position may
+    close; the foreign position must remain pending until its own quote.
+    """
+    eng, controller, fake_feed = _rung_ready_controller(tmp_path, symbol="GBPUSD")
+    controller.register("888", 161.142, 0.098, "long", 1.0, symbol="USDJPY")
+
+    tick = types.SimpleNamespace(bid=2005.5, ask=2005.7)
+    eng._ladder_on_tick("GBPUSD", tick)
+
+    assert [call["position_id"] for call in fake_feed.calls] == ["777"]
+    assert controller.state("777").pending_slice is not None
+    assert controller.state("888").pending_slice is None
