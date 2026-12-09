@@ -68,15 +68,21 @@ to breakeven, trail the remaining 50% with ATR ×1.5 and a hard runner target
 at 2.5–3.0R (uses existing `PartialExitConfig` / `TrailingStopConfig`
 machinery; only tier/target numbers and the live path change).
 
-- Expected win-side effect: blended winner ≈ 0.5·1.0R + 0.5·(trail exit,
-  2.0–3.0R when the runner runs) → capturable reward ~1.5–2.0R on winners.
-- Expected win rate: slightly below today's 1R-TP rate (runners give back
-  breakeven more often than they tag 2.5R). On the measured sample
-  (win rate 24%, avg loss 0.44R), moving winners to a 1.5R blend lifts
-  gross PF from ~0.39 to roughly 0.5–0.6 — still below 1.5. Exit rework
-  raises capturable reward but **cannot alone deliver PF 1.5 on this sample**;
-  the floor becomes reachable only combined with entry-selection improvement.
-  This is stated as a measured caveat, not a projection beyond the data.
+- Capturable reward of 1.5–2.0R blended is a **DESIGN TARGET, not a measured
+  expectation**. The measurement argues against optimism: best-captured
+  excursion per trade has p90 ≈ 1.058R and only **1 of 29** trades in the
+  broker sample captured ≥ 1.5R on any slice. Whether the staged geometry can
+  lift capturable reward to ≥ 1.5R is exactly what child 2's
+  `exit_variant_lab` harness must validate; nothing here claims it will.
+- Explicit projection, inputs labeled (assumption ≠ measured), for the
+  PF direction only: assume post-rework win rate 20% (ASSUMPTION; measured
+  baseline is 24.1% at 1R TP), winners blended at 1.5R (ASSUMPTION = the
+  design target itself), losers at −1.0R full SL and −0.5R breakeven-adjacent
+  in equal measure (ASSUMPTION; measured avg loss is −0.442R). Under those
+  assumptions gross PF ≈ (0.20×1.5) / (0.5×1.0 + 0.3×0.5) ≈ 0.46 — i.e. the
+  direction is up from the measured 0.39, but nowhere near 1.5. **Treat this
+  arithmetic as assumption-driven only; the authoritative number is to be
+  measured by the `exit_variant_lab` harness (child 2).**
 - Trade-off: smallest code delta; machinery exists; needs honest live recording
   first to validate.
 
@@ -85,11 +91,12 @@ machinery; only tier/target numbers and the live path change).
 Move the whole-position TP from 1.0R to a fixed 2.5R (the 111 fills already
 carry 5.0R TPs, so the path supports non-1R targets).
 
-- Capturable reward = 2.5R by construction.
-- Expected win rate drops sharply (empirically the sample's p90 best
-  excursion is only ~1.06R captured; few trades reach 2.5R before SL), and
-  realised PF likely degrades vs Option A because the whole position rides to
-  one distant target with no partial banked R.
+- Capturable reward = 2.5R by construction (geometry), but reaching it is a
+  trade-frequency assumption to be tested: the measured sample's p90 best
+  captured excursion is ~1.06R and only 1/29 trades captured ≥ 1.5R, so few
+  trades plausibly reach 2.5R before SL. Expected realised PF likely degrades
+  vs Option A because the whole position rides to one distant target with no
+  partial banked R. Magnitude: to be measured by the harness, not asserted.
 - Trade-off: simplest geometry, worst drawdown profile, no partial profit.
 
 ### Option C — Pure ATR trailing stop (no fixed TP)
@@ -97,8 +104,9 @@ carry 5.0R TPs, so the path supports non-1R targets).
 Trail entire position at ATR ×1.5–2.0 from entry (or from +1R breakeven lock).
 
 - Capturable reward unbounded in theory, but the measured slice data shows
-  captured tails are thin (p90 ≈ 1.06R): expected blended winner ~1.2–1.8R,
-  win rate down several points vs 1R TP (trades round-trip through breakeven).
+  captured tails are thin (p90 ≈ 1.058R; 1/29 trades ≥ 1.5R): the plausible
+  blended winner is well below 1.5R and win rate drops vs 1R TP as trades
+  round-trip through breakeven. Magnitude: to be measured by the harness.
 - Trade-off: parameter-sensitive; MFE/MAE are currently not recorded
   (`mfe_r`/`mae_r` null on all ledger rows with machine-readable reasons), so
   tuning would be blind until the recording path is fixed.
@@ -107,14 +115,16 @@ Trail entire position at ATR ×1.5–2.0 from entry (or from +1R breakeven lock)
 
 **Option A** (staged TP1 1.0R @50% + breakeven lock + ATR-trail runner with
 2.5R hard cap). Rationale: grounded in the measured distribution (winners'
-captured tails exist but are thin — staged banking protects the 1R mass while
-the trail buys the ≥1.5R tail), reuses existing tested trade-management
-machinery behind config flags, and its shadow evaluation is measurable even
-before live recording is fixed (slices can be derived broker-side as in
-`trades.json`). Hard honesty note for the orchestrator: on the current demo
-sample, exit rework alone lifts gross PF from ~0.39 to only ~0.5–0.6; passing
-the 1.5R PF floor will additionally require entry-selection quality work
-outside this card's scope.
+captured tails exist but are thin — p90 ≈ 1.058R, 1/29 ≥ 1.5R — so staged
+banking protects the 1R mass while the trail is the only mechanism that can
+buy the ≥1.5R tail), reuses existing tested trade-management machinery behind
+config flags, and its shadow evaluation is measurable even before live
+recording is fixed (slices can be derived broker-side as in `trades.json`).
+Hard honesty note for the orchestrator: **nothing in the measurement shows
+Option A reaches capturable 1.5R — that is the design target child 2's
+harness must confirm or refute — and under the explicit assumptions above
+gross PF moves only from ~0.39 toward ~0.46.** Passing the 1.5R PF floor will
+additionally require entry-selection quality work outside this card's scope.
 
 ## 4. Child-card plan (orchestrator cuts; each ≤ 2 SP)
 
@@ -124,10 +134,12 @@ outside this card's scope.
    48h demo window carry non-null `outcome_r` and `exit_price`.
 2. **Exit-variant backtest harness.**
    Files: `src/forex_bot/backtest/trade_management/config.py` (presets only),
-   new `scripts/rsi_v2/exit_variant_lab.py`.
+   new script `scripts/rsi_v2/exit_variant_lab.py` (planned-as-new).
    AC: one command replays ≥100 demo-window trades under variants
    {1R-fixed baseline, Option A staged+trail, Option B 2.5R fixed, Option C
-   ATR trail} and emits a JSON report with per-variant PF, win rate, avg R.
+   ATR trail} and emits a JSON report with per-variant PF, win rate, avg R —
+   this harness is the authority on whether any option reaches capturable
+   ≥ 1.5R and what PF it delivers; this doc's projections are assumptions only.
 3. **Implement staged-exit preset behind a default-off flag.**
    Files: `src/forex_bot/backtest/trade_management/partial_exit.py`,
    `trailing_stop.py`, `config.py`.
