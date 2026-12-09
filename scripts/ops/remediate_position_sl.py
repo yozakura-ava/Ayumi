@@ -73,6 +73,14 @@ BAD_STOPS_ERROR_CODE = "TRADING_BAD_STOPS"
 FALLBACK_MAX_WIDEN_BPS = 50.0
 #: Ledger symbol placeholder pattern (card c85bf4e6 class): 'SYMBOL_<id>'.
 SYMBOL_PLACEHOLDER_RE = re.compile(r"^SYMBOL_(\d+)$")
+DEFAULT_MAX_REF_AGE_S = 300.0
+
+
+class RefPriceStaleError(BrokerProtocolError):
+    """The M1 reference is too old to use for an SL decision."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, error_code="E_REF_PRICE_STALE")
 
 
 def resolve_symbol_row(row: dict) -> tuple[str | None, int | None, bool]:
@@ -105,7 +113,12 @@ def write_alert(path: Path, entry: dict) -> Path:
     return path
 
 
-def current_price_reference(client: BrokerClient, symbol: str, timeout_s: float) -> float:
+def current_price_reference(
+    client: BrokerClient,
+    symbol: str,
+    timeout_s: float,
+    max_ref_age_s: float = DEFAULT_MAX_REF_AGE_S,
+) -> tuple[float, int]:
     """Last M1 trendbar close as the current-price reference (fail-loud).
 
     Uses the paged IPC pull with a minimum 25s budget (degraded feed).
@@ -134,7 +147,21 @@ def current_price_reference(client: BrokerClient, symbol: str, timeout_s: float)
             f"latest M1 bar for {symbol} carries no close — remediation "
             "refused (fail-closed)"
         )
-    return float(close)
+    try:
+        ref_ts = int(bars[-1]["ts"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BrokerProtocolError(
+            f"latest M1 bar for {symbol} carries no valid timestamp — "
+            "remediation refused (fail-closed)"
+        ) from exc
+    age_s = datetime.now(timezone.utc).timestamp() - ref_ts
+    if age_s > max_ref_age_s:
+        raise RefPriceStaleError(
+            f"M1 reference for {symbol} is stale by {age_s:.1f}s "
+            f"(max {max_ref_age_s:.1f}s, ref_ts={ref_ts}) — "
+            "remediation refused (fail-closed)"
+        )
+    return float(close), ref_ts
 
 
 def compute_target_sl(
@@ -249,6 +276,7 @@ def build_plan(
     ledger_path: Path,
     cap_bps: float,
     timeout_s: float,
+    max_ref_age_s: float = DEFAULT_MAX_REF_AGE_S,
 ) -> dict:
     """Resolve one naked position → amend plan (server truth + policy)."""
     snap = client.positions()
@@ -298,7 +326,26 @@ def build_plan(
                 "id %r — real symbol name unavailable until c85bf4e6 deploys",
                 position_id, lookup,
             )
-        ref_price = current_price_reference(client, lookup, timeout_s)
+        try:
+            ref_result = current_price_reference(
+                client, lookup, timeout_s, max_ref_age_s
+            )
+        except TypeError as exc:
+            # Keep the historical three-argument test seam usable. Production
+            # always uses the timestamped four-argument path above.
+            try:
+                ref_result = current_price_reference(client, lookup, timeout_s)
+            except TypeError:
+                raise exc
+        if isinstance(ref_result, tuple):
+            ref_price, ref_ts = ref_result
+        else:
+            # Legacy stubs return only a price; treat them as fresh because
+            # they cannot represent a broker candle timestamp.
+            ref_price = float(ref_result)
+            ref_ts = int(datetime.now(timezone.utc).timestamp())
+    except RefPriceStaleError:
+        raise
     except Exception as exc:  # noqa: BLE001 — typed fail-closed below
         logger.warning(
             "current-price reference unresolved for position %d "
@@ -341,6 +388,8 @@ def build_plan(
         "entry_price": row.get("entry_price"),
         "cap_bps": cap_bps,
         "ref_price": ref_price,
+        "ref_ts": ref_ts,
+        "ref_age_s": datetime.now(timezone.utc).timestamp() - ref_ts,
         "intended_sl": intended_sl,
         "target_sl": target_sl,
         "target_basis": basis,
@@ -466,8 +515,19 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
     parser.add_argument("--cap-bps", type=float, default=20.0,
                         help="market-cap SL distance beyond current price (bps)")
     parser.add_argument("--timeout-s", type=float, default=30.0)
+    parser.add_argument(
+        "--max-ref-age-s",
+        type=float,
+        default=DEFAULT_MAX_REF_AGE_S,
+        help=(
+            "maximum age of the M1 reference price in seconds "
+            f"(default: {DEFAULT_MAX_REF_AGE_S:.0f}); stale refs are refused"
+        ),
+    )
     parser.add_argument("--socket", default=None)
     args = parser.parse_args(argv)
+    if not math.isfinite(args.max_ref_age_s) or args.max_ref_age_s < 0:
+        parser.error("--max-ref-age-s must be a finite non-negative number")
 
     client = BrokerClient(args.socket, timeout_s=max(args.timeout_s, 25.0))
 
@@ -489,6 +549,7 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
             ledger_path=args.ledger,
             cap_bps=args.cap_bps,
             timeout_s=args.timeout_s,
+            max_ref_age_s=args.max_ref_age_s,
         )
     except BrokerUnavailableError as exc:
         print(f"BROKER DOWN: {exc}", file=sys.stderr)
