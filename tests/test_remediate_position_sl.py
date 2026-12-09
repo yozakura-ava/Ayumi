@@ -19,6 +19,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -33,9 +34,11 @@ import remediate_position_sl as rps  # noqa: E402
 class FakeBrokerClient:
     """In-process BrokerClient stand-in: canned position snapshots + bars."""
 
-    def __init__(self, snapshots: list[list[dict]], bars_close: float = 1.09593):
+    def __init__(self, snapshots: list[list[dict]], bars_close: float = 1.09593,
+                 bars_ts: int | None = None):
         self.snapshots = snapshots
         self.bars_close = bars_close
+        self.bars_ts = bars_ts or int(time.time())
         self.positions_calls = 0
         self.requests: list[tuple[str, dict]] = []
         self.trendbar_symbols: list[str] = []
@@ -48,7 +51,7 @@ class FakeBrokerClient:
     def fetch_trendbars(self, symbol, timeframe, start_ts, end_ts, timeout_s=None, max_pages=None):
         self.trendbar_symbols.append(symbol)
         assert (timeout_s or 0) >= 25.0, "degraded feed needs the >=25s budget"
-        return {"bars": [{"close": self.bars_close}]}
+        return {"bars": [{"ts": self.bars_ts, "close": self.bars_close}]}
 
     def request(self, method: str, params: dict) -> dict:
         self.requests.append((method, params))
@@ -136,6 +139,38 @@ def test_manual_mode_prints_plan_and_sends_nothing(tmp_path, monkeypatch) -> Non
     assert fake.requests == [], "manual mode must not touch the amend wire"
     assert '"action": "amend"' in out
     assert '"target_basis": "intended_still_protective"' in out
+
+
+def test_stale_reference_is_typed_refusal_without_plan_or_widening(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    stale = FakeBrokerClient([[sell_row(sl=None)]], bars_ts=1)
+    fallback_calls = 0
+    original_fallback = rps.compute_fallback_sl
+
+    def count_fallback(*args, **kwargs):
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return original_fallback(*args, **kwargs)
+
+    monkeypatch.setattr(rps, "compute_fallback_sl", count_fallback)
+    code, out = invoke(stale, base_argv(tmp_path, PROTECTIVE_LEDGER, None), monkeypatch)
+    assert code == 4
+    assert out == ""
+    assert "E_REF_PRICE_STALE" in capsys.readouterr().err
+    assert fallback_calls == 0
+    assert stale.requests == []
+
+
+def test_fresh_reference_plan_includes_timestamp_and_unchanged_target(tmp_path, monkeypatch) -> None:
+    fresh = FakeBrokerClient([[sell_row(sl=None)]])
+    code, out = invoke(fresh, base_argv(tmp_path, PROTECTIVE_LEDGER, None), monkeypatch)
+    assert code == 0, out
+    plan = json.loads(out[out.index("{"): out.rindex("}") + 1])
+    assert plan["ref_ts"] == fresh.bars_ts
+    assert plan["target_sl"] == pytest.approx(1.09693)
+    assert plan["fallback_sl"] is not None
+    assert fresh.requests == []
 
 
 def test_notify_mode_appends_alert_row_sends_nothing(tmp_path, monkeypatch) -> None:
