@@ -95,6 +95,7 @@ from .token_lifecycle import TokenLifecycle
 from .trade_logger import TradeLogger
 
 logger = logging.getLogger("ayumi.forward_test")
+PERIODIC_HEALTH_DIAGNOSTIC_INTERVAL_SEC = 60.0
 
 _DEFAULT_RECONNECT_DELAY_SEC = 5.0
 _DEFAULT_MAX_RECONNECT_DELAY_SEC = 120.0
@@ -2468,7 +2469,8 @@ class ForwardTestEngine:
 
     @staticmethod
     def evaluate_ladder_prearm(
-        *, reconcile_ok, seeded_count, dispatch_count, relocation_count
+        *, reconcile_ok, seeded_count, dispatch_count, relocation_count,
+        positions_read=None,
     ):
         """Card 8244b118 (far-TP gate C): evaluate pre-arm conditions.
 
@@ -2488,6 +2490,11 @@ class ForwardTestEngine:
         if not reconcile_ok:
             failed.append(
                 "reconcile_positions read failed (error/disconnect reply)"
+            )
+        elif positions_read is not EMPTY_POSITIONS and seeded_count == 0:
+            failed.append(
+                "broker positions returned but none were seeded "
+                "(fail closed; not a flat book)"
             )
         if seeded_count > 0 and (relocation_count < dispatch_count or (
             dispatch_count > 0 and relocation_count == 0
@@ -2521,6 +2528,7 @@ class ForwardTestEngine:
             seeded_count=getattr(self._health, "seeded_positions", 0),
             dispatch_count=getattr(self, "_ladder_session_dispatches", 0),
             relocation_count=getattr(self, "_ladder_session_relocations", 0),
+            positions_read=read,
         )
         if failed:
             self._ladder_session_disabled = True
@@ -2533,7 +2541,7 @@ class ForwardTestEngine:
             )
         else:
             self._ladder_session_disabled = False
-            if getattr(self._health, "seeded_positions", 0) == 0:
+            if read is EMPTY_POSITIONS:
                 logger.info(
                     "FAR-TP GATE C: flat book at startup — ladder variant %s "
                     "enabled for this session; per-trade gate A governs",
@@ -6000,18 +6008,17 @@ class ForwardTestEngine:
             indeterminate,
         )
         if getattr(self, "_ladder_session_disabled", False):
-            interval = getattr(self._config, "health_monitor_interval_sec", 60.0)
             logger.warning(
                 "[B5 Periodic] FAR-TP GATE C: ladder variant DISABLED for this "
-                "session (repeated every %.0fs health interval)",
-                interval,
+                "session (repeated every %.0fs diagnostic interval)",
+                PERIODIC_HEALTH_DIAGNOSTIC_INTERVAL_SEC,
             )
         return ticks
 
     def _health_monitor_loop(self):
         # B5: Periodic diagnostic tracking
         _last_diagnostic_log = time.monotonic()
-        _diagnostic_interval = 60.0
+        _diagnostic_interval = PERIODIC_HEALTH_DIAGNOSTIC_INTERVAL_SEC
 
         while not self._stop_health_monitor.wait(self._config.health_monitor_interval_sec):
             try:

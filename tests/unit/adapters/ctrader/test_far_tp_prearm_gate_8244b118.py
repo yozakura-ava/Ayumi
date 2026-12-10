@@ -136,6 +136,18 @@ def test_reconcile_error_disables(caplog):
     assert "reconcile_positions read failed" in caplog.text
 
 
+def test_nonempty_broker_read_with_zero_seeded_disables(caplog):
+    """Broker positions are not a flat book when seeding returned none."""
+    feed = make_feed([[_row()]])
+    eng = make_engine(feed, seeded=0)
+    with caplog.at_level(logging.ERROR):
+        eng._run_ladder_prearm_smoke()
+    assert eng._ladder_session_disabled is True
+    assert eng._ladder is None
+    assert "positions returned but none were seeded" in caplog.text
+    assert "flat book at startup" not in caplog.text
+
+
 def test_zero_seeded_positions_enables_flat_book(caplog):
     """Successful-but-empty book is flat and leaves the variant enabled."""
     feed = make_feed([[]])
@@ -144,6 +156,17 @@ def test_zero_seeded_positions_enables_flat_book(caplog):
         eng._run_ladder_prearm_smoke()
     assert eng._ladder_session_disabled is False
     assert eng._ladder is not None
+    assert "flat book at startup" in caplog.text
+    assert "per-trade gate A governs" in caplog.text
+
+
+def test_typed_empty_read_is_flat_even_if_seed_counter_nonzero(caplog):
+    """The broker's typed empty answer, not the seed counter, defines flatness."""
+    feed = make_feed([[]])
+    eng = make_engine(feed, seeded=1)
+    with caplog.at_level(logging.INFO):
+        eng._run_ladder_prearm_smoke()
+    assert eng._ladder_session_disabled is False
     assert "flat book at startup" in caplog.text
     assert "per-trade gate A governs" in caplog.text
 
@@ -236,7 +259,7 @@ def test_disabled_state_repeats_in_periodic_health(caplog):
     with caplog.at_level(logging.INFO):
         eng._emit_periodic_health()
     assert "[B5 Periodic] FAR-TP GATE C" in caplog.text
-    assert "repeated every 45s health interval" in caplog.text
+    assert "repeated every 60s diagnostic interval" in caplog.text
 
 
 def test_enabled_state_has_no_periodic_disable_warning(caplog):
