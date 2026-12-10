@@ -95,6 +95,7 @@ from .token_lifecycle import TokenLifecycle
 from .trade_logger import TradeLogger
 
 logger = logging.getLogger("ayumi.forward_test")
+PERIODIC_HEALTH_DIAGNOSTIC_INTERVAL_SEC = 60.0
 
 _DEFAULT_RECONNECT_DELAY_SEC = 5.0
 _DEFAULT_MAX_RECONNECT_DELAY_SEC = 120.0
@@ -2468,18 +2469,21 @@ class ForwardTestEngine:
 
     @staticmethod
     def evaluate_ladder_prearm(
-        *, reconcile_ok, seeded_count, dispatch_count, relocation_count
+        *, reconcile_ok, seeded_count, dispatch_count, relocation_count,
+        positions_read=None,
     ):
         """Card 8244b118 (far-TP gate C): evaluate pre-arm conditions.
 
         ALL must hold for the ladder variant to run this session:
           1. reconcile_positions read succeeded (non-error; a disconnect
              reply or IPC exception is NOT a success — card d27e80e2).
-          2. at least one tracked position seeded at startup.
-          3. 'ladder entry TP relocated' wire evidence exists for ALL
+          2. when positions were seeded, 'ladder entry TP relocated' wire
+             evidence exists for ALL
              current-session variant-lane dispatches (a resumed/re-started
              session that dispatched without relocation evidence must not
              arm the ladder).
+             A successful reconcile with zero seeded positions is a flat book,
+             not a failed smoke.
         Returns the list of failed-condition descriptions (empty = PASS).
         """
         failed = []
@@ -2487,13 +2491,14 @@ class ForwardTestEngine:
             failed.append(
                 "reconcile_positions read failed (error/disconnect reply)"
             )
-        if seeded_count < 1:
+        elif positions_read is not EMPTY_POSITIONS and seeded_count == 0:
             failed.append(
-                "no tracked positions seeded at startup"
+                "broker positions returned but none were seeded "
+                "(fail closed; not a flat book)"
             )
-        if relocation_count < dispatch_count or (
+        if seeded_count > 0 and (relocation_count < dispatch_count or (
             dispatch_count > 0 and relocation_count == 0
-        ):
+        )):
             failed.append(
                 "missing 'ladder entry TP relocated' wire evidence for "
                 f"current-session dispatches "
@@ -2523,6 +2528,7 @@ class ForwardTestEngine:
             seeded_count=getattr(self._health, "seeded_positions", 0),
             dispatch_count=getattr(self, "_ladder_session_dispatches", 0),
             relocation_count=getattr(self, "_ladder_session_relocations", 0),
+            positions_read=read,
         )
         if failed:
             self._ladder_session_disabled = True
@@ -2535,11 +2541,18 @@ class ForwardTestEngine:
             )
         else:
             self._ladder_session_disabled = False
-            logger.info(
-                "far-TP gate C: pre-arm smoke PASSED — ladder variant %s "
-                "enabled for this session",
-                self._config.ladder_variant,
-            )
+            if read is EMPTY_POSITIONS:
+                logger.info(
+                    "FAR-TP GATE C: flat book at startup — ladder variant %s "
+                    "enabled for this session; per-trade gate A governs",
+                    self._config.ladder_variant,
+                )
+            else:
+                logger.info(
+                    "far-TP gate C: pre-arm smoke PASSED — ladder variant %s "
+                    "enabled for this session",
+                    self._config.ladder_variant,
+                )
 
     def _live_entry_tp(self, signal):
         """Card 5ffe2472 C3: entry inline TP level (NEW entries only).
@@ -5994,12 +6007,18 @@ class ForwardTestEngine:
             rejected,
             indeterminate,
         )
+        if getattr(self, "_ladder_session_disabled", False):
+            logger.warning(
+                "[B5 Periodic] FAR-TP GATE C: ladder variant DISABLED for this "
+                "session (repeated every %.0fs diagnostic interval)",
+                PERIODIC_HEALTH_DIAGNOSTIC_INTERVAL_SEC,
+            )
         return ticks
 
     def _health_monitor_loop(self):
         # B5: Periodic diagnostic tracking
         _last_diagnostic_log = time.monotonic()
-        _diagnostic_interval = 60.0
+        _diagnostic_interval = PERIODIC_HEALTH_DIAGNOSTIC_INTERVAL_SEC
 
         while not self._stop_health_monitor.wait(self._config.health_monitor_interval_sec):
             try:

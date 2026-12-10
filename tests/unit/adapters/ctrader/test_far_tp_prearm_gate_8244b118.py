@@ -77,7 +77,16 @@ def make_engine(feed, seeded=1, controller=None):
     eng = ForwardTestEngine.__new__(ForwardTestEngine)
     eng._lock = MagicMock()
     eng._market_feed = feed
-    eng._health = SimpleNamespace(seeded_positions=seeded)
+    eng._health = SimpleNamespace(
+        seeded_positions=seeded,
+        ticks_received=0,
+        bars_built=0,
+        signals_generated=0,
+        signals_traded=0,
+        evaluation_errors=0,
+        signals_rejected=0,
+        signals_indeterminate=0,
+    )
     eng._ladder = controller or LadderController(L2_DEFAULT_CONFIG, None, None)
     eng._config = SimpleNamespace(ladder_variant="L2")
     eng._ladder_session_dispatches = 0
@@ -127,15 +136,39 @@ def test_reconcile_error_disables(caplog):
     assert "reconcile_positions read failed" in caplog.text
 
 
-def test_zero_seeded_positions_disables(caplog):
-    """Successful-but-empty book → condition 2 fails → DISABLED."""
-    feed = make_feed([[]])
+def test_nonempty_broker_read_with_zero_seeded_disables(caplog):
+    """Broker positions are not a flat book when seeding returned none."""
+    feed = make_feed([[_row()]])
     eng = make_engine(feed, seeded=0)
     with caplog.at_level(logging.ERROR):
         eng._run_ladder_prearm_smoke()
     assert eng._ladder_session_disabled is True
     assert eng._ladder is None
-    assert "no tracked positions seeded" in caplog.text
+    assert "positions returned but none were seeded" in caplog.text
+    assert "flat book at startup" not in caplog.text
+
+
+def test_zero_seeded_positions_enables_flat_book(caplog):
+    """Successful-but-empty book is flat and leaves the variant enabled."""
+    feed = make_feed([[]])
+    eng = make_engine(feed, seeded=0)
+    with caplog.at_level(logging.INFO):
+        eng._run_ladder_prearm_smoke()
+    assert eng._ladder_session_disabled is False
+    assert eng._ladder is not None
+    assert "flat book at startup" in caplog.text
+    assert "per-trade gate A governs" in caplog.text
+
+
+def test_typed_empty_read_is_flat_even_if_seed_counter_nonzero(caplog):
+    """The broker's typed empty answer, not the seed counter, defines flatness."""
+    feed = make_feed([[]])
+    eng = make_engine(feed, seeded=1)
+    with caplog.at_level(logging.INFO):
+        eng._run_ladder_prearm_smoke()
+    assert eng._ladder_session_disabled is False
+    assert "flat book at startup" in caplog.text
+    assert "per-trade gate A governs" in caplog.text
 
 
 def test_missing_relocation_evidence_disables(caplog):
@@ -167,14 +200,14 @@ def test_disconnect_reply_is_not_a_success(caplog):
 def test_all_conditions_named_together():
     """Every unmet condition appears in one loud verdict."""
     feed = make_feed(error=RuntimeError("down"))
-    eng = make_engine(feed, seeded=0)
+    eng = make_engine(feed, seeded=1)
     eng._ladder_session_dispatches = 1
     eng._ladder_session_relocations = 0
     failed = eng.evaluate_ladder_prearm(
-        reconcile_ok=False, seeded_count=0,
+        reconcile_ok=False, seeded_count=1,
         dispatch_count=1, relocation_count=0,
     )
-    assert len(failed) == 3
+    assert len(failed) == 2
 
 
 def test_disabled_session_variant_is_fully_inert():
@@ -215,3 +248,26 @@ def test_wire_evidence_counters_track_relocation():
     eng._live_entry_tp(bad)
     assert eng._ladder_session_dispatches == 2
     assert eng._ladder_session_relocations == 1
+
+
+def test_disabled_state_repeats_in_periodic_health(caplog):
+    """A disabled gate-C state is visible in every B5 health cycle."""
+    feed = make_feed(error=RuntimeError("down"))
+    eng = make_engine(feed, seeded=1)
+    eng._config.health_monitor_interval_sec = 45
+    eng._run_ladder_prearm_smoke()
+    with caplog.at_level(logging.INFO):
+        eng._emit_periodic_health()
+    assert "[B5 Periodic] FAR-TP GATE C" in caplog.text
+    assert "repeated every 60s diagnostic interval" in caplog.text
+
+
+def test_enabled_state_has_no_periodic_disable_warning(caplog):
+    """An enabled gate-C state does not emit the repeated disable warning."""
+    eng = make_engine(make_feed([[]]), seeded=0)
+    eng._config.health_monitor_interval_sec = 45
+    eng._run_ladder_prearm_smoke()
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        eng._emit_periodic_health()
+    assert "FAR-TP GATE C" not in caplog.text
