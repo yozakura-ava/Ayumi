@@ -75,6 +75,11 @@ _DEFAULT_ACCOUNT_TIMEOUT_S = 8.0
 #: owner never imports the OpenAPI SDK at module load.
 _TRENDBARS_PERIODS = ("M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1")
 
+#: Minimum gap between two "positions push skipped" warnings (card 6b0887e3).
+#: A full query lane skips every push tick (5 s by default), so one line per
+#: outage stretch shows the skip without flooding the journal.
+_POSITIONS_PUSH_SKIP_WARN_INTERVAL_S = 60.0
+
 
 class _Timer:
     """One scheduled job on the supervisor loop."""
@@ -199,6 +204,8 @@ class BrokerSessionOwner:
         # Timer-triggered positions reads are dispatched by the IPC query lane;
         # the supervisor only schedules work and drains the resulting event.
         self.positions_push_dispatch_cb: Callable[["BrokerSessionOwner"], bool] | None = None
+        # Monotonic time of the last lane-full push-skip warning (rate-limited).
+        self._positions_push_skip_warned_at: float = float("-inf")
         self._order_api_lock = threading.Lock()
         self._amend_inflight: set[int] = set()
         self._amend_inflight_lock = threading.Lock()
@@ -1492,7 +1499,16 @@ class BrokerSessionOwner:
         if self.positions_push_dispatch_cb is not None:
             if self.positions_push_dispatch_cb(self):
                 return
-            # A full query lane is fail-loud; the next periodic push catches up.
+            # A full query lane is fail-loud (rate-limited to one warning per
+            # interval); the next periodic push catches up.
+            now = self._clock()
+            if now - self._positions_push_skip_warned_at >= _POSITIONS_PUSH_SKIP_WARN_INTERVAL_S:
+                self._positions_push_skip_warned_at = now
+                logger.warning(
+                    "positions push skipped for account %d: IPC query lane full; "
+                    "the next periodic push catches up",
+                    self._account_id,
+                )
             return
         logger.error("positions push dispatcher is not wired; skipping push")
 

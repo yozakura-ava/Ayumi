@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 import threading
@@ -11,7 +12,11 @@ from types import SimpleNamespace
 
 from ctrader_broker.client import BrokerClient
 from ctrader_broker.ipc import BrokerIPCServer
-from ctrader_broker.session_owner import BrokerSessionOwner, _Timer
+from ctrader_broker.session_owner import (
+    _POSITIONS_PUSH_SKIP_WARN_INTERVAL_S,
+    BrokerSessionOwner,
+    _Timer,
+)
 
 
 def test_slow_positions_does_not_starve_subscribe_or_ping() -> None:
@@ -457,6 +462,27 @@ def test_positions_push_fire_due_refused_gate_publishes_nothing_then_catches_up(
     assert published[-1]["positions"]
     assert threads and threads[0].startswith("broker-ipc-query")
     server.close()
+
+
+def test_positions_push_lane_full_warns_once_per_interval(caplog) -> None:
+    """A full query lane is fail-loud, but one warning per interval per account."""
+    now = [100.0]
+    owner = object.__new__(BrokerSessionOwner)
+    owner._account_id = 7
+    owner._clock = lambda: now[0]
+    owner._positions_push_skip_warned_at = float("-inf")
+    owner._hub = SimpleNamespace(subscriber_count=lambda *a, **k: 1)
+    owner.positions_push_dispatch_cb = lambda _owner: False
+    with caplog.at_level(logging.WARNING, logger="ayumi.broker.owner"):
+        owner._positions_push_job()
+        owner._positions_push_job()
+        warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        now[0] += _POSITIONS_PUSH_SKIP_WARN_INTERVAL_S
+        owner._positions_push_job()
+    after = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warned) == 1, f"first skip warns, immediate second is suppressed: {warned!r}"
+    assert "query lane full" in warned[0] and "catches up" in warned[0]
+    assert len(after) == 2, f"a skip after the interval warns again: {after!r}"
 
 
 def test_concurrent_amend_send_query_creates_one_api_and_keeps_verdicts() -> None:
