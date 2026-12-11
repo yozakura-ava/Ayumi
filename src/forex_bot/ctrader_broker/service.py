@@ -264,17 +264,50 @@ def build_components(config: BrokerConfig) -> Components:
         else _parse_symbol_id_map(os.environ.get(SYMBOL_ID_MAP_ENV))
     )
     def positions_fn(session: Any, account_id: int, *, timeout: float):
-        # Use the order API's per-symbol cache: the same lotSize source that
-        # multiplies lots on send is the divisor on the read boundary.
-        try:
-            session.prefetch_order_catalog()
-        except Exception as exc:  # live fail-closed path
-            logger.warning("positions: order catalog unavailable: %s", exc)
-        order_api = getattr(session, "_order_api", None)
-        lot_sizes = dict(getattr(order_api, "_symbol_lots", {}) or {})
+        # Use the order API's warmed per-symbol cache: the same lotSize source
+        # that multiplies lots on send is the divisor on the read boundary.
+        # A Condition on the API's lock makes the exceptional cold fill
+        # single-flight without adding a lock that could invert with it.
+        order_api = session._get_order_api()
+        with order_api._lock:
+            lot_sizes = dict(order_api._symbol_lots)
+            symbol_ids = dict(order_api._symbol_ids)
+        symbol_catalog = {
+            int(symbol_id): (name, lot_sizes.get(int(symbol_id), 0))
+            for name, symbol_id in symbol_ids.items()
+        }
+        resolve_condition = threading.Condition(order_api._lock)
+        resolving = False
+        attempted: set[int] = set()
         def lookup(symbol_id: int) -> int:
-            return lot_sizes.get(int(symbol_id), 0)
-        kwargs = {"timeout": timeout, "lot_size_lookup": lookup}
+            nonlocal resolving
+            key = int(symbol_id)
+            with resolve_condition:
+                if key in attempted:
+                    return 0
+                lot = order_api._symbol_lots.get(key)
+                if lot:
+                    return lot
+                while resolving:
+                    resolve_condition.wait()
+                    lot = order_api._symbol_lots.get(key)
+                    if lot:
+                        return lot
+                resolving = True
+                attempted.add(key)
+            try:
+                order_api._ensure_symbol_lots(symbol_id=key)
+            finally:
+                with resolve_condition:
+                    resolving = False
+                    resolve_condition.notify_all()
+            with order_api._lock:
+                return int(order_api._symbol_lots.get(key, 0) or 0)
+        kwargs = {
+            "timeout": timeout,
+            "lot_size_lookup": lookup,
+            "symbol_catalog": symbol_catalog,
+        }
         if symbol_id_map is not None:
             kwargs["symbol_id_map"] = symbol_id_map
         return get_open_positions(session, account_id, **kwargs)

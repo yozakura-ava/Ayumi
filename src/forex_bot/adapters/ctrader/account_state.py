@@ -278,6 +278,7 @@ def get_open_positions(
     timeout: float = _DEFAULT_TIMEOUT_SEC,
     symbol_id_map: dict[int, tuple[str, int]] | None = None,
     lot_size_lookup: Callable[[int], int] | None = None,
+    symbol_catalog: dict[int, tuple[str, int]] | None = None,
 ) -> list[Position]:
     """Query open positions via ``ProtoOAReconcileReq``.
 
@@ -327,27 +328,26 @@ def get_open_positions(
     # lotSize (proto authority — same model as broker_order_state, card
     # 0b27abc1 r3 / 0c3fb6b0), NOT the universal hard-coded /100_000 scale,
     # and symbol names require the SymbolsList round-trip (reconcile
-    # carries only numeric symbolIds). Best-effort: a catalog failure
-    # warns loudly and falls back to the legacy divisor/placeholder so the
-    # fail-closed positions read never degrades into a hard error.
-    symbol_catalog: dict[int, tuple[str, int]] | None = None
-    try:
-        symbol_catalog = _fetch_symbol_catalog(
-            client,
-            ctid_trader_account_id,
-            timeout=timeout,
-            extra_ids=_extract_position_symbol_ids(response, Protobuf=Protobuf),
-        )
-    except Exception as exc:
-        logger.warning(
-            "get_open_positions: symbol catalog unresolved (account=%d): %s "
-            "— falling back to legacy /%d volume scale and SYMBOL_<id> "
-            "placeholders (card d6f9384d)",
-            ctid_trader_account_id,
-            exc,
-            _CONTRACT_SIZE,
-        )
-        symbol_catalog = None
+    # carries only numeric symbolIds). A caller may provide the already-warm
+    # catalog to keep this read free of upstream I/O.
+    if symbol_catalog is None:
+        try:
+            symbol_catalog = _fetch_symbol_catalog(
+                client,
+                ctid_trader_account_id,
+                timeout=timeout,
+                extra_ids=_extract_position_symbol_ids(response, Protobuf=Protobuf),
+            )
+        except Exception as exc:
+            logger.warning(
+                "get_open_positions: symbol catalog unresolved (account=%d): %s "
+                "— falling back to legacy /%d volume scale and SYMBOL_<id> "
+                "placeholders (card d6f9384d)",
+                ctid_trader_account_id,
+                exc,
+                _CONTRACT_SIZE,
+            )
+            symbol_catalog = None
 
     # Card a1407a58: bounded per-symbol repair. When the catalog cannot
     # prove a symbolId (lotSize omitted by the demo server even on the
@@ -949,8 +949,8 @@ def _parse_one_position(
         contract_size = lot_size_lookup(raw_symbol_id) if raw_symbol_id is not None else None
         volume_lots_proven = bool(contract_size and contract_size > 0)
     else:
-        # Keep the legacy numeric projection for compatibility, but the
-        # explicit provenance marker makes it unusable for trust decisions.
+        # Preserve the compatibility projection; reconcile_positions rejects
+        # the unproven marker before any downstream consumer sees it.
         contract_size = _CONTRACT_SIZE
     if (
         catalog_entry is not None

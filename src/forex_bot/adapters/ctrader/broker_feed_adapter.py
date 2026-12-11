@@ -1455,8 +1455,11 @@ class BrokerSpotFeed:
             if unproven_volume:
                 logger.warning(
                     "BrokerSpotFeed.reconcile_positions: position %s has "
-                    "unproven volume; preserving typed UNKNOWN row",
+                    "unproven volume; fail-closed UNKNOWN",
                     row.get("position_id"),
+                )
+                raise ValueError(
+                    f"position {row.get('position_id')} has unproven volume"
                 )
             # The IPC payload carries RAW STRING values (session_owner's
             # _position_to_dict str()ifies Decimals: "0.71", "160.791", …).
