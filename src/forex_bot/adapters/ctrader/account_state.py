@@ -955,7 +955,7 @@ def _parse_one_position(
         )
     volume_lots = (
         Decimal(int(raw_volume)) / Decimal(contract_size)
-        if volume_lots_proven else None
+        if volume_lots_proven and contract_size is not None else None
     )
 
     entry_price_raw = getattr(raw, "price", 0) or 0

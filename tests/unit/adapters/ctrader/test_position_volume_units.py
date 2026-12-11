@@ -1,5 +1,7 @@
 """Card B: broker position wire units have one read-side lots boundary."""
 
+from __future__ import annotations
+
 from decimal import Decimal
 from types import SimpleNamespace
 
