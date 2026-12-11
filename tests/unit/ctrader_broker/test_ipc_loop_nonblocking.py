@@ -360,7 +360,9 @@ def test_positions_push_fire_due_refused_gate_publishes_nothing_then_catches_up(
     published: list[dict | None] = []
     threads: list[str] = []
     owner = object.__new__(BrokerSessionOwner)
-    owner._halted = False; owner._clock = time.monotonic; owner._account_id = 7
+    owner._halted = False
+    owner._clock = time.monotonic
+    owner._account_id = 7
     owner._hub = SimpleNamespace(subscriber_count=lambda *a, **k: 1,
                                  fanout=lambda *a, **k: published.append(a[1]))
     owner._event_queue = __import__("queue").Queue()
