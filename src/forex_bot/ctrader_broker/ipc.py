@@ -320,7 +320,7 @@ class BrokerIPCServer:
             finally:
                 if entered:
                     self._session_gate.leave()
-                owner._enqueue_event(lambda snap=snap: owner._publish_positions_push(snap))
+                    owner._enqueue_event(lambda snap=snap: owner._publish_positions_push(snap))
                 self._query_slots.release()
         self._query_workers.submit(run)
         return True

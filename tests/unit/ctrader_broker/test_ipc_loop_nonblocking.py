@@ -10,6 +10,9 @@ from pathlib import Path
 
 from ctrader_broker.client import BrokerClient
 from ctrader_broker.ipc import BrokerIPCServer
+from ctrader_broker.config import BrokerConfig
+from ctrader_broker.session_owner import BrokerSessionOwner, _Timer
+from types import SimpleNamespace
 
 
 def test_slow_positions_does_not_starve_subscribe_or_ping() -> None:
@@ -332,45 +335,61 @@ def test_concurrent_pooled_requests_have_exact_thread_safe_counters() -> None:
 
 
 def test_lifecycle_timer_never_waits_on_gate_and_defers_mutation() -> None:
+    """The real owner timer path uses a try-only transition (no supervisor wait)."""
     from ctrader_broker.ipc import _SessionGate
-
     gate = _SessionGate()
     mutated: list[str] = []
     assert gate.try_enter()
+    owner = object.__new__(BrokerSessionOwner)
+    owner._halted = False
+    owner._clock = time.monotonic
+    owner._timers = [_Timer("connect", 0, lambda: mutated.append("connected"), interval_s=1)]
+    owner.lifecycle_gate_cb = lambda **kw: gate.try_transition()
     started = time.monotonic()
-    assert gate.try_transition() is None
+    owner.fire_due()
     assert time.monotonic() - started < 0.05
     assert not mutated
     gate.leave()
-    transition = gate.try_transition()
-    assert transition is not None
-    with transition:
-        mutated.append("connected")
+    owner._timers[0].next_due = 0
+    owner.fire_due()
     assert mutated == ["connected"]
 
 
-def test_positions_push_uses_query_lane_and_skips_when_full() -> None:
-    owner = type("Owner", (), {})()
-    owner._enqueue_event = lambda event: event()
-    owner._publish_positions_push = lambda snap: None
-    owner_threads: list[str] = []
-    def snapshot():
-        owner_threads.append(threading.current_thread().name)
-        return {"positions": []}
-    owner.positions_snapshot = snapshot
+def test_positions_push_fire_due_refused_gate_publishes_nothing_then_catches_up() -> None:
+    """A held lifecycle transition cannot become a false disconnected event."""
     server = BrokerIPCServer(Path(tempfile.gettempdir()) / f"ayumi-push-{os.getpid()}.sock", lambda *args: {})
-    assert server.schedule_positions_push(owner)
-    for _ in range(8):
-        assert server._query_slots.acquire(blocking=False)
-    assert not server.schedule_positions_push(owner)
-    for _ in range(8):
-        server._query_slots.release()
-    deadline = time.monotonic() + 1.0
-    while not owner_threads and time.monotonic() < deadline:
-        time.sleep(0.01)
-    server._query_workers.shutdown(wait=True)
-    server._protective_workers.shutdown(wait=True)
-    assert owner_threads and owner_threads[0].startswith("broker-ipc-query")
+    published: list[dict | None] = []
+    threads: list[str] = []
+    owner = object.__new__(BrokerSessionOwner)
+    owner._halted = False; owner._clock = time.monotonic; owner._account_id = 7
+    owner._hub = SimpleNamespace(subscriber_count=lambda *a, **k: 1,
+                                 fanout=lambda *a, **k: published.append(a[1]))
+    owner._event_queue = __import__("queue").Queue()
+    owner._timers = [_Timer("positions-push", 0, owner._positions_push_job, interval_s=0.01)]
+    owner.positions_push_dispatch_cb = server.schedule_positions_push
+    def snap():
+        threads.append(threading.current_thread().name); return {"positions": [{"symbol": "EURUSD"}]}
+    owner.positions_snapshot = snap
+    owner._publish_positions_push = lambda value: published.append(value)
+    owner.lifecycle_gate_cb = server.lifecycle_transition
+    held = server.lifecycle_transition()
+    held.__enter__()
+    assert held is not None
+    try:
+        owner.fire_due()
+        time.sleep(0.05)
+        owner.drain_events()
+        assert published == []
+    finally:
+        held.__exit__(None, None, None)
+    owner._timers[0].next_due = 0
+    owner.fire_due()
+    deadline = time.monotonic() + 1
+    while not published and time.monotonic() < deadline:
+        owner.drain_events(); time.sleep(0.01)
+    assert published and published[-1]["positions"]
+    assert threads and threads[0].startswith("broker-ipc-query")
+    server.close()
 
 
 def test_concurrent_amend_send_query_creates_one_api_and_keeps_verdicts() -> None:
@@ -453,3 +472,19 @@ def test_completed_queue_is_total_lane_capacity_and_drains_on_close() -> None:
     assert server._completed.empty()
     server._query_workers.shutdown(wait=True)
     server._protective_workers.shutdown(wait=True)
+
+
+def test_amend_send_order_and_query_keep_request_correlations() -> None:
+    replies = {}
+    lock = threading.Lock()
+    def dispatch(method, params, client_id=0):
+        result = {"method": method, "request": params["request"]}
+        with lock:
+            replies[params["request"]] = result
+        return result
+    with _running_server(dispatch) as (_server, path):
+        calls = [("amend-position", "amend"), ("send-order", "order"), ("positions", "query")]
+        threads = [threading.Thread(target=lambda m=m, r=r: _request(path, m, {"request": r})) for m, r in calls]
+        for thread in threads: thread.start()
+        for thread in threads: thread.join(2)
+    assert replies == {r: {"method": m, "request": r} for m, r in calls}

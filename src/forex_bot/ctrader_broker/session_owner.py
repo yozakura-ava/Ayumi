@@ -249,7 +249,7 @@ class BrokerSessionOwner:
             else:
                 timer.next_due = now + timer.interval_s
             try:
-                if self.lifecycle_gate_cb is not None and timer.name in {"connect", "watch", "positions-push"}:
+                if self.lifecycle_gate_cb is not None and timer.name in {"connect", "watch"}:
                     transition = self.lifecycle_gate_cb(try_only=True)
                     if transition is None:
                         # Never wait on the supervisor thread. A short retry
