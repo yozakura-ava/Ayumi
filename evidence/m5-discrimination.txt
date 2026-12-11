@@ -1,4 +1,0 @@
-Round-4 discrimination (2026-12-11 UTC):
-- 27090899: pre-change orchestrator evidence recorded 8 cold concurrent reads -> 8 catalog fetches; no round-4 tests existed.
-- new tip: test_position_volume_units.py: 9 passed, including wiring, warm no-fetch, cold single-flight (8 reads/1 fetch), and unresolved lot marked unproven.
-- main wiring baseline: test_positions_snapshot_scaling.py passed (orchestrator evidence ava-r3-orchestrator-check.txt); new tip: 3 passed.

@@ -160,19 +160,40 @@ class TestProductionWiring:
             token_check_interval_s=3600.0,
         )
 
-        # Without the a1407a58 env hook: the seam is THE adapter itself.
+        # Without the a1407a58 env hook: the seam must CALL THE adapter,
+        # not merely retain a reference to it.
         monkeypatch.delenv("AYUMI_SYMBOL_ID_MAP", raising=False)
+        calls = []
+
+        def spy_get_open_positions(session, account_id, **kwargs):
+            calls.append((session, account_id, kwargs))
+            return []
+
+        monkeypatch.setattr(service, "get_open_positions", spy_get_open_positions)
         comps = service.build_components(config)
         assert callable(comps.positions_fn)
-        assert comps.positions_fn.__globals__["get_open_positions"] is get_open_positions
+        import threading
+        api = SimpleNamespace(
+            _lock=threading.RLock(),
+            _symbol_lots={12345: 1},
+            _symbol_ids={"EURUSD": 12345},
+        )
+        session = SimpleNamespace(_get_order_api=lambda: api)
+        comps.positions_fn(session, ACCT_SLOT_A, timeout=1)
+        assert calls[-1][0] is session
+        assert calls[-1][1] == ACCT_SLOT_A
+        assert calls[-1][2]["lot_size_lookup"]
+        assert calls[-1][2]["symbol_catalog"] == {12345: ("EURUSD", 1)}
+        assert "symbol_id_map" not in calls[-1][2]
 
-        # With the hook: a partial of THE adapter carrying the parsed
+        # With the hook, the real adapter call must carry the parsed
         # symbol_id_map plumbing (r1 design — applied only after catalog
         # + bounded retry miss, loud-logged in the adapter).
         monkeypatch.setenv("AYUMI_SYMBOL_ID_MAP", "12345:EURUSD:1")
         comps = service.build_components(config)
         assert callable(comps.positions_fn)
-        assert comps.positions_fn.__globals__["get_open_positions"] is get_open_positions
+        comps.positions_fn(session, ACCT_SLOT_A, timeout=1)
+        assert calls[-1][2]["symbol_id_map"] == {12345: ("EURUSD", 1)}
 
 
 class TestSnapshotScaling:

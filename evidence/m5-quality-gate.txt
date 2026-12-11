@@ -1,4 +1,0 @@
-Section 5 quality gate:
-python3 -m py_compile src/forex_bot/adapters/ctrader/account_state.py src/forex_bot/ctrader_broker/service.py tests/unit/adapters/ctrader/test_position_volume_units.py tests/unit/ctrader_broker/test_positions_snapshot_scaling.py
- git diff --check
-Both passed.
