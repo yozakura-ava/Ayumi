@@ -382,18 +382,25 @@ def test_concurrent_pooled_requests_have_exact_thread_safe_counters() -> None:
     with _running_server(dispatch) as (server, path):
         def request(method):
             try:
-                _request(path, method)
+                _request(path, method, timeout=10.0)
             except BaseException as exc:
                 errors.append(exc)
-        threads = [threading.Thread(target=request, args=("positions",)) for _ in range(count)]
-        threads += [threading.Thread(target=request, args=("account",)) for _ in range(count)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(3.0)
-        deadline = time.monotonic() + 1.0
-        while server.stats()["requests_served"] < 2 * count and time.monotonic() < deadline:
-            time.sleep(0.01)
+        # The listener accepts ONE connection per loop turn behind a backlog
+        # of 8 (ipc.py start(): listen(8)); a tenth un-accepted connect fails
+        # with EAGAIN. So the 16 clients go as two waves of 8, the second
+        # starting only once the first was answered - never one burst.
+        groups = [
+            [threading.Thread(target=request, args=(method,)) for _ in range(count)]
+            for method in ("positions", "account")
+        ]
+        for group in groups:
+            for thread in group:
+                thread.start()
+            for thread in group:
+                thread.join(3.0)
+            assert not any(thread.is_alive() for thread in group), "a pooled client did not return"
+        # Each counter is bumped before its reply is written, so the counters
+        # are final once every client has returned: nothing left to poll for.
         stats = server.stats()
         assert stats["requests_served"] == 2 * count
         assert stats["errors_served"] == count
