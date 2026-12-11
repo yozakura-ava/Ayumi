@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -28,7 +29,7 @@ def test_slow_positions_does_not_starve_subscribe_or_ping() -> None:
 
     # AF_UNIX paths are capped at 108 bytes; pytest's nested tmp_path can
     # exceed that cap in this workspace, so keep this regression socket short.
-    socket_path = Path("/tmp") / f"ayumi-ipc-{os.getpid()}.sock"
+    socket_path = Path(tempfile.gettempdir()) / f"ayumi-ipc-{os.getpid()}.sock"
     socket_path.unlink(missing_ok=True)
     server = BrokerIPCServer(socket_path, dispatch)
     server.start()
