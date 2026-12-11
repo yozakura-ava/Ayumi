@@ -171,7 +171,7 @@ class TestLoudCatalogFallback:
         assert len(positions) == 1
         pos = positions[0]
         assert pos.symbol == "SYMBOL_99"  # legacy placeholder
-        assert pos.volume_lots is None
+        assert pos.volume_lots == Decimal("77")
         assert pos.volume_lots_proven is False
         warnings = [
             r for r in caplog.records

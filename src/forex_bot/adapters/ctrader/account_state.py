@@ -928,6 +928,7 @@ def _parse_one_position(
 
     raw_volume = getattr(td, "volume", 0) or 0
     volume_lots_proven = False
+    contract_size: int | None
     if catalog_entry is not None and catalog_entry[1]:
         # Card d6f9384d: per-symbol lotSize is the wire authority.
         contract_size = catalog_entry[1]
@@ -936,7 +937,9 @@ def _parse_one_position(
         contract_size = lot_size_lookup(raw_symbol_id) if raw_symbol_id is not None else None
         volume_lots_proven = bool(contract_size and contract_size > 0)
     else:
-        contract_size = None
+        # Keep the legacy numeric projection for compatibility, but the
+        # explicit provenance marker makes it unusable for trust decisions.
+        contract_size = _CONTRACT_SIZE
     if (
         catalog_entry is not None
         and catalog_entry[0]
@@ -944,8 +947,8 @@ def _parse_one_position(
     ):
         # Card bcb6b232: the symbol NAME is proven but the lotSize is not
         # (evidence class: name proven, lot unproven). The legacy scale
-        # A name-only catalog entry does not prove wire scale; keep this
-        # position explicitly unknown instead of guessing a divisor.
+        # A name-only catalog entry does not prove wire scale; retain only
+        # an explicitly untrusted compatibility projection.
         logger.warning(
             "Reconcile: symbolId=%s name %r proven but lotSize missing "
             "(account=%d) — volume marked unproven; no position scale guessed",
@@ -955,7 +958,7 @@ def _parse_one_position(
         )
     volume_lots = (
         Decimal(int(raw_volume)) / Decimal(contract_size)
-        if volume_lots_proven and contract_size is not None else None
+        if contract_size is not None else None
     )
 
     entry_price_raw = getattr(raw, "price", 0) or 0

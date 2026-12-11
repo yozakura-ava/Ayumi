@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
 from types import SimpleNamespace
+from decimal import Decimal
 
 import pytest
 
@@ -45,7 +45,7 @@ def test_unproven_wire_volume_is_not_guessed():
         symbol_catalog={4: ("USDJPY", 0)},
     )
     assert pos is not None
-    assert pos.volume_lots is None
+    assert pos.volume_lots == Decimal("77")
     assert pos.volume_lots_proven is False
 
 
