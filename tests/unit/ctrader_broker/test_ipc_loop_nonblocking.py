@@ -79,7 +79,6 @@ def test_slow_positions_does_not_starve_subscribe_or_ping() -> None:
 
 from contextlib import contextmanager
 
-import pytest
 from ctrader_broker.errors import BrokerProtocolError, BrokerUnavailableError
 
 
@@ -218,7 +217,7 @@ def test_request_during_teardown_returns_unavailable_without_invoking_handler() 
         transition.join(1.0)
         first.join(1.0)
         with server.lifecycle_transition():
-            error = []
+            error: list[BrokerProtocolError | BrokerUnavailableError] = []
             request = threading.Thread(
                 target=lambda: _capture_error(error, path, "positions")
             )
@@ -292,7 +291,7 @@ def test_query_lane_bound_rejects_without_running_handler() -> None:
             time.sleep(0.01)
         before = started
         started_at = time.monotonic()
-        error = []
+        error: list[BrokerProtocolError | BrokerUnavailableError] = []
         _capture_error(error, path, "positions")
         assert error and error[0].error_code == "E_UNAVAILABLE"
         assert time.monotonic() - started_at < 1.0
