@@ -202,7 +202,8 @@ class TestNameOnlyRepairSucceedsCardC85bf4e6:
             positions = get_open_positions(client, ACCT_A)
         pos = positions[0]
         assert pos.symbol == "USDJPY", "real name, no SYMBOL_ placeholder"
-        assert pos.volume_lots == Decimal("1"), "legacy /100_000 scale"
+        assert pos.volume_lots is None
+        assert pos.volume_lots_proven is False
         assert not any(
             "missing from symbol catalog" in r.getMessage() for r in caplog.records
         ), "no placeholder warning on name-only repair"
@@ -310,7 +311,8 @@ class TestRepairExhaustedFallsThroughLoud:
             positions = get_open_positions(client, ACCT_A)
         pos = positions[0]
         assert pos.symbol == f"SYMBOL_{USDJPY_SYMBOL_ID}"
-        assert pos.volume_lots == Decimal("1")  # legacy /100_000 scale
+        assert pos.volume_lots is None
+        assert pos.volume_lots_proven is False
         warnings = [
             r for r in caplog.records
             if "missing from symbol catalog" in r.message

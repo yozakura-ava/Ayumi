@@ -203,7 +203,7 @@ class TestLegacyScaleForNameOnlyEntry:
             positions = get_open_positions(client, ACCT)
         pos = positions[0]
         assert pos.symbol == "USDJPY"
-        assert pos.volume_lots == Decimal(100_000) / Decimal(_CONTRACT_SIZE)
+        assert pos.volume_lots is None
         lot_warnings = [
             r for r in caplog.records
             if "lotSize missing" in r.getMessage()

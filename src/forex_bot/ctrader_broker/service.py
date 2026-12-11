@@ -263,11 +263,100 @@ def build_components(config: BrokerConfig) -> Components:
         if config.symbol_id_map is not None
         else _parse_symbol_id_map(os.environ.get(SYMBOL_ID_MAP_ENV))
     )
-    positions_fn = (
-        partial(get_open_positions, symbol_id_map=symbol_id_map)
-        if symbol_id_map is not None
-        else get_open_positions
-    )
+    def positions_fn(session: Any, account_id: int, *, timeout: float):
+        # Use the order API's warmed per-symbol cache: the same lotSize source
+        # that multiplies lots on send is the divisor on the read boundary.
+        # A Condition on the API's lock makes the exceptional cold fill
+        # single-flight without adding a lock that could invert with it.
+        order_api = session._get_order_api()
+        with order_api._lock:
+            lot_sizes = dict(order_api._symbol_lots)
+            symbol_ids = dict(order_api._symbol_ids)
+            # Keep the cold-fill guard on the order API, not in this call's
+            # closure: pooled reconcile reads share one catalog fetch. A
+            # catalog request populates all symbols, so one guard is
+            # intentionally shared across symbol IDs as well.
+            resolve_condition = getattr(
+                order_api, "_positions_resolve_condition", None
+            )
+            if resolve_condition is None:
+                resolve_condition = threading.Condition(order_api._lock)
+                order_api._positions_resolve_condition = resolve_condition
+                order_api._positions_resolving = False
+                order_api._positions_resolve_attempted = set()
+                order_api._positions_resolve_cache_snapshot = None
+                order_api._positions_resolve_failure_generation = 0
+            cache_snapshot = tuple(sorted(
+                (str(key), int(value))
+                for key, value in order_api._symbol_lots.items()
+            ))
+            previous_snapshot = order_api._positions_resolve_cache_snapshot
+            if (
+                previous_snapshot is not None
+                and cache_snapshot != previous_snapshot
+            ):
+                # The order API owns this cache and clears/replaces it on
+                # reconnect. Invalidate service-side negative knowledge when
+                # its contents change, without touching broker_order_state.py.
+                order_api._positions_resolve_attempted.clear()
+            order_api._positions_resolve_cache_snapshot = cache_snapshot
+        symbol_catalog = {
+            int(symbol_id): (name, lot_sizes.get(int(symbol_id), 0))
+            for name, symbol_id in symbol_ids.items()
+        }
+        def lookup(symbol_id: int) -> int:
+            key = int(symbol_id)
+            with resolve_condition:
+                lot = order_api._symbol_lots.get(key)
+                if lot:
+                    return lot
+                failure_generation = (
+                    order_api._positions_resolve_failure_generation
+                )
+                while order_api._positions_resolving:
+                    resolve_condition.wait()
+                    lot = order_api._symbol_lots.get(key)
+                    if lot:
+                        return lot
+                    if (
+                        order_api._positions_resolve_failure_generation
+                        != failure_generation
+                    ):
+                        return 0
+                if key in order_api._positions_resolve_attempted:
+                    return 0
+                order_api._positions_resolving = True
+                order_api._positions_resolve_attempted.add(key)
+            try:
+                order_api._ensure_symbol_lots(symbol_id=key)
+            except Exception as exc:  # noqa: BLE001 - fail closed as UNKNOWN
+                logger.warning(
+                    "Position lot-size resolve failed for symbolId=%s: %s",
+                    key,
+                    exc,
+                )
+            finally:
+                with resolve_condition:
+                    order_api._positions_resolving = False
+                    if not order_api._symbol_lots.get(key):
+                        order_api._positions_resolve_attempted.discard(key)
+                        order_api._positions_resolve_failure_generation += 1
+                    order_api._positions_resolve_cache_snapshot = tuple(sorted(
+                        (str(cache_key), int(cache_value))
+                        for cache_key, cache_value
+                        in order_api._symbol_lots.items()
+                    ))
+                    resolve_condition.notify_all()
+            with order_api._lock:
+                return int(order_api._symbol_lots.get(key, 0) or 0)
+        kwargs = {
+            "timeout": timeout,
+            "lot_size_lookup": lookup,
+            "symbol_catalog": symbol_catalog,
+        }
+        if symbol_id_map is not None:
+            kwargs["symbol_id_map"] = symbol_id_map
+        return get_open_positions(session, account_id, **kwargs)
 
     def session_factory() -> cTraderSession:
         return cTraderSession(

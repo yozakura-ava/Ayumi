@@ -28,6 +28,7 @@ from typing import Any
 from adapters.ctrader.account_state import (
     _CONTRACT_SIZE,
     get_open_positions,
+    read_account_snapshot,
 )
 
 ACCT_A = 100200201
@@ -159,11 +160,8 @@ class TestPerAccountIsolation:
 
 class TestLoudCatalogFallback:
     def test_missing_symbol_id_degrades_loudly(self, caplog):
-        """Card f6f22701: when the catalog PROVED a symbol table for the
-        account but lacks a position's symbolId, the fallback to
-        SYMBOL_<id> + legacy /100_000 scale must log a WARNING naming
-        the symbolId — never degrade silently (card a1407a58 builds its
-        catalog-retry fix on this signal)."""
+        """A catalog miss keeps the position volume unproven rather than
+        applying a guessed divisor, while logging the symbol id loudly."""
         client = _client_for(
             # Catalog knows ONLY symbolId 3; the position rides symbolId 99.
             [{"symbol_id": 3, "name": "EURUSD", "lot_size": 10_000_000}],
@@ -174,7 +172,8 @@ class TestLoudCatalogFallback:
         assert len(positions) == 1
         pos = positions[0]
         assert pos.symbol == "SYMBOL_99"  # legacy placeholder
-        assert pos.volume_lots == Decimal("77")  # legacy /100_000 scale
+        assert pos.volume_lots is None
+        assert pos.volume_lots_proven is False
         warnings = [
             r for r in caplog.records
             if r.levelno == logging.WARNING and "99" in r.getMessage()
@@ -197,3 +196,21 @@ class TestLoudCatalogFallback:
             r for r in caplog.records
             if r.levelno >= logging.WARNING and "symbol catalog" in r.getMessage()
         ]
+
+
+def test_read_account_snapshot_never_exports_legacy_scaled_unproven_volume(
+    monkeypatch,
+):
+    client = _client_for(
+        [],
+        [{"position_id": "555", "symbol_id": 99, "volume": 7_700_000}],
+    )
+    monkeypatch.setattr(
+        "adapters.ctrader.account_state.get_balance",
+        lambda *args, **kwargs: Decimal("1000"),
+    )
+    snapshot = read_account_snapshot(client, ACCT_A)
+    position = snapshot["positions"][0]
+    assert position.volume_lots is None
+    assert position.volume_lots_proven is False
+    assert all(value != Decimal("77") for value in position.__dict__.values())
