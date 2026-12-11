@@ -48,6 +48,20 @@ Dispatcher = Callable[[str, dict, int], dict]
 #: Per-client buffered-event budget; exceeding it drops the client loudly.
 MAX_OUTBOX_BYTES = 256 * 1024
 
+# These handlers can perform a round trip on the one owned cTrader session.
+# They must never run on the selector thread. The worker-side serial gate is
+# deliberate: the session owner has one session, so pooled upstream calls are
+# still issued one at a time while cheap, non-I/O methods remain inline.
+_UPSTREAM_METHODS = frozenset({
+    "positions",
+    "account",
+    "send-order",
+    "amend-position",
+    "auth-check",
+    "fetch-trendbars",
+    "deals-history",
+})
+
 
 class _Client:
     """One connected IPC client: read buffer, outbox, stable id."""
@@ -98,6 +112,7 @@ class BrokerIPCServer:
         # or drop healthy clients.
         self._loop_thread: int | None = None
         self._workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="broker-ipc")
+        self._upstream_serial = threading.Lock()
         self._completed: queue.Queue[tuple[_Client, bytes, str]] = queue.Queue()
         # IPC counters surfaced in the status payload.
         self.requests_served = 0
@@ -287,7 +302,7 @@ class BrokerIPCServer:
             )
             return
         self.requests_served += 1
-        if method == "send-order":
+        if method in _UPSTREAM_METHODS:
             self._workers.submit(self._dispatch_async, client, method, params, req_id)
             return
         try:
@@ -313,7 +328,15 @@ class BrokerIPCServer:
 
     def _dispatch_async(self, client: _Client, method: str, params: dict, req_id: str) -> None:
         try:
-            result = self._dispatch(method, params, client.cid)
+            # cTrader query methods share one owned session and are serialized
+            # across workers. send-order retains its established concurrent
+            # routing path: the session's order API already owns that
+            # serialization, and its verdict callback routes by client id.
+            if method == "send-order":
+                result = self._dispatch(method, params, client.cid)
+            else:
+                with self._upstream_serial:
+                    result = self._dispatch(method, params, client.cid)
             payload = protocol.encode_response_ok(result, req_id=req_id)
         except BrokerError as exc:
             self.errors_served += 1
