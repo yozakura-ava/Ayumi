@@ -1154,6 +1154,8 @@ def run_broker(
         )
         for owner in owners:
             owner.ipc_stats_cb = ipc_server.stats
+            owner.lifecycle_gate_cb = ipc_server.lifecycle_transition
+            owner.positions_push_dispatch_cb = ipc_server.schedule_positions_push
         ipc_server.start()
         for owner in owners:
             owner.start()
