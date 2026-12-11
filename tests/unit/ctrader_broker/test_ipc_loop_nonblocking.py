@@ -148,41 +148,104 @@ def test_lifecycle_transition_waits_for_inflight_call_and_blocks_old_session() -
         assert len([method for method, _ in calls if method == "positions"]) == 1
 
 
-def test_close_waits_for_inflight_worker_before_teardown() -> None:
-    entered = threading.Event()
-    release = threading.Event()
-    returned = threading.Event()
+@contextmanager
+def _owned_loop_server(dispatch):
+    """A server with NO background pump: the test thread drives ``poll()``.
 
+    Only ``poll()`` and ``close()`` write queued completions (ipc.py
+    ``_flush_completed``), so a test that owns the loop decides which of the
+    two reaches an admitted completion first instead of racing a pump thread.
+    """
+    path = Path(tempfile.gettempdir()) / f"ayumi-ipc-{os.getpid()}-{threading.get_ident()}.sock"
+    path.unlink(missing_ok=True)
+    server = BrokerIPCServer(path, dispatch)
+    server.start()
+    try:
+        yield server, path
+    finally:
+        server.close()
+        path.unlink(missing_ok=True)
+
+
+def _drive_loop_until(server, event, what, timeout=5.0) -> None:
+    """Turn the owned loop until ``event`` is set; a timeout names the miss."""
+    deadline = time.monotonic() + timeout
+    while not event.is_set():
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, f"loop did not reach {what} within {timeout}s"
+        server.poll(min(0.01, remaining))
+
+
+def _held_positions_dispatch(entered, release, returned):
+    """A pooled handler that stays in flight until ``release`` is set."""
     def dispatch(method, params, client_id=0):
         if method == "positions":
             entered.set()
-            assert release.wait(2.0)
+            assert release.wait(5.0), "test never released the held positions call"
             returned.set()
         return {"ok": True}
+    return dispatch
 
-    with _running_server(dispatch) as (server, path):
-        request_error = []
+
+def _record_request_outcome(path, outcome):
+    """Append the client's reply, or the exception it raised instead."""
+    try:
+        outcome.append(_request(path, "positions", timeout=10.0))
+    except Exception as exc:  # noqa: BLE001 - the caller's assertion reports it
+        outcome.append(exc)
+
+
+def test_close_after_admitted_completion_is_delivered_drops_nothing() -> None:
+    """Close contract, case "delivered": the loop flushes the reply first."""
+    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+    with _owned_loop_server(_held_positions_dispatch(entered, release, returned)) as (server, path):
+        answered = threading.Event()
+        outcome: list = []
 
         def request_once():
-            try:
-                _request(path, "positions")
-            except BaseException as exc:
-                request_error.append(exc)
+            _record_request_outcome(path, outcome)
+            answered.set()
 
         request = threading.Thread(target=request_once)
         request.start()
-        assert entered.wait(1.0)
+        _drive_loop_until(server, entered, "the admitted positions worker")
+        release.set()
+        _drive_loop_until(server, answered, "the client's reply")
+        assert outcome == [{"ok": True}], f"client outcome: {outcome!r}"
+        assert returned.is_set(), "handler did not run to completion"
         closing = threading.Thread(target=server.close)
         closing.start()
-        time.sleep(0.1)
-        assert closing.is_alive(), "close tore down while worker was in use"
-        assert not returned.is_set()
+        closing.join(3.0)
+        assert not closing.is_alive(), "close() did not return after the completion was delivered"
+        assert server._completed.empty(), "close() left a queued completion behind"
+
+
+def test_close_waits_for_inflight_worker_then_client_gets_protocol_error() -> None:
+    """Close contract, case "transport dropped first": close() reaches it first."""
+    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+    with _owned_loop_server(_held_positions_dispatch(entered, release, returned)) as (server, path):
+        outcome: list = []
+        request = threading.Thread(target=_record_request_outcome, args=(path, outcome))
+        request.start()
+        _drive_loop_until(server, entered, "the admitted positions worker")
+        # Nothing drives poll() from here on, so the queued completion can
+        # only be reached by close(), which drops the client before draining.
+        closing = threading.Thread(target=server.close)
+        closing.start()
+        gate = server._session_gate
+        with gate._cv:
+            assert gate._cv.wait_for(lambda: gate._transition, 3.0), "close() never claimed the lifecycle transition"
+        closing.join(0.5)
+        assert closing.is_alive(), "close() tore down while an admitted worker still held its slot"
+        assert not returned.is_set(), "the held worker finished before the test released it"
         release.set()
-        closing.join(1.0)
-        request.join(1.0)
-        assert returned.is_set()
-        assert not closing.is_alive()
-        assert request_error and isinstance(request_error[0], BrokerProtocolError)
+        closing.join(3.0)
+        request.join(3.0)
+        assert not closing.is_alive(), "close() did not return after the worker finished"
+        assert not request.is_alive(), "client did not return after close() dropped its transport"
+        assert returned.is_set(), "handler did not run to completion"
+        assert len(outcome) == 1 and isinstance(outcome[0], BrokerProtocolError), f"client outcome: {outcome!r}"
+        assert server._completed.empty(), "close() left the admitted completion undrained"
 
 
 def test_request_during_teardown_returns_unavailable_without_invoking_handler() -> None:
