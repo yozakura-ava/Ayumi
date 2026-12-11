@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
+from pathlib import Path
 
 from ctrader_broker.client import BrokerClient
 from ctrader_broker.ipc import BrokerIPCServer
 
 
-def test_slow_positions_does_not_starve_subscribe_or_ping(tmp_path) -> None:
+def test_slow_positions_does_not_starve_subscribe_or_ping() -> None:
     entered = threading.Event()
     release = threading.Event()
 
@@ -24,7 +26,10 @@ def test_slow_positions_does_not_starve_subscribe_or_ping(tmp_path) -> None:
             return {"pong": True}
         raise AssertionError(f"unexpected method {method}")
 
-    socket_path = tmp_path / "ipc.sock"
+    # AF_UNIX paths are capped at 108 bytes; pytest's nested tmp_path can
+    # exceed that cap in this workspace, so keep this regression socket short.
+    socket_path = Path("/tmp") / f"ayumi-ipc-{os.getpid()}.sock"
+    socket_path.unlink(missing_ok=True)
     server = BrokerIPCServer(socket_path, dispatch)
     server.start()
     stop = threading.Event()
@@ -66,6 +71,7 @@ def test_slow_positions_does_not_starve_subscribe_or_ping(tmp_path) -> None:
         stop.set()
         loop.join(timeout=2.0)
         server.close()
+        socket_path.unlink(missing_ok=True)
 
     assert not slow_error
     assert slow_result == {"positions": [], "request": "slow"}
