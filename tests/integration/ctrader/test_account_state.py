@@ -26,6 +26,7 @@ from adapters.ctrader.account_state import (  # noqa: E402
     BalanceSubscriptionError,
     BalanceUpdate,
     Position,
+    PositionsQueryError,
     get_balance,
     get_open_positions,
     read_account_snapshot,
@@ -664,12 +665,11 @@ class TestGetOpenPositions:
 
         assert positions[0].unrealized_pnl == Decimal("0")
 
-    def test_timeout_returns_empty_list(self):
+    def test_timeout_raises_positions_query_error(self):
         client = _make_session_client(None)
 
-        positions = get_open_positions(client, 10000002, timeout=1.0)
-
-        assert positions == []
+        with pytest.raises(PositionsQueryError, match="reconcile timed out"):
+            get_open_positions(client, 10000002, timeout=1.0)
 
     def test_uses_connection_send_and_wait(self):
         client = _make_connection_client(_make_reconcile_res(positions=[]))
@@ -1052,8 +1052,5 @@ class TestReadAccountSnapshot:
         client = MagicMock()
         client.send.return_value = None  # Both calls time out.
 
-        snapshot = read_account_snapshot(client, 10000002, timeout=0.5)
-
-        assert snapshot["balance"] is None
-        assert snapshot["positions"] == []
-        assert "read_at" in snapshot
+        with pytest.raises(PositionsQueryError, match="reconcile timed out"):
+            read_account_snapshot(client, 10000002, timeout=0.5)

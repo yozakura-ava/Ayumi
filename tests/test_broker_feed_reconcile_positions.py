@@ -227,3 +227,41 @@ def test_reconcile_positions_skips_bad_rows_without_failing_read() -> None:
     feed = _make_feed()
     feed._client.request.return_value = {"count": 1, "positions": [{"position_id": "x"}]}
     assert feed.reconcile_positions() == []
+
+
+def test_reconcile_unknown_keeps_tracking_and_reports_failure() -> None:
+    feed = _make_feed()
+    feed._running = True
+    feed._tracked_positions = {
+        99: {
+            "order_id": "o99",
+            "symbol": "EURUSD",
+            "direction": "long",
+            "opened_monotonic": 0.0,
+        }
+    }
+    feed._client.request.side_effect = RuntimeError("timeout")
+
+    assert feed._reconcile_once() == []
+    assert 99 in feed._tracked_positions
+    assert feed._reconcile_failures == 1
+    assert "consecutive failures=1" in feed.health_snapshot()["reconcile"]["line"]
+
+
+def test_reconcile_flat_book_closes_after_grace() -> None:
+    feed = _make_feed()
+    feed._running = True
+    feed._tracked_positions = {
+        99: {
+            "order_id": "o99",
+            "symbol": "EURUSD",
+            "direction": "long",
+            "opened_monotonic": 0.0,
+        }
+    }
+    feed._client.request.return_value = {"count": 0, "positions": []}
+
+    payloads = feed._reconcile_once()
+    assert [p["position_id"] for p in payloads] == [99]
+    assert payloads[0]["reason"] == "reconcile_absent"
+    assert 99 not in feed._tracked_positions

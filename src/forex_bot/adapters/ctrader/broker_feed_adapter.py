@@ -341,6 +341,9 @@ class BrokerSpotFeed:
         self._reconcile_interval_s = float(reconcile_interval_s)
         self._reconcile_stop = threading.Event()
         self._reconcile_thread: threading.Thread | None = None
+        # Consecutive UNKNOWN position reads are retained for the periodic
+        # health block; an unknown book is never treated as flat.
+        self._reconcile_failures = 0
         self._kill_switch: Any = None
         self._lock = threading.Lock()
         # Serializes amend-position requests (protective-side gate uses a
@@ -1567,11 +1570,22 @@ class BrokerSpotFeed:
             }
         if not candidates:
             return []
-        snap = client.request(
-            "positions",
-            {"account_id": self._account_id} if self._account_id is not None else {},
-            timeout_s=30.0,
-        )
+        try:
+            snap = client.request(
+                "positions",
+                {"account_id": self._account_id} if self._account_id is not None else {},
+                timeout_s=30.0,
+            )
+        except Exception as exc:  # noqa: BLE001 — UNKNOWN must not close state
+            self._reconcile_failures += 1
+            logger.warning(
+                "BrokerSpotFeed: position reconcile UNKNOWN for account=%s "
+                "(consecutive_failures=%d, interval=%.1fs): %s — no closes",
+                self._account_id, self._reconcile_failures,
+                self._reconcile_interval_s, exc,
+            )
+            return []
+        self._reconcile_failures = 0
         rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
         live_ids = {str(r.get("position_id")) for r in rows}
         # Grace window: a position must have survived at least two sweep
@@ -1603,6 +1617,20 @@ class BrokerSpotFeed:
             payloads.append(payload)
             self._emit_position_closed(payload)
         return payloads
+
+    def health_snapshot(self) -> dict[str, Any]:
+        """Return the periodic feed health block, including UNKNOWN reads."""
+        return {
+            "reconcile": {
+                "consecutive_failures": self._reconcile_failures,
+                "interval_s": self._reconcile_interval_s,
+                "line": (
+                    f"position reconcile consecutive failures="
+                    f"{self._reconcile_failures} interval="
+                    f"{self._reconcile_interval_s:.1f}s"
+                ),
+            }
+        }
 
     def _dispatch_order_event(self, data: dict) -> None:
         oid = str(data.get("order_id", "") or "")

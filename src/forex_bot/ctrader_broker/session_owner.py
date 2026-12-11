@@ -35,7 +35,7 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from adapters.ctrader.account_state import BalanceQueryError, get_balance
+from adapters.ctrader.account_state import BalanceQueryError, PositionsQueryError, get_balance
 from adapters.ctrader.broker_order_state import SessionOrderApi
 from adapters.ctrader.connection_manager import ConnectionManager
 from adapters.ctrader.connection_state import ConnectionState, ConnectionStateManager
@@ -183,6 +183,7 @@ class BrokerSessionOwner:
         self._last_refresh_at: datetime | None = None
         self._refresh_count = 0
         self._refresh_failures = 0
+        self._positions_read_failures = 0
         self._timers: list[_Timer] = []
         self._stop_requested = False
         # Card adeb77e3 (M3): SECONDARY permanent-halt state — loud, NON-fatal
@@ -554,6 +555,15 @@ class BrokerSessionOwner:
                 "token": token_ok,
                 "ownership": True,  # we cannot be running without the lock
                 "halted": not self._halted,
+                "positions_reconcile": {
+                    "consecutive_failures": self._positions_read_failures,
+                    "interval_s": self._config.positions_timeout_s,
+                    "line": (
+                        f"position reconcile consecutive failures="
+                        f"{self._positions_read_failures} interval="
+                        f"{self._config.positions_timeout_s:.1f}s"
+                    ),
+                },
             },
             "account_id": self._account_id,
             "role": self._role,
@@ -582,7 +592,14 @@ class BrokerSessionOwner:
         if self._positions_fn is None:
             raise BrokerNotConnectedError("positions query not wired (CB1 config error)")
         timeout_s = timeout if timeout is not None else self._config.positions_timeout_s
-        rows = self._positions_fn(self._session, self._account_id, timeout=timeout_s)
+        try:
+            rows = self._positions_fn(self._session, self._account_id, timeout=timeout_s)
+        except PositionsQueryError as exc:
+            self._positions_read_failures += 1
+            raise BrokerNotConnectedError(
+                f"positions query UNKNOWN for account={self._account_id}: {exc}"
+            ) from exc
+        self._positions_read_failures = 0
         return {"count": len(rows), "positions": [self._position_to_dict(r) for r in rows]}
 
     def account_snapshot(self, *, timeout: float | None = None) -> dict:
