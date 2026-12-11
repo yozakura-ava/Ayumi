@@ -369,7 +369,8 @@ def test_positions_push_fire_due_refused_gate_publishes_nothing_then_catches_up(
     owner._timers = [_Timer("positions-push", 0, owner._positions_push_job, interval_s=0.01)]
     owner.positions_push_dispatch_cb = server.schedule_positions_push
     def snap():
-        threads.append(threading.current_thread().name); return {"positions": [{"symbol": "EURUSD"}]}
+        threads.append(threading.current_thread().name)
+        return {"positions": [{"symbol": "EURUSD"}]}
     owner.positions_snapshot = snap
     owner._publish_positions_push = lambda value: published.append(value)
     owner.lifecycle_gate_cb = server.lifecycle_transition
@@ -387,7 +388,8 @@ def test_positions_push_fire_due_refused_gate_publishes_nothing_then_catches_up(
     owner.fire_due()
     deadline = time.monotonic() + 1
     while not published and time.monotonic() < deadline:
-        owner.drain_events(); time.sleep(0.01)
+        owner.drain_events()
+        time.sleep(0.01)
     assert published and isinstance(published[-1], dict)
     assert published[-1]["positions"]
     assert threads and threads[0].startswith("broker-ipc-query")
