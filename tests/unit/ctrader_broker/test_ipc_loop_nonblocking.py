@@ -7,12 +7,11 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from ctrader_broker.client import BrokerClient
 from ctrader_broker.ipc import BrokerIPCServer
-from ctrader_broker.config import BrokerConfig
 from ctrader_broker.session_owner import BrokerSessionOwner, _Timer
-from types import SimpleNamespace
 
 
 def test_slow_positions_does_not_starve_subscribe_or_ping() -> None:
@@ -387,7 +386,8 @@ def test_positions_push_fire_due_refused_gate_publishes_nothing_then_catches_up(
     deadline = time.monotonic() + 1
     while not published and time.monotonic() < deadline:
         owner.drain_events(); time.sleep(0.01)
-    assert published and published[-1]["positions"]
+    assert published and isinstance(published[-1], dict)
+    assert published[-1]["positions"]
     assert threads and threads[0].startswith("broker-ipc-query")
     server.close()
 
