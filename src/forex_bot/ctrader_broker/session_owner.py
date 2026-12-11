@@ -557,11 +557,11 @@ class BrokerSessionOwner:
                 "halted": not self._halted,
                 "positions_reconcile": {
                     "consecutive_failures": self._positions_read_failures,
-                    "interval_s": self._config.positions_timeout_s,
+                    "interval_s": self._config.positions_push_interval_s,
                     "line": (
                         f"position reconcile consecutive failures="
-                        f"{self._positions_read_failures} interval="
-                        f"{self._config.positions_timeout_s:.1f}s"
+                        f"{self._positions_read_failures} cadence="
+                        f"{self._config.positions_push_interval_s:.1f}s push + on-demand"
                     ),
                 },
             },

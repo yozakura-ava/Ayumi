@@ -317,6 +317,8 @@ def get_open_positions(
             f"(account={ctid_trader_account_id})"
         )
 
+    _validate_reconcile_response(response)
+
     # Card d6f9384d: resolve the per-symbol symbolName + lotSize catalog
     # BEFORE parsing. Wire volume is ``lots × lotSize`` with the PER-SYMBOL
     # lotSize (proto authority — same model as broker_order_state, card
@@ -785,6 +787,7 @@ def _parse_reconcile_response(
     when present it drives BOTH the true per-symbol volume scale and the
     real symbol name (see ``_parse_one_position``).
     """
+    _validate_reconcile_response(response)
     payload = response
     # If response is a protobuf envelope with a payload attribute, extract.
     if hasattr(response, "DESCRIPTOR") and not hasattr(response, "position"):
@@ -815,6 +818,17 @@ def _parse_reconcile_response(
             positions.append(position)
 
     return positions
+
+
+def _validate_reconcile_response(response: Any) -> None:
+    """Reject every reply that is not the broker's reconcile response."""
+    payload_type = getattr(response, "payloadType", None)
+    if payload_type != _RECONCILE_RES_PAYLOAD_TYPE:
+        raise PositionsQueryError(
+            "get_open_positions: expected ProtoOAReconcileRes "
+            f"(payloadType={_RECONCILE_RES_PAYLOAD_TYPE}), received "
+            f"{type(response).__name__} (payloadType={payload_type!r})"
+        )
 
 
 def _parse_one_position(

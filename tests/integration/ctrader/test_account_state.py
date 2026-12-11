@@ -671,6 +671,19 @@ class TestGetOpenPositions:
         with pytest.raises(PositionsQueryError, match="reconcile timed out"):
             get_open_positions(client, 10000002, timeout=1.0)
 
+    @pytest.mark.parametrize("payload_type", [2122, 2142])
+    def test_non_reconcile_reply_raises_positions_query_error(self, payload_type):
+        response = MagicMock(spec=["payloadType"])
+        response.payloadType = payload_type
+        client = _make_session_client(response)
+
+        with pytest.raises(PositionsQueryError, match="payloadType"):
+            get_open_positions(client, 10000002)
+
+    def test_validated_empty_reconcile_is_empty(self):
+        client = _make_session_client(_make_reconcile_res(positions=[]))
+        assert get_open_positions(client, 10000002) == []
+
     def test_uses_connection_send_and_wait(self):
         client = _make_connection_client(_make_reconcile_res(positions=[]))
 
