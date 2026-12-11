@@ -301,20 +301,30 @@ def test_query_lane_bound_rejects_without_running_handler() -> None:
             worker.join(2.0)
 
 
-def test_concurrent_requests_have_exact_thread_safe_counters() -> None:
+def test_concurrent_pooled_requests_have_exact_thread_safe_counters() -> None:
     def dispatch(method, params, client_id=0):
-        return {"ok": True}
+        if method == "positions":
+            return {"ok": True}
+        raise BrokerUnavailableError("synthetic pooled error")
 
-    count = 6
+    count = 8
+    errors: list[BaseException] = []
     with _running_server(dispatch) as (server, path):
-        threads = [threading.Thread(target=lambda: _request(path, "ping")) for _ in range(count)]
+        def request(method):
+            try:
+                _request(path, method)
+            except BaseException as exc:
+                errors.append(exc)
+        threads = [threading.Thread(target=request, args=("positions",)) for _ in range(count)]
+        threads += [threading.Thread(target=request, args=("account",)) for _ in range(count)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join(3.0)
         deadline = time.monotonic() + 1.0
-        while server.stats()["requests_served"] < count and time.monotonic() < deadline:
+        while server.stats()["requests_served"] < 2 * count and time.monotonic() < deadline:
             time.sleep(0.01)
         stats = server.stats()
-        assert stats["requests_served"] == count
-        assert stats["errors_served"] == 0
+        assert stats["requests_served"] == 2 * count
+        assert stats["errors_served"] == count
+        assert len(errors) == count

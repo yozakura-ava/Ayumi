@@ -95,9 +95,16 @@ class _SessionGate:
                 self._cv.notify_all()
     def transition(self):
         return _GateTransition(self)
+    def try_transition(self):
+        with self._cv:
+            if self._transition or self._active:
+                return None
+            self._transition = True
+        return _GateTransition(self, acquired=True)
 class _GateTransition:
-    def __init__(self, gate):
+    def __init__(self, gate, acquired=False):
         self.gate = gate
+        self.acquired = acquired
     def __enter__(self):
         with self.gate._cv:
             self.gate._transition = True
@@ -153,7 +160,10 @@ class BrokerIPCServer:
         self._counter_lock = threading.Lock()
         self._accepting = True
         self._upstream_serial = threading.Lock()
-        self._completed: queue.Queue[tuple[_Client, bytes, str]] = queue.Queue()
+        # One completion per admitted request; lane capacities total 14.
+        self._completed: queue.Queue[tuple[_Client, bytes, str]] = queue.Queue(
+            maxsize=(4 + MAX_QUEUED_QUERY_REQUESTS + 4 + MAX_QUEUED_PROTECTIVE_REQUESTS)
+        )
         # IPC counters surfaced in the status payload.
         self.requests_served = 0
         self.errors_served = 0
@@ -220,6 +230,9 @@ class BrokerIPCServer:
             self._protective_workers.shutdown(wait=True, cancel_futures=True)
         for client in list(self._buffers.values()):
             self._drop(client)
+        # Drain queued completions after clients are detached; this preserves
+        # shutdown accounting without writing replies to closed sockets.
+        self._flush_completed()
         if self._server is not None:
             try:
                 self._selector.unregister(self._server)
@@ -287,7 +300,30 @@ class BrokerIPCServer:
                 "clients_connected": len(self._buffers), "events_sent": counters[2],
                 "clients_dropped_slow": counters[3]}
 
-    def lifecycle_transition(self): return self._session_gate.transition()
+    def lifecycle_transition(self, *, try_only=False):
+        return self._session_gate.try_transition() if try_only else self._session_gate.transition()
+
+    def schedule_positions_push(self, owner) -> bool:
+        """Run snapshot in the bounded query lane; publish via owner event queue."""
+        if not self._query_slots.acquire(blocking=False):
+            return False
+        def run():
+            entered = self._session_gate.try_enter()
+            snap = None
+            try:
+                if not entered:
+                    return
+                with self._upstream_serial:
+                    snap = owner.positions_snapshot()
+            except Exception:
+                snap = None
+            finally:
+                if entered:
+                    self._session_gate.leave()
+                owner._enqueue_event(lambda snap=snap: owner._publish_positions_push(snap))
+                self._query_slots.release()
+        self._query_workers.submit(run)
+        return True
 
     # ── Event handlers ─────────────────────────────────────────────────────
 
@@ -409,10 +445,12 @@ class BrokerIPCServer:
                 self.errors_served += 1
             logger.exception("async IPC dispatch failed (method=%s)", method)
             payload = protocol.encode_response_error(protocol.E_INTERNAL, f"internal error: {exc}", req_id=req_id)
+        # Queue the completion before releasing admission: the bounded queue
+        # can therefore never fill beyond the number of admitted requests.
+        self._completed.put((client, payload, req_id))
         if entered:
             self._session_gate.leave()
         slots.release()
-        self._completed.put((client, payload, req_id))
 
     def _flush_completed(self) -> None:
         while True:

@@ -30,6 +30,7 @@ import logging
 import math
 import os
 import queue
+import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -42,7 +43,7 @@ from adapters.ctrader.connection_state import ConnectionState, ConnectionStateMa
 from adapters.ctrader.error_classifier import ErrorTier
 from adapters.ctrader.reconnect_strategy import ReconnectAction, ReconnectStrategy
 from ctrader_broker.config import BrokerConfig
-from ctrader_broker.errors import BrokerBadRequestError, BrokerNotConnectedError
+from ctrader_broker.errors import BrokerBadRequestError, BrokerNotConnectedError, BrokerUnavailableError
 
 logger = logging.getLogger("ayumi.broker.owner")
 
@@ -194,7 +195,13 @@ class BrokerSessionOwner:
         self._recent_drops: deque[dict] = deque(maxlen=20)
         # Injected by service.py for the status payload (ipc server stats).
         self.ipc_stats_cb: Callable[[], dict] = lambda: {}
-        self.lifecycle_gate_cb: Callable[[], Any] | None = None
+        self.lifecycle_gate_cb: Callable[..., Any] | None = None
+        # Timer-triggered positions reads are dispatched by the IPC query lane;
+        # the supervisor only schedules work and drains the resulting event.
+        self.positions_push_dispatch_cb: Callable[["BrokerSessionOwner"], bool] | None = None
+        self._order_api_lock = threading.Lock()
+        self._amend_inflight: set[int] = set()
+        self._amend_inflight_lock = threading.Lock()
         # CB2 r2 (rin M3): adapter-thread event emitters NEVER touch the hub
         # or the IPC selector cross-thread. emit_* enqueue zero-arg closures
         # here; the supervisor loop drains them via drain_events() so ALL
@@ -243,7 +250,13 @@ class BrokerSessionOwner:
                 timer.next_due = now + timer.interval_s
             try:
                 if self.lifecycle_gate_cb is not None and timer.name in {"connect", "watch", "positions-push"}:
-                    with self.lifecycle_gate_cb():
+                    transition = self.lifecycle_gate_cb(try_only=True)
+                    if transition is None:
+                        # Never wait on the supervisor thread. A short retry
+                        # bounds deferral to 100ms once pooled work is idle.
+                        timer.next_due = now + 0.1
+                        continue
+                    with transition:
                         timer.fn()
                 else:
                     timer.fn()
@@ -896,10 +909,11 @@ class BrokerSessionOwner:
         """
         if self._amend_fn is not None:
             return self._amend_fn
-        cached = self._default_order_api
-        if cached is None or getattr(cached, "_session", None) is not self._session:
-            cached = SessionOrderApi(self._session, self._account_id)
-            self._default_order_api = cached
+        with self._order_api_lock:
+            cached = self._default_order_api
+            if cached is None or getattr(cached, "_session", None) is not self._session:
+                cached = SessionOrderApi(self._session, self._account_id)
+                self._default_order_api = cached
         return cached.amend_position_sltp
 
     def amend_position(self, params: dict) -> dict:
@@ -971,7 +985,17 @@ class BrokerSessionOwner:
         }
         if timeout is not None:
             kwargs["timeout"] = float(timeout)
-        result = fn(int(pid), **kwargs)
+        with self._amend_inflight_lock:
+            if int(pid) in self._amend_inflight:
+                raise BrokerUnavailableError(
+                    f"amend already in flight for position {pid}"
+                )
+            self._amend_inflight.add(int(pid))
+        try:
+            result = fn(int(pid), **kwargs)
+        finally:
+            with self._amend_inflight_lock:
+                self._amend_inflight.discard(int(pid))
         logger.info(
             "amend-position handled: position_id=%s status=%s sl=%s tp=%s "
             "error_code=%s",
@@ -1460,33 +1484,31 @@ class BrokerSessionOwner:
         )
 
     def _positions_push_job(self) -> None:
-        """Positions streaming: snapshot → subscribed clients, fail-loud.
-
-        A non-operational session pushes an explicit ``disconnected``
-        event (never a fabricated snapshot); the next successful push
-        resumes live rows.
-        """
-        if self._hub is None:
-            return
-        if self._hub.subscriber_count(
+        """Schedule positions I/O off the supervisor and publish on drain."""
+        if self._hub is None or self._hub.subscriber_count(
             "positions", account_id=self._account_id
         ) == 0:
             return
-        try:
-            snap = self.positions_snapshot()
-        except Exception:
+        if self.positions_push_dispatch_cb is not None:
+            if self.positions_push_dispatch_cb(self):
+                return
+            # A full query lane is fail-loud; the next periodic push catches up.
+            return
+        logger.error("positions push dispatcher is not wired; skipping push")
+
+    def _publish_positions_push(self, snap: dict | None) -> None:
+        if self._hub is None:
+            return
+        if snap is None:
             self._hub.fanout(
-                "positions",
-                {"state": "disconnected", "account_id": self._account_id},
+                "positions", {"state": "disconnected", "account_id": self._account_id},
                 account_id=self._account_id,
             )
             return
         for row in snap.get("positions", []):
             self._hub.fanout(
-                "positions",
-                {"state": "live", "account_id": self._account_id, **row},
-                symbol=str(row.get("symbol", "*")),
-                account_id=self._account_id,
+                "positions", {"state": "live", "account_id": self._account_id, **row},
+                symbol=str(row.get("symbol", "*")), account_id=self._account_id,
             )
 
     # ── Properties / helpers ───────────────────────────────────────────────
