@@ -946,8 +946,11 @@ def _parse_one_position(
         contract_size = catalog_entry[1]
         volume_lots_proven = True
     elif lot_size_lookup is not None:
-        contract_size = lot_size_lookup(raw_symbol_id) if raw_symbol_id is not None else None
-        volume_lots_proven = bool(contract_size and contract_size > 0)
+        resolved = (
+            lot_size_lookup(raw_symbol_id) if raw_symbol_id is not None else None
+        )
+        contract_size = int(resolved) if resolved and resolved > 0 else None
+        volume_lots_proven = contract_size is not None
     else:
         # Preserve the compatibility projection; reconcile_positions rejects
         # the unproven marker before any downstream consumer sees it.

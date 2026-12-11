@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from decimal import Decimal
 from types import SimpleNamespace
+from concurrent.futures import ThreadPoolExecutor
+import json
+import threading
+import time
+
 
 import pytest
 from adapters.ctrader.account_state import _parse_one_position
@@ -91,3 +96,104 @@ def test_live_parser_uses_send_path_lot_table(symbol_id, volume, lot_size, expec
     assert pos is not None
     assert pos.volume_lots == expected
     assert pos.volume_lots_proven is True
+
+class _FakeOrderApi:
+    def __init__(self, lots=None):
+        self._lock = threading.RLock()
+        self._symbol_lots = dict(lots or {})
+        self._symbol_ids = {"EURUSD": 3, "USDJPY": 4, "XAUUSD": 99}
+        self.fetches = 0
+
+    def _ensure_symbol_lots(self, *, symbol_id):
+        self.fetches += 1
+        time.sleep(0.01)
+        with self._lock:
+            self._symbol_lots.update({
+                3: 10_000_000, 4: 10_000_000, 99: 10_000
+            })
+
+class _FakeSession:
+    def __init__(self, api):
+        self.api = api
+
+    def _get_order_api(self):
+        return self.api
+
+def _production_positions_fn(tmp_path, monkeypatch):
+    from ctrader_broker.config import BrokerConfig
+    import ctrader_broker.service as service
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / ".credentials").write_text(json.dumps({
+        "version": 1, "client_id": "c", "client_secret": "s",
+        "access_token": "a", "refresh_token": "r",
+        "account_id": 49738376, "trader_login": 49738376,
+    }))
+    config = BrokerConfig(root=tmp_path, watch_interval_s=3600.0,
+                          token_check_interval_s=3600.0)
+    return service.build_components(config).positions_fn
+
+def _fake_positions(session, account_id, *, timeout, lot_size_lookup,
+                    symbol_catalog, **kwargs):
+    rows = []
+    for volume, symbol_id in ((7_700_000, 3), (5_000_000, 4), (1_700, 99)):
+        row = _parse_one_position(
+            _raw_position(volume, symbol_id),
+            ctid_trader_account_id=account_id,
+            lot_size_lookup=lot_size_lookup,
+            symbol_catalog=symbol_catalog,
+        )
+        rows.append(row)
+    return rows
+
+def test_production_wiring_uses_per_symbol_lot_table(tmp_path, monkeypatch):
+    import ctrader_broker.service as service
+    monkeypatch.setattr(service, "get_open_positions", _fake_positions)
+    fn = _production_positions_fn(tmp_path, monkeypatch)
+    rows = fn(_FakeSession(_FakeOrderApi()), 49738376, timeout=1)
+    assert [row.volume_lots for row in rows] == [
+        Decimal("0.77"), Decimal("0.5"), Decimal("0.17")
+    ]
+
+def test_production_positions_warm_reads_do_not_fetch(tmp_path, monkeypatch):
+    import ctrader_broker.service as service
+    monkeypatch.setattr(service, "get_open_positions", _fake_positions)
+    api = _FakeOrderApi({3: 10_000_000, 4: 10_000_000, 99: 10_000})
+    fn = _production_positions_fn(tmp_path, monkeypatch)
+    session = _FakeSession(api)
+    for _ in range(20):
+        fn(session, 49738376, timeout=1)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda _: fn(session, 49738376, timeout=1), range(8)))
+    assert api.fetches == 0
+
+def test_production_positions_cold_reads_single_flight(tmp_path, monkeypatch):
+    import ctrader_broker.service as service
+    monkeypatch.setattr(service, "get_open_positions", _fake_positions)
+    api = _FakeOrderApi()
+    fn = _production_positions_fn(tmp_path, monkeypatch)
+    session = _FakeSession(api)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        rows = list(pool.map(lambda _: fn(session, 49738376, timeout=1), range(8)))
+    assert api.fetches == 1
+    assert all(
+        row.volume_lots_proven
+        and row.volume_lots in {Decimal("0.77"), Decimal("0.5"), Decimal("0.17")}
+        for result in rows for row in result
+    )
+
+def test_production_positions_unresolved_lot_is_marked_unproven(tmp_path, monkeypatch):
+    import ctrader_broker.service as service
+    def unresolved(session, account_id, *, timeout, lot_size_lookup,
+                   symbol_catalog, **kwargs):
+        return [_parse_one_position(
+            _raw_position(7_700_000, 3),
+            ctid_trader_account_id=account_id,
+            lot_size_lookup=lambda _: 0,
+            symbol_catalog={3: ("EURUSD", 0)},
+        )]
+    monkeypatch.setattr(service, "get_open_positions", unresolved)
+    fn = _production_positions_fn(tmp_path, monkeypatch)
+    row = fn(_FakeSession(_FakeOrderApi()), 49738376, timeout=1)[0]
+    assert row.volume_lots_proven is False

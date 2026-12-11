@@ -272,34 +272,42 @@ def build_components(config: BrokerConfig) -> Components:
         with order_api._lock:
             lot_sizes = dict(order_api._symbol_lots)
             symbol_ids = dict(order_api._symbol_ids)
+            # Keep the cold-fill guard on the order API, not in this call's
+            # closure: pooled reconcile reads share one catalog fetch. A
+            # catalog request populates all symbols, so one guard is
+            # intentionally shared across symbol IDs as well.
+            resolve_condition = getattr(
+                order_api, "_positions_resolve_condition", None
+            )
+            if resolve_condition is None:
+                resolve_condition = threading.Condition(order_api._lock)
+                order_api._positions_resolve_condition = resolve_condition
+                order_api._positions_resolving = False
+                order_api._positions_resolve_attempted = set()
         symbol_catalog = {
             int(symbol_id): (name, lot_sizes.get(int(symbol_id), 0))
             for name, symbol_id in symbol_ids.items()
         }
-        resolve_condition = threading.Condition(order_api._lock)
-        resolving = False
-        attempted: set[int] = set()
         def lookup(symbol_id: int) -> int:
-            nonlocal resolving
             key = int(symbol_id)
             with resolve_condition:
-                if key in attempted:
-                    return 0
                 lot = order_api._symbol_lots.get(key)
                 if lot:
                     return lot
-                while resolving:
+                while order_api._positions_resolving:
                     resolve_condition.wait()
                     lot = order_api._symbol_lots.get(key)
                     if lot:
                         return lot
-                resolving = True
-                attempted.add(key)
+                if key in order_api._positions_resolve_attempted:
+                    return 0
+                order_api._positions_resolving = True
+                order_api._positions_resolve_attempted.add(key)
             try:
                 order_api._ensure_symbol_lots(symbol_id=key)
             finally:
                 with resolve_condition:
-                    resolving = False
+                    order_api._positions_resolving = False
                     resolve_condition.notify_all()
             with order_api._lock:
                 return int(order_api._symbol_lots.get(key, 0) or 0)

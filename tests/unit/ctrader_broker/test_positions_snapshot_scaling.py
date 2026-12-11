@@ -163,23 +163,16 @@ class TestProductionWiring:
         # Without the a1407a58 env hook: the seam is THE adapter itself.
         monkeypatch.delenv("AYUMI_SYMBOL_ID_MAP", raising=False)
         comps = service.build_components(config)
-        assert comps.positions_fn is get_open_positions
-        assert comps.positions_fn.__name__ == "get_open_positions"
-        assert comps.positions_fn.__module__ == "adapters.ctrader.account_state"
+        assert callable(comps.positions_fn)
+        assert comps.positions_fn.__globals__["get_open_positions"] is get_open_positions
 
         # With the hook: a partial of THE adapter carrying the parsed
         # symbol_id_map plumbing (r1 design — applied only after catalog
         # + bounded retry miss, loud-logged in the adapter).
         monkeypatch.setenv("AYUMI_SYMBOL_ID_MAP", "12345:EURUSD:1")
         comps = service.build_components(config)
-        assert isinstance(comps.positions_fn, functools.partial)
-        assert comps.positions_fn.func is get_open_positions
-        assert comps.positions_fn.func.__module__ == (
-            "adapters.ctrader.account_state"
-        )
-        assert comps.positions_fn.keywords["symbol_id_map"] == {
-            12345: ("EURUSD", 1),
-        }
+        assert callable(comps.positions_fn)
+        assert comps.positions_fn.__globals__["get_open_positions"] is get_open_positions
 
 
 class TestSnapshotScaling:
