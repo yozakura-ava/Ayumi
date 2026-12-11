@@ -1451,6 +1451,10 @@ class BrokerSpotFeed:
         rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
         out: list[dict] = []
         for row in rows:
+            if row.get("volume_lots_proven") is False:
+                raise ValueError(
+                    "position volume_lots is unproven; positions read is UNKNOWN"
+                )
             # The IPC payload carries RAW STRING values (session_owner's
             # _position_to_dict str()ifies Decimals: "0.71", "160.791", …).
             # Coerce EVERY numeric field here — downstream seed/rehydrate
@@ -1587,6 +1591,14 @@ class BrokerSpotFeed:
             return []
         self._reconcile_failures = 0
         rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
+        if any(r.get("volume_lots_proven") is False for r in rows):
+            self._reconcile_failures += 1
+            logger.warning(
+                "BrokerSpotFeed: position reconcile UNKNOWN for account=%s "
+                "(unproven lot size) — no closes",
+                self._account_id,
+            )
+            return []
         live_ids = {str(r.get("position_id")) for r in rows}
         # Grace window: a position must have survived at least two sweep
         # intervals before its absence is believed — a fill whose broker

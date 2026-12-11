@@ -159,11 +159,8 @@ class TestPerAccountIsolation:
 
 class TestLoudCatalogFallback:
     def test_missing_symbol_id_degrades_loudly(self, caplog):
-        """Card f6f22701: when the catalog PROVED a symbol table for the
-        account but lacks a position's symbolId, the fallback to
-        SYMBOL_<id> + legacy /100_000 scale must log a WARNING naming
-        the symbolId — never degrade silently (card a1407a58 builds its
-        catalog-retry fix on this signal)."""
+        """A catalog miss keeps the position volume unproven rather than
+        applying a guessed divisor, while logging the symbol id loudly."""
         client = _client_for(
             # Catalog knows ONLY symbolId 3; the position rides symbolId 99.
             [{"symbol_id": 3, "name": "EURUSD", "lot_size": 10_000_000}],
@@ -174,7 +171,8 @@ class TestLoudCatalogFallback:
         assert len(positions) == 1
         pos = positions[0]
         assert pos.symbol == "SYMBOL_99"  # legacy placeholder
-        assert pos.volume_lots == Decimal("77")  # legacy /100_000 scale
+        assert pos.volume_lots is None
+        assert pos.volume_lots_proven is False
         warnings = [
             r for r in caplog.records
             if r.levelno == logging.WARNING and "99" in r.getMessage()

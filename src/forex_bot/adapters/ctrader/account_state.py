@@ -193,12 +193,14 @@ class Position:
     position_id: str
     symbol: str
     side: Literal["BUY", "SELL"]
-    volume_lots: Decimal
+    volume_lots: Decimal | None
     entry_price: Decimal
     sl: Decimal | None
     tp: Decimal | None
     open_time: datetime | None
     unrealized_pnl: Decimal
+    # False means no proven per-symbol lot-size source was available.
+    volume_lots_proven: bool = True
 
 
 @dataclass(frozen=True)
@@ -925,13 +927,16 @@ def _parse_one_position(
         return None
 
     raw_volume = getattr(td, "volume", 0) or 0
+    volume_lots_proven = False
     if catalog_entry is not None and catalog_entry[1]:
         # Card d6f9384d: per-symbol lotSize is the wire authority.
         contract_size = catalog_entry[1]
+        volume_lots_proven = True
     elif lot_size_lookup is not None:
-        contract_size = lot_size_lookup(raw_symbol_id) if raw_symbol_id is not None else _CONTRACT_SIZE
+        contract_size = lot_size_lookup(raw_symbol_id) if raw_symbol_id is not None else None
+        volume_lots_proven = bool(contract_size and contract_size > 0)
     else:
-        contract_size = _CONTRACT_SIZE
+        contract_size = None
     if (
         catalog_entry is not None
         and catalog_entry[0]
@@ -939,18 +944,19 @@ def _parse_one_position(
     ):
         # Card bcb6b232: the symbol NAME is proven but the lotSize is not
         # (evidence class: name proven, lot unproven). The legacy scale
-        # fallback below must never be silent — log it loudly every time
-        # so a wrong-scale read is always diagnosable.
+        # A name-only catalog entry does not prove wire scale; keep this
+        # position explicitly unknown instead of guessing a divisor.
         logger.warning(
             "Reconcile: symbolId=%s name %r proven but lotSize missing "
-            "(account=%d) — using legacy /%d volume scale for this "
-            "position; verify the scale before trusting notional values",
+            "(account=%d) — volume marked unproven; no position scale guessed",
             raw_symbol_id,
             catalog_entry[0],
             ctid_trader_account_id,
-            _CONTRACT_SIZE,
         )
-    volume_lots = Decimal(int(raw_volume)) / Decimal(contract_size)
+    volume_lots = (
+        Decimal(int(raw_volume)) / Decimal(contract_size)
+        if volume_lots_proven else None
+    )
 
     entry_price_raw = getattr(raw, "price", 0) or 0
     entry_price = _price_to_decimal(entry_price_raw)
@@ -976,6 +982,7 @@ def _parse_one_position(
         tp=tp,
         open_time=open_time,
         unrealized_pnl=unrealized_pnl,
+        volume_lots_proven=volume_lots_proven,
     )
 
 

@@ -1628,6 +1628,7 @@ class BrokerSessionOwner:
             ("symbol", getattr(row, "symbol", None)),
             ("side", getattr(row, "side", None)),
             ("volume_lots", getattr(row, "volume_lots", None)),
+            ("volume_lots_proven", getattr(row, "volume_lots_proven", True)),
             ("entry_price", getattr(row, "entry_price", None)),
             ("sl", getattr(row, "sl", None)),
             ("tp", getattr(row, "tp", None)),
