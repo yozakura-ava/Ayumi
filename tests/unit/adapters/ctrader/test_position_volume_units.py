@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
-
 from adapters.ctrader.account_state import _parse_one_position
 from adapters.ctrader.ladder import L2_DEFAULT_CONFIG, LadderState, evaluate_rung
 
