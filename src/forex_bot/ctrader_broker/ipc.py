@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Callable
 
 from ctrader_broker import protocol
-from ctrader_broker.errors import BrokerError
+from ctrader_broker.errors import BrokerError, BrokerUnavailableError
 
 logger = logging.getLogger("ayumi.broker.ipc")
 
@@ -47,6 +47,8 @@ Dispatcher = Callable[[str, dict, int], dict]
 
 #: Per-client buffered-event budget; exceeding it drops the client loudly.
 MAX_OUTBOX_BYTES = 256 * 1024
+MAX_QUEUED_QUERY_REQUESTS = 4
+MAX_QUEUED_PROTECTIVE_REQUESTS = 2
 
 # These handlers can perform a round trip on the one owned cTrader session.
 # They must never run on the selector thread. The worker-side serial gate is
@@ -74,6 +76,38 @@ class _Client:
         self.inbuf = bytearray()
         self.outbox = bytearray()
 
+
+class _SessionGate:
+    def __init__(self):
+        self._cv = threading.Condition()
+        self._active = 0
+        self._transition = False
+    def try_enter(self):
+        with self._cv:
+            if self._transition:
+                return False
+            self._active += 1
+            return True
+    def leave(self):
+        with self._cv:
+            self._active -= 1
+            if self._active == 0:
+                self._cv.notify_all()
+    def transition(self):
+        return _GateTransition(self)
+class _GateTransition:
+    def __init__(self, gate):
+        self.gate = gate
+    def __enter__(self):
+        with self.gate._cv:
+            self.gate._transition = True
+            while self.gate._active:
+                self.gate._cv.wait()
+        return self
+    def __exit__(self, *_):
+        with self.gate._cv:
+            self.gate._transition = False
+            self.gate._cv.notify_all()
 
 class BrokerIPCServer:
     """Single-threaded unix-socket IPC server (newline-delimited JSON).
@@ -111,7 +145,13 @@ class BrokerIPCServer:
         # thread-safe; a cross-thread arm/disarm can strand outbox frames
         # or drop healthy clients.
         self._loop_thread: int | None = None
-        self._workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="broker-ipc")
+        self._query_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="broker-ipc-query")
+        self._protective_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="broker-ipc-protective")
+        self._query_slots = threading.BoundedSemaphore(4 + MAX_QUEUED_QUERY_REQUESTS)
+        self._protective_slots = threading.BoundedSemaphore(4 + MAX_QUEUED_PROTECTIVE_REQUESTS)
+        self._session_gate = _SessionGate()
+        self._counter_lock = threading.Lock()
+        self._accepting = True
         self._upstream_serial = threading.Lock()
         self._completed: queue.Queue[tuple[_Client, bytes, str]] = queue.Queue()
         # IPC counters surfaced in the status payload.
@@ -174,9 +214,12 @@ class BrokerIPCServer:
 
     def close(self) -> None:
         """Close all connections and remove the socket file."""
+        self._accepting = False
+        with self._session_gate.transition():
+            self._query_workers.shutdown(wait=True, cancel_futures=True)
+            self._protective_workers.shutdown(wait=True, cancel_futures=True)
         for client in list(self._buffers.values()):
             self._drop(client)
-        self._workers.shutdown(wait=False, cancel_futures=True)
         if self._server is not None:
             try:
                 self._selector.unregister(self._server)
@@ -238,13 +281,13 @@ class BrokerIPCServer:
     # ── Stats (read from the supervisor thread only) ────────────────────────
 
     def stats(self) -> dict:
-        return {
-            "requests_served": self.requests_served,
-            "errors_served": self.errors_served,
-            "clients_connected": len(self._buffers),
-            "events_sent": self.events_sent,
-            "clients_dropped_slow": self.clients_dropped_slow,
-        }
+        with self._counter_lock:
+            counters = (self.requests_served, self.errors_served, self.events_sent, self.clients_dropped_slow)
+        return {"requests_served": counters[0], "errors_served": counters[1],
+                "clients_connected": len(self._buffers), "events_sent": counters[2],
+                "clients_dropped_slow": counters[3]}
+
+    def lifecycle_transition(self): return self._session_gate.transition()
 
     # ── Event handlers ─────────────────────────────────────────────────────
 
@@ -295,27 +338,43 @@ class BrokerIPCServer:
         try:
             method, params, req_id = protocol.parse_request(frame)
         except protocol.ProtocolViolation as viol:
-            self.errors_served += 1
+            with self._counter_lock:
+                self.errors_served += 1
             self._reply(
                 client,
                 protocol.encode_response_error(viol.code, str(viol), req_id="bad"),
             )
             return
-        self.requests_served += 1
+        with self._counter_lock:
+            self.requests_served += 1
         if method in _UPSTREAM_METHODS:
-            self._workers.submit(self._dispatch_async, client, method, params, req_id)
+            protective = method in {"amend-position", "send-order"}
+            slots = self._protective_slots if protective else self._query_slots
+            workers = self._protective_workers if protective else self._query_workers
+            if not self._accepting or not slots.acquire(blocking=False):
+                with self._counter_lock:
+                    self.errors_served += 1
+                payload = protocol.encode_response_error(
+                    protocol.E_UNAVAILABLE, "session worker capacity unavailable",
+                    req_id=req_id,
+                )
+                self._reply(client, payload)
+                return
+            workers.submit(self._dispatch_async, client, method, params, req_id, slots)
             return
         try:
             result = self._dispatch(method, params, client.cid)
         except BrokerError as exc:
-            self.errors_served += 1
+            with self._counter_lock:
+                self.errors_served += 1
             self._reply(
                 client,
                 protocol.encode_response_error(exc.code, str(exc), req_id=req_id),
             )
             return
         except Exception as exc:  # noqa: BLE001 — envelope everything else
-            self.errors_served += 1
+            with self._counter_lock:
+                self.errors_served += 1
             logger.exception("IPC dispatch failed (method=%s)", method)
             self._reply(
                 client,
@@ -326,8 +385,11 @@ class BrokerIPCServer:
             return
         self._reply(client, protocol.encode_response_ok(result, req_id=req_id))
 
-    def _dispatch_async(self, client: _Client, method: str, params: dict, req_id: str) -> None:
+    def _dispatch_async(self, client: _Client, method: str, params: dict, req_id: str, slots) -> None:
+        entered = self._session_gate.try_enter()
         try:
+            if not entered:
+                raise BrokerUnavailableError("session lifecycle transition in progress")
             # cTrader query methods share one owned session and are serialized
             # across workers. send-order retains its established concurrent
             # routing path: the session's order API already owns that
@@ -339,12 +401,17 @@ class BrokerIPCServer:
                     result = self._dispatch(method, params, client.cid)
             payload = protocol.encode_response_ok(result, req_id=req_id)
         except BrokerError as exc:
-            self.errors_served += 1
+            with self._counter_lock:
+                self.errors_served += 1
             payload = protocol.encode_response_error(exc.code, str(exc), req_id=req_id)
         except Exception as exc:  # noqa: BLE001
-            self.errors_served += 1
+            with self._counter_lock:
+                self.errors_served += 1
             logger.exception("async IPC dispatch failed (method=%s)", method)
             payload = protocol.encode_response_error(protocol.E_INTERNAL, f"internal error: {exc}", req_id=req_id)
+        if entered:
+            self._session_gate.leave()
+        slots.release()
         self._completed.put((client, payload, req_id))
 
     def _flush_completed(self) -> None:

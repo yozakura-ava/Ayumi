@@ -194,6 +194,7 @@ class BrokerSessionOwner:
         self._recent_drops: deque[dict] = deque(maxlen=20)
         # Injected by service.py for the status payload (ipc server stats).
         self.ipc_stats_cb: Callable[[], dict] = lambda: {}
+        self.lifecycle_gate_cb: Callable[[], Any] | None = None
         # CB2 r2 (rin M3): adapter-thread event emitters NEVER touch the hub
         # or the IPC selector cross-thread. emit_* enqueue zero-arg closures
         # here; the supervisor loop drains them via drain_events() so ALL
@@ -241,7 +242,11 @@ class BrokerSessionOwner:
             else:
                 timer.next_due = now + timer.interval_s
             try:
-                timer.fn()
+                if self.lifecycle_gate_cb is not None and timer.name in {"connect", "watch", "positions-push"}:
+                    with self.lifecycle_gate_cb():
+                        timer.fn()
+                else:
+                    timer.fn()
             except Exception:  # noqa: BLE001 — a job failure must not kill the loop
                 logger.exception("supervisor job %s raised", timer.name)
 
