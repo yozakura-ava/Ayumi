@@ -72,3 +72,22 @@ def test_eleven_seventy_seven_unit_positions_do_not_become_77_lots():
         for _ in range(11)
     ]
     assert sum(float(p.volume_lots) for p in rows if p and p.volume_lots) == pytest.approx(8.47)
+
+@pytest.mark.parametrize(
+    ("symbol_id", "volume", "lot_size", "expected"),
+    [(3, 7_700_000, 10_000_000, Decimal("0.77")),
+     (3, 5_000_000, 10_000_000, Decimal("0.5")),
+     (99, 1_700, 10_000, Decimal("0.17"))],
+)
+def test_live_parser_uses_send_path_lot_table(symbol_id, volume, lot_size, expected):
+    pos = _parse_one_position(
+        _raw_position(volume, symbol_id=symbol_id),
+        ctid_trader_account_id=49738376,
+        # The parser must prefer the send-path table even if a stale catalog
+        # entry exposes the legacy divisor.
+        symbol_catalog={symbol_id: ("XAUUSD" if symbol_id == 99 else "EURUSD", 100_000)},
+        lot_size_lookup=lambda sid: lot_size if sid == symbol_id else 0,
+    )
+    assert pos is not None
+    assert pos.volume_lots == expected
+    assert pos.volume_lots_proven is True

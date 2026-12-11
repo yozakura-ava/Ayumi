@@ -277,6 +277,7 @@ def get_open_positions(
     *,
     timeout: float = _DEFAULT_TIMEOUT_SEC,
     symbol_id_map: dict[int, tuple[str, int]] | None = None,
+    lot_size_lookup: Callable[[int], int] | None = None,
 ) -> list[Position]:
     """Query open positions via ``ProtoOAReconcileReq``.
 
@@ -368,6 +369,7 @@ def get_open_positions(
         Protobuf=Protobuf,
         ctid_trader_account_id=ctid_trader_account_id,
         symbol_catalog=symbol_catalog,
+        lot_size_lookup=lot_size_lookup,
         symbol_repair=symbol_repair,
     )
 
@@ -929,7 +931,17 @@ def _parse_one_position(
     raw_volume = getattr(td, "volume", 0) or 0
     volume_lots_proven = False
     contract_size: int | None
-    if catalog_entry is not None and catalog_entry[1]:
+    resolved_lot_size = (
+        lot_size_lookup(raw_symbol_id)
+        if lot_size_lookup is not None and raw_symbol_id is not None
+        else None
+    )
+    if resolved_lot_size and resolved_lot_size > 0:
+        # The order API's cache is the same SymbolsList+SymbolById authority
+        # used by send_order; this is the exact inverse of its multiplier.
+        contract_size = int(resolved_lot_size)
+        volume_lots_proven = True
+    elif catalog_entry is not None and catalog_entry[1]:
         # Card d6f9384d: per-symbol lotSize is the wire authority.
         contract_size = catalog_entry[1]
         volume_lots_proven = True

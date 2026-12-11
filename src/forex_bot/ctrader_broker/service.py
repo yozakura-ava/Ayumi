@@ -263,11 +263,21 @@ def build_components(config: BrokerConfig) -> Components:
         if config.symbol_id_map is not None
         else _parse_symbol_id_map(os.environ.get(SYMBOL_ID_MAP_ENV))
     )
-    positions_fn = (
-        partial(get_open_positions, symbol_id_map=symbol_id_map)
-        if symbol_id_map is not None
-        else get_open_positions
-    )
+    def positions_fn(session: Any, account_id: int, *, timeout: float):
+        # Use the order API's per-symbol cache: the same lotSize source that
+        # multiplies lots on send is the divisor on the read boundary.
+        try:
+            session.prefetch_order_catalog()
+        except Exception as exc:  # live fail-closed path
+            logger.warning("positions: order catalog unavailable: %s", exc)
+        order_api = getattr(session, "_order_api", None)
+        lot_sizes = dict(getattr(order_api, "_symbol_lots", {}) or {})
+        def lookup(symbol_id: int) -> int:
+            return lot_sizes.get(int(symbol_id), 0)
+        kwargs = {"timeout": timeout, "lot_size_lookup": lookup}
+        if symbol_id_map is not None:
+            kwargs["symbol_id_map"] = symbol_id_map
+        return get_open_positions(session, account_id, **kwargs)
 
     def session_factory() -> cTraderSession:
         return cTraderSession(

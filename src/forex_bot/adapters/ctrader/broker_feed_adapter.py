@@ -1451,9 +1451,12 @@ class BrokerSpotFeed:
         rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
         out: list[dict] = []
         for row in rows:
-            if row.get("volume_lots_proven") is False:
-                raise ValueError(
-                    "position volume_lots is unproven; positions read is UNKNOWN"
+            unproven_volume = row.get("volume_lots_proven") is False
+            if unproven_volume:
+                logger.warning(
+                    "BrokerSpotFeed.reconcile_positions: position %s has "
+                    "unproven volume; preserving typed UNKNOWN row",
+                    row.get("position_id"),
                 )
             # The IPC payload carries RAW STRING values (session_owner's
             # _position_to_dict str()ifies Decimals: "0.71", "160.791", …).
@@ -1501,6 +1504,7 @@ class BrokerSpotFeed:
                     "direction": direction,
                     "side": side or None,
                     "volume": volume,
+                    "volume_lots_proven": not unproven_volume,
                     "entry_price": entry_price,
                     "stop_loss": stop_loss,
                     "take_profit": take_profit,
