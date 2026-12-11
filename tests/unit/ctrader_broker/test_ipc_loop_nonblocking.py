@@ -489,6 +489,8 @@ def test_amend_send_order_and_query_keep_request_correlations() -> None:
     with _running_server(dispatch) as (_server, path):
         calls = [("amend-position", "amend"), ("send-order", "order"), ("positions", "query")]
         threads = [threading.Thread(target=lambda m=m, r=r: _request(path, m, {"request": r})) for m, r in calls]
-        for thread in threads: thread.start()
-        for thread in threads: thread.join(2)
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(2)
     assert replies == {r: {"method": m, "request": r} for m, r in calls}
