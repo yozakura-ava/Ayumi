@@ -328,3 +328,128 @@ def test_concurrent_pooled_requests_have_exact_thread_safe_counters() -> None:
         assert stats["requests_served"] == 2 * count
         assert stats["errors_served"] == count
         assert len(errors) == count
+        assert server._completed.maxsize == 14
+
+
+def test_lifecycle_timer_never_waits_on_gate_and_defers_mutation() -> None:
+    from ctrader_broker.ipc import _SessionGate
+
+    gate = _SessionGate()
+    mutated: list[str] = []
+    assert gate.try_enter()
+    started = time.monotonic()
+    assert gate.try_transition() is None
+    assert time.monotonic() - started < 0.05
+    assert not mutated
+    gate.leave()
+    transition = gate.try_transition()
+    assert transition is not None
+    with transition:
+        mutated.append("connected")
+    assert mutated == ["connected"]
+
+
+def test_positions_push_uses_query_lane_and_skips_when_full() -> None:
+    owner = type("Owner", (), {})()
+    owner._enqueue_event = lambda event: event()
+    owner._publish_positions_push = lambda snap: None
+    owner_threads: list[str] = []
+    def snapshot():
+        owner_threads.append(threading.current_thread().name)
+        return {"positions": []}
+    owner.positions_snapshot = snapshot
+    server = BrokerIPCServer(Path(tempfile.gettempdir()) / f"ayumi-push-{os.getpid()}.sock", lambda *args: {})
+    assert server.schedule_positions_push(owner)
+    for _ in range(8):
+        assert server._query_slots.acquire(blocking=False)
+    assert not server.schedule_positions_push(owner)
+    for _ in range(8):
+        server._query_slots.release()
+    deadline = time.monotonic() + 1.0
+    while not owner_threads and time.monotonic() < deadline:
+        time.sleep(0.01)
+    server._query_workers.shutdown(wait=True)
+    server._protective_workers.shutdown(wait=True)
+    assert owner_threads and owner_threads[0].startswith("broker-ipc-query")
+
+
+def test_concurrent_amend_send_query_creates_one_api_and_keeps_verdicts() -> None:
+    import ctrader_broker.session_owner as session_owner_module
+
+    created = []
+    class FakeApi:
+        def __init__(self, session, account):
+            self._session = session
+            created.append(self)
+            time.sleep(0.05)
+        def amend_position_sltp(self, *args, **kwargs):
+            return {"verdict": "amend"}
+    old = session_owner_module.SessionOrderApi
+    session_owner_module.SessionOrderApi = FakeApi
+    try:
+        owner = object.__new__(session_owner_module.BrokerSessionOwner)
+        owner._session = object()
+        owner._account_id = 7
+        owner._default_order_api = None
+        owner._amend_fn = None
+        owner._order_api_lock = threading.Lock()
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(owner._resolve_amend_fn())) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(1.0)
+        assert len(created) == 1
+        assert results and all(result.__func__ is created[0].amend_position_sltp.__func__ for result in results)
+    finally:
+        session_owner_module.SessionOrderApi = old
+
+
+def test_same_position_amend_rejects_second_without_upstream_send() -> None:
+    import ctrader_broker.session_owner as session_owner_module
+
+    owner = object.__new__(session_owner_module.BrokerSessionOwner)
+    owner._session = type("Session", (), {"is_operational": True})()
+    owner._amend_fn = None
+    owner._account_id = 1
+    owner._default_order_api = None
+    owner._order_api_lock = threading.Lock()
+    owner._amend_inflight = set()
+    owner._amend_inflight_lock = threading.Lock()
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+    def amend(pid, **kwargs):
+        calls.append(pid)
+        entered.set()
+        assert release.wait(1.0)
+        return {"status": "ok"}
+    owner._resolve_amend_fn = lambda: amend
+    params = {"position_id": 7, "sl": 1.1, "ref_price": 1.0}
+    first = threading.Thread(target=lambda: owner.amend_position(params))
+    first.start()
+    assert entered.wait(1.0)
+    try:
+        owner.amend_position(params)
+    except BrokerUnavailableError as exc:
+        assert exc.code == "E_UNAVAILABLE"
+    else:
+        raise AssertionError("same-position amend was not rejected")
+    assert calls == [7]
+    release.set()
+    first.join(1.0)
+    owner.amend_position({**params, "position_id": 8})
+    assert calls == [7, 8]
+
+
+def test_completed_queue_is_total_lane_capacity_and_drains_on_close() -> None:
+    server = BrokerIPCServer(Path(tempfile.gettempdir()) / f"ayumi-bound-{os.getpid()}.sock", lambda *args: {})
+    assert server._completed.maxsize == (4 + 4 + 4 + 2)
+    assert server._completed.maxsize == 14
+    client = type("Client", (), {"cid": 1})()
+    server._completed.put_nowait((client, b"", "queued"))
+    assert server._completed.qsize() == 1
+    server._flush_completed()
+    assert server._completed.empty()
+    server._query_workers.shutdown(wait=True)
+    server._protective_workers.shutdown(wait=True)
