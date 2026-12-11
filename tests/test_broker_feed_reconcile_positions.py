@@ -6,16 +6,19 @@ source, and parse round-trips mirror the session_owner positions payload.
 from __future__ import annotations
 
 import ast
+from datetime import datetime, timezone
 import inspect
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_PROJECT_ROOT / "src" / "forex_bot"))
 
 from adapters.ctrader.broker_feed_adapter import BrokerSpotFeed  # noqa: E402
+from ctrader_broker.session_owner import BrokerSessionOwner  # noqa: E402
 
 
 # --- Lock test: the source of reconcile_positions must contain ZERO
@@ -227,3 +230,62 @@ def test_reconcile_positions_skips_bad_rows_without_failing_read() -> None:
     feed = _make_feed()
     feed._client.request.return_value = {"count": 1, "positions": [{"position_id": "x"}]}
     assert feed.reconcile_positions() == []
+
+
+def test_reconcile_unknown_keeps_tracking_and_reports_failure() -> None:
+    feed = _make_feed()
+    feed._running = True
+    feed._tracked_positions = {
+        99: {
+            "order_id": "o99",
+            "symbol": "EURUSD",
+            "direction": "long",
+            "opened_monotonic": 0.0,
+        }
+    }
+    feed._client.request.side_effect = RuntimeError("timeout")
+
+    assert feed._reconcile_once() == []
+    assert 99 in feed._tracked_positions
+    assert feed._reconcile_failures == 1
+    assert "consecutive failures=1" in feed.health_snapshot()["reconcile"]["line"]
+
+
+def test_reconcile_flat_book_closes_after_grace() -> None:
+    feed = _make_feed()
+    feed._running = True
+    feed._tracked_positions = {
+        99: {
+            "order_id": "o99",
+            "symbol": "EURUSD",
+            "direction": "long",
+            "opened_monotonic": 0.0,
+        }
+    }
+    feed._client.request.return_value = {"count": 0, "positions": []}
+
+    payloads = feed._reconcile_once()
+    assert [p["position_id"] for p in payloads] == [99]
+    assert payloads[0]["reason"] == "reconcile_absent"
+    assert 99 not in feed._tracked_positions
+
+
+def test_session_health_reports_push_cadence_not_request_timeout() -> None:
+    owner = object.__new__(BrokerSessionOwner)
+    owner._session = None
+    owner._lifecycle = SimpleNamespace(expires_at=None)
+    owner._halted = False
+    owner._halted_reason = None
+    owner._positions_read_failures = 2
+    owner._config = SimpleNamespace(positions_push_interval_s=5.0)
+    owner._account_id = 1
+    owner._role = "primary"
+    owner._conn_state = SimpleNamespace(
+        state=SimpleNamespace(value="disconnected")
+    )
+    owner._manager = SimpleNamespace(is_fully_operational=False)
+    owner._started_at = datetime.now(timezone.utc)
+
+    reconcile = owner.health_snapshot()["checks"]["positions_reconcile"]
+    assert reconcile["interval_s"] == 5.0
+    assert "cadence=5.0s push + on-demand" in reconcile["line"]

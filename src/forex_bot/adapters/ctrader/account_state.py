@@ -289,14 +289,13 @@ def get_open_positions(
         timeout: Seconds to wait for the response before giving up.
 
     Returns:
-        A list of :class:`Position`. Empty list if no open positions
-        **or** if the request timed out (caller cannot distinguish —
-        both are "no positions to act on").
+        A list of :class:`Position`. An empty list means the reconcile
+        response explicitly reported no open positions.
 
     Raises:
-        PositionsQueryError: On protocol-level errors that prevent
-            parsing (wrong payload type, etc). Empty reconcile responses
-            are NOT considered errors.
+        PositionsQueryError: When the request times out or a protocol-level
+            error prevents parsing (wrong payload type, etc). A timeout is
+            UNKNOWN, never an empty book that callers could mistake for flat.
     """
     from ctrader_open_api.messages.OpenApiMessages_pb2 import (
         ProtoOAReconcileReq,
@@ -313,7 +312,12 @@ def get_open_positions(
             timeout,
             ctid_trader_account_id,
         )
-        return []
+        raise PositionsQueryError(
+            f"get_open_positions: cTrader reconcile timed out after {timeout:.1f}s "
+            f"(account={ctid_trader_account_id})"
+        )
+
+    _validate_reconcile_response(response)
 
     # Card d6f9384d: resolve the per-symbol symbolName + lotSize catalog
     # BEFORE parsing. Wire volume is ``lots × lotSize`` with the PER-SYMBOL
@@ -783,6 +787,7 @@ def _parse_reconcile_response(
     when present it drives BOTH the true per-symbol volume scale and the
     real symbol name (see ``_parse_one_position``).
     """
+    _validate_reconcile_response(response)
     payload = response
     # If response is a protobuf envelope with a payload attribute, extract.
     if hasattr(response, "DESCRIPTOR") and not hasattr(response, "position"):
@@ -813,6 +818,17 @@ def _parse_reconcile_response(
             positions.append(position)
 
     return positions
+
+
+def _validate_reconcile_response(response: Any) -> None:
+    """Reject every reply that is not the broker's reconcile response."""
+    payload_type = getattr(response, "payloadType", None)
+    if payload_type != _RECONCILE_RES_PAYLOAD_TYPE:
+        raise PositionsQueryError(
+            "get_open_positions: expected ProtoOAReconcileRes "
+            f"(payloadType={_RECONCILE_RES_PAYLOAD_TYPE}), received "
+            f"{type(response).__name__} (payloadType={payload_type!r})"
+        )
 
 
 def _parse_one_position(
