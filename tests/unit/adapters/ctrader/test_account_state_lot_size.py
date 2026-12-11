@@ -28,6 +28,7 @@ from typing import Any
 from adapters.ctrader.account_state import (
     _CONTRACT_SIZE,
     get_open_positions,
+    read_account_snapshot,
 )
 
 ACCT_A = 100200201
@@ -171,7 +172,7 @@ class TestLoudCatalogFallback:
         assert len(positions) == 1
         pos = positions[0]
         assert pos.symbol == "SYMBOL_99"  # legacy placeholder
-        assert pos.volume_lots == Decimal("77")
+        assert pos.volume_lots is None
         assert pos.volume_lots_proven is False
         warnings = [
             r for r in caplog.records
@@ -195,3 +196,21 @@ class TestLoudCatalogFallback:
             r for r in caplog.records
             if r.levelno >= logging.WARNING and "symbol catalog" in r.getMessage()
         ]
+
+
+def test_read_account_snapshot_never_exports_legacy_scaled_unproven_volume(
+    monkeypatch,
+):
+    client = _client_for(
+        [],
+        [{"position_id": "555", "symbol_id": 99, "volume": 7_700_000}],
+    )
+    monkeypatch.setattr(
+        "adapters.ctrader.account_state.get_balance",
+        lambda *args, **kwargs: Decimal("1000"),
+    )
+    snapshot = read_account_snapshot(client, ACCT_A)
+    position = snapshot["positions"][0]
+    assert position.volume_lots is None
+    assert position.volume_lots_proven is False
+    assert all(value != Decimal("77") for value in position.__dict__.values())

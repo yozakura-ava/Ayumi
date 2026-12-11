@@ -905,11 +905,10 @@ def _parse_one_position(
                 # read (card a1407a58 builds its catalog-retry fix on this).
                 logger.warning(
                     "Reconcile: symbolId=%s missing from symbol catalog "
-                    "(account=%d) — falling back to SYMBOL_<id> placeholder "
-                    "name and legacy /%d volume scale for this position",
+                    "(account=%d) — using SYMBOL_<id> placeholder name "
+                    "and UNKNOWN volume; no scale is guessed",
                     raw_symbol_id,
                     ctid_trader_account_id,
-                    _CONTRACT_SIZE,
                 )
             symbol_name = _symbol_id_to_name(raw_symbol_id, account_id=ctid_trader_account_id)
 
@@ -946,15 +945,19 @@ def _parse_one_position(
         contract_size = catalog_entry[1]
         volume_lots_proven = True
     elif lot_size_lookup is not None:
-        resolved = (
-            lot_size_lookup(raw_symbol_id) if raw_symbol_id is not None else None
+        # Reuse the single lookup result; retrying here would defeat the
+        # service guard's failed-resolution wakeup and consume two attempts
+        # in one position parse.
+        contract_size = (
+            int(resolved_lot_size)
+            if resolved_lot_size and resolved_lot_size > 0
+            else None
         )
-        contract_size = int(resolved) if resolved and resolved > 0 else None
         volume_lots_proven = contract_size is not None
     else:
-        # Preserve the compatibility projection; reconcile_positions rejects
-        # the unproven marker before any downstream consumer sees it.
-        contract_size = _CONTRACT_SIZE
+        # An absent lot-size authority is not consumable: the raw wire
+        # volume must never be projected through the legacy divisor.
+        contract_size = None
     if (
         catalog_entry is not None
         and catalog_entry[0]

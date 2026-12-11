@@ -202,7 +202,7 @@ class TestNameOnlyRepairSucceedsCardC85bf4e6:
             positions = get_open_positions(client, ACCT_A)
         pos = positions[0]
         assert pos.symbol == "USDJPY", "real name, no SYMBOL_ placeholder"
-        assert pos.volume_lots == Decimal("1")
+        assert pos.volume_lots is None
         assert pos.volume_lots_proven is False
         assert not any(
             "missing from symbol catalog" in r.getMessage() for r in caplog.records
@@ -311,7 +311,7 @@ class TestRepairExhaustedFallsThroughLoud:
             positions = get_open_positions(client, ACCT_A)
         pos = positions[0]
         assert pos.symbol == f"SYMBOL_{USDJPY_SYMBOL_ID}"
-        assert pos.volume_lots == Decimal("1")
+        assert pos.volume_lots is None
         assert pos.volume_lots_proven is False
         warnings = [
             r for r in caplog.records

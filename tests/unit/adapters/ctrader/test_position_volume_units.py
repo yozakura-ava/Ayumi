@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
-from types import SimpleNamespace
-from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
 import time
-
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from adapters.ctrader.account_state import _parse_one_position
@@ -49,7 +48,7 @@ def test_unproven_wire_volume_is_not_guessed():
         symbol_catalog={4: ("USDJPY", 0)},
     )
     assert pos is not None
-    assert pos.volume_lots == Decimal("77")
+    assert pos.volume_lots is None
     assert pos.volume_lots_proven is False
 
 
@@ -112,6 +111,29 @@ class _FakeOrderApi:
                 3: 10_000_000, 4: 10_000_000, 99: 10_000
             })
 
+class _RetryOrderApi(_FakeOrderApi):
+    def __init__(self, lots=None, *, failures=0, reconnect_lots=None):
+        super().__init__(lots)
+        self.failures = failures
+        self.reconnect_lots = reconnect_lots
+        self.block = False
+        self.resolve_started = threading.Event()
+        self.resolve_release = threading.Event()
+
+    def _ensure_symbol_lots(self, *, symbol_id):
+        self.fetches += 1
+        if self.block:
+            self.resolve_started.set()
+            self.resolve_release.wait(timeout=2)
+        with self._lock:
+            if self.failures:
+                self.failures -= 1
+                raise RuntimeError("catalog unavailable")
+            self._symbol_lots.update(self.reconnect_lots or {
+                3: 10_000_000, 4: 10_000_000, 99: 10_000,
+            })
+
+
 class _FakeSession:
     def __init__(self, api):
         self.api = api
@@ -119,9 +141,19 @@ class _FakeSession:
     def _get_order_api(self):
         return self.api
 
+def _single_position(session, account_id, *, timeout, lot_size_lookup,
+                      symbol_catalog, **kwargs):
+    return [_parse_one_position(
+        _raw_position(7_700_000, 3),
+        ctid_trader_account_id=account_id,
+        lot_size_lookup=lot_size_lookup,
+        symbol_catalog=symbol_catalog,
+    )]
+
+
 def _production_positions_fn(tmp_path, monkeypatch):
-    from ctrader_broker.config import BrokerConfig
     import ctrader_broker.service as service
+    from ctrader_broker.config import BrokerConfig
 
     data = tmp_path / "data"
     data.mkdir()
@@ -197,3 +229,49 @@ def test_production_positions_unresolved_lot_is_marked_unproven(tmp_path, monkey
     fn = _production_positions_fn(tmp_path, monkeypatch)
     row = fn(_FakeSession(_FakeOrderApi()), 49738376, timeout=1)[0]
     assert row.volume_lots_proven is False
+
+
+def test_failed_cold_resolve_is_retried_on_next_read(tmp_path, monkeypatch):
+    import ctrader_broker.service as service
+    monkeypatch.setattr(service, "get_open_positions", _single_position)
+    api = _RetryOrderApi(failures=1)
+    fn = _production_positions_fn(tmp_path, monkeypatch)
+    session = _FakeSession(api)
+    first = fn(session, 49738376, timeout=1)
+    assert all(not row.volume_lots_proven for row in first)
+    second = fn(session, 49738376, timeout=1)
+    assert [row.volume_lots for row in second] == [Decimal("0.77")]
+    assert api.fetches == 2
+
+
+def test_reconnect_cache_reset_invalidates_attempted_symbols(tmp_path, monkeypatch):
+    import ctrader_broker.service as service
+    monkeypatch.setattr(service, "get_open_positions", _single_position)
+    api = _RetryOrderApi()
+    fn = _production_positions_fn(tmp_path, monkeypatch)
+    session = _FakeSession(api)
+    fn(session, 49738376, timeout=1)
+    assert api.fetches == 1
+    with api._lock:
+        api._symbol_lots.clear()
+    fn(session, 49738376, timeout=1)
+    assert api.fetches == 2
+
+
+def test_failed_cold_resolve_wakes_concurrent_reader(tmp_path, monkeypatch):
+    import ctrader_broker.service as service
+    monkeypatch.setattr(service, "get_open_positions", _single_position)
+    api = _RetryOrderApi(failures=1)
+    fn = _production_positions_fn(tmp_path, monkeypatch)
+    session = _FakeSession(api)
+    api.block = True
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(fn, session, 49738376, timeout=1) for _ in range(2)]
+        assert api.resolve_started.wait(timeout=1)
+        api.resolve_release.set()
+        results = [future.result() for future in futures]
+    assert all(
+        not row.volume_lots_proven and row.volume_lots is None
+        for result in results for row in result
+    )
+    assert api.fetches == 1

@@ -284,6 +284,22 @@ def build_components(config: BrokerConfig) -> Components:
                 order_api._positions_resolve_condition = resolve_condition
                 order_api._positions_resolving = False
                 order_api._positions_resolve_attempted = set()
+                order_api._positions_resolve_cache_snapshot = None
+                order_api._positions_resolve_failure_generation = 0
+            cache_snapshot = tuple(sorted(
+                (str(key), int(value))
+                for key, value in order_api._symbol_lots.items()
+            ))
+            previous_snapshot = order_api._positions_resolve_cache_snapshot
+            if (
+                previous_snapshot is not None
+                and cache_snapshot != previous_snapshot
+            ):
+                # The order API owns this cache and clears/replaces it on
+                # reconnect. Invalidate service-side negative knowledge when
+                # its contents change, without touching broker_order_state.py.
+                order_api._positions_resolve_attempted.clear()
+            order_api._positions_resolve_cache_snapshot = cache_snapshot
         symbol_catalog = {
             int(symbol_id): (name, lot_sizes.get(int(symbol_id), 0))
             for name, symbol_id in symbol_ids.items()
@@ -294,20 +310,42 @@ def build_components(config: BrokerConfig) -> Components:
                 lot = order_api._symbol_lots.get(key)
                 if lot:
                     return lot
+                failure_generation = (
+                    order_api._positions_resolve_failure_generation
+                )
                 while order_api._positions_resolving:
                     resolve_condition.wait()
                     lot = order_api._symbol_lots.get(key)
                     if lot:
                         return lot
+                    if (
+                        order_api._positions_resolve_failure_generation
+                        != failure_generation
+                    ):
+                        return 0
                 if key in order_api._positions_resolve_attempted:
                     return 0
                 order_api._positions_resolving = True
                 order_api._positions_resolve_attempted.add(key)
             try:
                 order_api._ensure_symbol_lots(symbol_id=key)
+            except Exception as exc:  # noqa: BLE001 - fail closed as UNKNOWN
+                logger.warning(
+                    "Position lot-size resolve failed for symbolId=%s: %s",
+                    key,
+                    exc,
+                )
             finally:
                 with resolve_condition:
                     order_api._positions_resolving = False
+                    if not order_api._symbol_lots.get(key):
+                        order_api._positions_resolve_attempted.discard(key)
+                        order_api._positions_resolve_failure_generation += 1
+                    order_api._positions_resolve_cache_snapshot = tuple(sorted(
+                        (str(cache_key), int(cache_value))
+                        for cache_key, cache_value
+                        in order_api._symbol_lots.items()
+                    ))
                     resolve_condition.notify_all()
             with order_api._lock:
                 return int(order_api._symbol_lots.get(key, 0) or 0)
