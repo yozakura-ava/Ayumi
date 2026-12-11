@@ -394,7 +394,7 @@ class BrokerIPCServer:
             # across workers. send-order retains its established concurrent
             # routing path: the session's order API already owns that
             # serialization, and its verdict callback routes by client id.
-            if method == "send-order":
+            if method in {"send-order", "amend-position"}:
                 result = self._dispatch(method, params, client.cid)
             else:
                 with self._upstream_serial:
