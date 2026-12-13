@@ -60,7 +60,12 @@ logger = logging.getLogger("ayumi.ops.remediate_position_sl")
 
 DEFAULT_CONFIG = REPO_ROOT / "data" / "ops" / "position_sl_remediation.json"
 DEFAULT_ALERTS = REPO_ROOT / "data" / "ops" / "position_sl_watchdog_alerts.jsonl"
-DEFAULT_LEDGER = REPO_ROOT / "runs" / "tft-real-20261124" / "tft_trade_v1.jsonl"
+#: Live intent ledger (card a10f24b3: absolute-anchor rule — the old
+#: REPO_ROOT/runs/tft-real-20261124 default was the DEAD prior forward-test
+#: file; the live run's emission lands at the services root).
+DEFAULT_LEDGER = Path(
+    "/home/ava-agent/services/ayumi-engine/data/rsi_v2/live/tft_trade_v1.jsonl"
+)
 
 #: Position is this many stop-distances past entry (price-space) → the
 #: close-at-market RECOMMENDATION fires (never auto-executed).
@@ -81,6 +86,16 @@ class RefPriceStaleError(BrokerProtocolError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, error_code="E_REF_PRICE_STALE")
+
+
+class NoPriceReferenceError(BrokerProtocolError):
+    """No finite current-price reference exists (card a10f24b3 folded
+    defect: markets closed / feed down used to surface as a raw
+    ``TypeError`` out of ``compute_target_sl``). Typed fail-closed
+    refusal — never a bare TypeError."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, error_code="E_NO_PRICE_REF")
 
 
 def resolve_symbol_row(row: dict) -> tuple[str | None, int | None, bool]:
@@ -174,7 +189,22 @@ def compute_target_sl(
 
     Protective side: long (buy) SL BELOW ref; short (sell) SL ABOVE ref.
     Returns ``(target_sl, basis)``.
+
+    Card a10f24b3 folded defect: a missing/non-finite ``ref_price`` (no
+    live price reference — markets closed) used to raise a raw TypeError
+    at the comparison below. It is now a typed fail-closed refusal.
     """
+    if (
+        ref_price is None
+        or isinstance(ref_price, bool)
+        or not math.isfinite(float(ref_price))
+        or float(ref_price) <= 0
+    ):
+        raise NoPriceReferenceError(
+            "no usable current-price reference for the SL target "
+            f"(ref_price={ref_price!r}) — remediation refused fail-closed"
+        )
+    ref_price = float(ref_price)
     if intended_sl is not None and intended_sl > 0 and math.isfinite(intended_sl):
         if side == "buy" and intended_sl < ref_price:
             return intended_sl, "intended_still_protective"
@@ -277,8 +307,15 @@ def build_plan(
     cap_bps: float,
     timeout_s: float,
     max_ref_age_s: float = DEFAULT_MAX_REF_AGE_S,
+    ledger_strict: bool = False,
 ) -> dict:
-    """Resolve one naked position → amend plan (server truth + policy)."""
+    """Resolve one naked position → amend plan (server truth + policy).
+
+    ``ledger_strict`` (card a10f24b3): True when the caller used the
+    IMPLICIT default ledger — a missing/unreadable default is then a
+    typed fail-closed refusal, never a silent no-intent plan. An
+    explicitly passed ``--ledger`` keeps the named best-effort degrade.
+    """
     snap = client.positions()
     rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
     row = next(
@@ -370,8 +407,29 @@ def build_plan(
 
         intents = load_ledger_intents(ledger_path)
         intended_sl = intents.get(position_id, {}).get("sl_intended")
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if ledger_strict:
+            raise BrokerProtocolError(
+                f"default intent ledger absent/unreadable ({exc}) — refusing "
+                "to plan without intents from an implicit dead path (card "
+                "a10f24b3 fail-closed); pass --ledger explicitly to override"
+            ) from exc
         intended_sl = None
+    if (
+        ref_price is None
+        or isinstance(ref_price, bool)
+        or not math.isfinite(float(ref_price))
+    ):
+        # Card a10f24b3 folded defect (reproduced 2026-12-13, --mode manual,
+        # positions 310498498/310505169): no live price reference (markets
+        # closed) used to die as a raw TypeError inside compute_target_sl.
+        # Typed refusal naming the position and the cause instead.
+        raise NoPriceReferenceError(
+            f"position {position_id} (symbol={symbol!r}): no live price "
+            "reference could be resolved (markets closed / feed down) — "
+            "SL target refused fail-closed; re-run when a fresh M1 bar is "
+            "available"
+        )
     target_sl, basis = compute_target_sl(side, ref_price, intended_sl, cap_bps)
     fallback_sl, fallback_basis = compute_fallback_sl(
         side, row.get("entry_price"), ref_price, target_sl, cap_bps
@@ -510,7 +568,10 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
                         default="manual")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                         help="auto-arm config json (auto_arm: false default)")
-    parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
+    parser.add_argument("--ledger", type=Path, default=None,
+                        help="intent ledger jsonl (default: the live services-"
+                        "root ledger, STRICT — absent default refuses "
+                        "fail-closed; explicit path keeps best-effort degrade)")
     parser.add_argument("--alerts", type=Path, default=DEFAULT_ALERTS)
     parser.add_argument("--cap-bps", type=float, default=20.0,
                         help="market-cap SL distance beyond current price (bps)")
@@ -528,6 +589,9 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
     args = parser.parse_args(argv)
     if not math.isfinite(args.max_ref_age_s) or args.max_ref_age_s < 0:
         parser.error("--max-ref-age-s must be a finite non-negative number")
+    ledger_strict = args.ledger is None
+    if args.ledger is None:
+        args.ledger = DEFAULT_LEDGER
 
     client = BrokerClient(args.socket, timeout_s=max(args.timeout_s, 25.0))
 
@@ -550,6 +614,7 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
             cap_bps=args.cap_bps,
             timeout_s=args.timeout_s,
             max_ref_age_s=args.max_ref_age_s,
+            ledger_strict=ledger_strict,
         )
     except BrokerUnavailableError as exc:
         print(f"BROKER DOWN: {exc}", file=sys.stderr)

@@ -64,7 +64,14 @@ logger = logging.getLogger("ayumi.ops.position_sl_watchdog")
 #: Canonical ops-alert stream (D3's file; D4's engine alerts land here too,
 #: distinguished by the ``source`` field).
 DEFAULT_ALERTS = REPO_ROOT / "data" / "ops" / "position_sl_watchdog_alerts.jsonl"
-DEFAULT_LEDGER = REPO_ROOT / "runs" / "tft-real-20261124" / "tft_trade_v1.jsonl"
+#: Live intent ledger (card a10f24b3: absolute-anchor rule — the old
+#: REPO_ROOT/runs/tft-real-20261124 default was the DEAD prior forward-test
+#: file; the live run's emission lands at the services root). An IMPLICIT
+#: default that is absent/unreadable refuses fail-closed (exit 5 + HIGH
+#: alert) — never a silent empty-intent sweep.
+DEFAULT_LEDGER = Path(
+    "/home/ava-agent/services/ayumi-engine/data/rsi_v2/live/tft_trade_v1.jsonl"
+)
 
 #: Owner's ceiling: the watchdog must run at least this often while open
 #: positions exist. An interval above this REFUSES at startup (exit 2).
@@ -114,8 +121,15 @@ def sweep(
     ledger_path: Path,
     daily_cap_ccy: float | None,
     out: Any = sys.stdout,
+    ledger_strict: bool = False,
 ) -> int:
-    """One watchdog sweep; returns the process exit code for the sweep."""
+    """One watchdog sweep; returns the process exit code for the sweep.
+
+    ``ledger_strict`` (card a10f24b3): True when the caller used the
+    IMPLICIT default ledger — a missing/unreadable default is then a
+    loud HIGH alert + exit 5, never a silent empty-intent sweep. An
+    explicitly passed ``--ledger`` keeps the named best-effort degrade.
+    """
     try:
         snap = client.positions()
     except BrokerUnavailableError as exc:
@@ -154,7 +168,26 @@ def sweep(
 
     try:
         intents = load_ledger_intents(ledger_path)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if ledger_strict:
+            write_alert(
+                alerts_path,
+                {
+                    "severity": "HIGH",
+                    "category": "position_sl_watchdog_ledger_unavailable",
+                    "error": str(exc),
+                    "note": "default intent ledger absent/unreadable — "
+                    "intent reconciliation refused fail-closed (card "
+                    "a10f24b3); pass --ledger explicitly to override",
+                },
+            )
+            print(
+                f"LEDGER REFUSED (E_LEDGER_UNAVAILABLE): default intent "
+                f"ledger absent/unreadable ({exc}) — sweep refuses a "
+                "silent no-op; see alert row",
+                file=sys.stderr,
+            )
+            return 5
         intents = {}
 
     alerts: list[dict] = []
@@ -291,7 +324,10 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
         "sweep cadence ceiling 30 min."
     )
     parser.add_argument("--alerts", type=Path, default=DEFAULT_ALERTS)
-    parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
+    parser.add_argument("--ledger", type=Path, default=None,
+                        help="intent ledger jsonl (default: live services-root "
+                        "ledger — STRICT: an absent default alerts + exits 5; "
+                        "an explicit path keeps best-effort degrade)")
     parser.add_argument("--socket", default=None)
     parser.add_argument("--timeout-s", type=float, default=30.0)
     parser.add_argument("--daily-cap-ccy", type=float, default=None,
@@ -317,6 +353,9 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
         return 2
 
     client = BrokerClient(args.socket, timeout_s=args.timeout_s)
+    ledger_strict = args.ledger is None
+    if args.ledger is None:
+        args.ledger = DEFAULT_LEDGER
     while True:
         code = sweep(
             client,
@@ -324,6 +363,7 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
             ledger_path=args.ledger,
             daily_cap_ccy=args.daily_cap_ccy,
             out=out,
+            ledger_strict=ledger_strict,
         )
         if not args.loop:
             return code
