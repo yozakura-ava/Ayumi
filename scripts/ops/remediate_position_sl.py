@@ -98,6 +98,46 @@ class NoPriceReferenceError(BrokerProtocolError):
         super().__init__(message, error_code="E_NO_PRICE_REF")
 
 
+class BadPositionFieldError(BrokerProtocolError):
+    """A positions snapshot field cannot be safely used for remediation."""
+
+    def __init__(self, position_id: int, field: str, raw: Any, reason: str) -> None:
+        message = f"position {position_id} field {field}={raw!r} is invalid ({reason})"
+        super().__init__(message, error_code="E_BAD_POSITION_FIELD")
+
+
+def _numeric_or_none(value: Any) -> float | None:
+    """Convert an optional numeric value, returning None when unusable."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return None
+    try:
+        converted = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return converted if math.isfinite(converted) else None
+
+
+def _normalise_position(row: dict, position_id: int) -> dict:
+    """Validate and convert broker snapshot numerics once at the boundary."""
+    normalised = dict(row)
+    for field in ("entry_price", "sl", "tp", "volume_lots"):
+        raw = row.get(field)
+        if raw is None or raw == "":
+            normalised[field] = None
+            continue
+        converted = _numeric_or_none(raw)
+        if converted is None:
+            raise BadPositionFieldError(position_id, field, raw, "not a finite number")
+        if field in ("entry_price", "volume_lots") and converted <= 0:
+            raise BadPositionFieldError(position_id, field, raw, "must be greater than zero")
+        if field in ("sl", "tp") and converted < 0:
+            raise BadPositionFieldError(position_id, field, raw, "must be non-negative")
+        normalised[field] = converted
+    return normalised
+
+
 def resolve_symbol_row(row: dict) -> tuple[str | None, int | None, bool]:
     """Resolve the position row's symbol (card d44d6e86, item 3).
 
@@ -238,14 +278,10 @@ def compute_fallback_sl(
     ran past it), the fallback is REFUSED (None) — fail-closed, never a
     wrong-side SL, never a close.
     """
-    if (
-        entry_price is None
-        or isinstance(entry_price, bool)
-        or not math.isfinite(float(entry_price))
-        or float(entry_price) <= 0
-    ):
+    entry = _numeric_or_none(entry_price)
+    if entry is None or entry <= 0:
         return None, "fallback_refused_no_entry"
-    entry_price = float(entry_price)
+    entry_price = entry
 
     def _protective_from_entry(bps: float) -> float:
         if side == "sell":
@@ -254,19 +290,16 @@ def compute_fallback_sl(
 
     bps = min(max(float(cap_bps), 0.0) * 2.0, FALLBACK_MAX_WIDEN_BPS)
     target = _protective_from_entry(bps)
-    if (
-        failed_sl is not None
-        and not isinstance(failed_sl, bool)
-        and math.isfinite(float(failed_sl))
-        and float(failed_sl) > 0
-    ):
-        failed_bps = abs(entry_price - float(failed_sl)) / entry_price * 10_000.0
+    failed = _numeric_or_none(failed_sl)
+    if failed is not None and failed > 0:
+        failed_bps = abs(entry_price - failed) / entry_price * 10_000.0
         wide_bps = min(failed_bps * 2.0, FALLBACK_MAX_WIDEN_BPS)
         wide_target = _protective_from_entry(wide_bps)
         if (wide_target > target) if side == "sell" else (wide_target < target):
             target, bps = wide_target, wide_bps
-    if ref_price is not None and math.isfinite(float(ref_price)):
-        ref_price = float(ref_price)
+    ref = _numeric_or_none(ref_price)
+    if ref is not None:
+        ref_price = ref
         if side == "sell" and target <= ref_price:
             return None, "fallback_refused_not_protective"
         if side == "buy" and target >= ref_price:
@@ -285,15 +318,18 @@ def close_recommendation(
     Price-space only (symbol-agnostic): the incident's "~4x intended max"
     signature. A recommendation ONLY — never executed here.
     """
-    if entry_price is None or intended_sl is None or intended_sl <= 0:
+    entry = _numeric_or_none(entry_price)
+    stop = _numeric_or_none(intended_sl)
+    ref = _numeric_or_none(ref_price)
+    if entry is None or stop is None or ref is None or stop <= 0:
         return False
-    stop_distance = abs(entry_price - intended_sl)
+    stop_distance = abs(entry - stop)
     if stop_distance <= 0:
         return False
     if side == "buy":
-        excursion = entry_price - ref_price
+        excursion = entry - ref
     else:
-        excursion = ref_price - entry_price
+        excursion = ref - entry
     return excursion >= CLOSE_RECOMMEND_MULTIPLE * stop_distance
 
 
@@ -334,6 +370,8 @@ def build_plan(
             f"position {position_id} not in the server open set — nothing "
             "to remediate (fail-closed)"
         )
+    # Normalize all broker numeric fields before any early return or lookup.
+    row = _normalise_position(row, position_id)
     side = str(row.get("side") or "").strip().lower()
     if side not in ("buy", "sell"):
         raise BrokerProtocolError(
@@ -353,12 +391,12 @@ def build_plan(
             position_id, placeholder_id,
         )
     sl_server = row.get("sl")
-    if sl_server not in (None, "", 0) and float(sl_server) > 0:
+    if sl_server not in (None, "", 0) and sl_server > 0:
         return {
             "position_id": position_id,
             "action": "none",
             "reason": "server SL already present (verified, not naked)",
-            "sl_server": float(sl_server),
+            "sl_server": sl_server,
             "tp_server": row.get("tp"),
         }
     ref_price: float | None
@@ -442,7 +480,7 @@ def build_plan(
         side, row.get("entry_price"), ref_price, target_sl, cap_bps
     )
     tp_server = row.get("tp")
-    preserve_tp = float(tp_server) if tp_server not in (None, "", 0) else None
+    preserve_tp = tp_server if tp_server not in (None, "", 0) else None
     return {
         "position_id": position_id,
         "action": "amend",
@@ -483,7 +521,9 @@ def execute_amend(
     if plan.get("preserve_tp") is not None:
         params["tp"] = float(plan["preserve_tp"])
     verdict = client.request("amend-position", params)
-    # Server-truth re-verification: the ack is structural, the reconcile
+    # Server-truth re-verification intentionally does not use the refusing
+    # snapshot normalizer: an already-sent amend must not be relabeled refused.
+    # The ack is structural, the reconcile
     # is the contract (the amend proto's live semantics are unverified).
     snap = client.positions()
     rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]

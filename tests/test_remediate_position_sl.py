@@ -362,3 +362,110 @@ def test_armed_auto_unverified_after_amend_fails_loud_exit_1(tmp_path, monkeypat
     assert '"sl_verified": false' in out
     rows = [json.loads(line) for line in alerts.read_text().splitlines()]
     assert any(r["category"] == "position_sl_amend_unverified" for r in rows)
+
+
+@pytest.mark.parametrize("mode", ["manual", "auto"])
+def test_string_entry_price_live_repro_is_normalised(tmp_path, monkeypatch, capsys, mode):
+    cfg = write_json(tmp_path / "cfg.json", {"auto_arm": True})
+    first = sell_row(sl=None)
+    first["entry_price"] = "1.09593"
+    snapshots = [[first]] if mode == "manual" else [[first], [sell_row(sl=1.09693)]]
+    fake = FakeBrokerClient(snapshots)
+    argv = base_argv(tmp_path, PROTECTIVE_LEDGER, cfg if mode == "auto" else None)
+    if mode == "auto":
+        argv += ["--mode", "auto"]
+    code, out = invoke(fake, argv, monkeypatch)
+    assert code == 0, capsys.readouterr().err
+    plan = json.loads(out[out.index("{"): out.index("}") + 1])
+    assert plan["action"] == "amend"
+    assert plan["entry_price"] == 1.09593
+    assert isinstance(plan["entry_price"], float)
+    assert len(fake.requests) == (1 if mode == "auto" else 0)
+
+
+@pytest.mark.parametrize("field", ["entry_price", "sl", "tp", "volume_lots"])
+@pytest.mark.parametrize("bad", ["not-a-number", True, "nan", "inf", 10**400])
+@pytest.mark.parametrize("mode", ["manual", "auto"])
+def test_bad_position_fields_refuse_before_lookup(
+    tmp_path, monkeypatch, capsys, field, bad, mode
+):
+    cfg = write_json(tmp_path / "cfg.json", {"auto_arm": True})
+    row = sell_row(sl=None)
+    row[field] = bad
+    fake = FakeBrokerClient([[row]])
+    alerts = tmp_path / "alerts.jsonl"
+    argv = base_argv(tmp_path, PROTECTIVE_LEDGER, cfg if mode == "auto" else None)
+    argv += ["--alerts", str(alerts)]
+    if mode == "auto":
+        argv += ["--mode", "auto"]
+    code, out = invoke(fake, argv, monkeypatch)
+    err = capsys.readouterr().err
+    assert code == 4
+    assert "E_BAD_POSITION_FIELD" in err and field in err
+    assert "Traceback" not in err
+    assert out == ""
+    assert not alerts.exists() or alerts.read_text(encoding="utf-8") == ""
+    assert fake.requests == []
+    assert fake.trendbar_symbols == []
+
+
+@pytest.mark.parametrize("field,value", [
+    ("entry_price", "0"), ("entry_price", "-1"), ("volume_lots", 0),
+    ("sl", "-0.5"), ("tp", "-1"),
+])
+def test_position_numeric_ranges_refuse(tmp_path, monkeypatch, capsys, field, value):
+    row = sell_row(sl=None)
+    row[field] = value
+    fake = FakeBrokerClient([[row]])
+    code, out = invoke(fake, base_argv(tmp_path, PROTECTIVE_LEDGER, None), monkeypatch)
+    err = capsys.readouterr().err
+    assert code == 4 and "E_BAD_POSITION_FIELD" in err and field in err
+    assert out == "" and fake.requests == [] and fake.trendbar_symbols == []
+
+
+def test_numeric_string_sl_is_action_none(tmp_path, monkeypatch):
+    row = sell_row(sl="1.09693")
+    fake = FakeBrokerClient([[row]])
+    code, out = invoke(fake, base_argv(tmp_path, PROTECTIVE_LEDGER, None), monkeypatch)
+    assert code == 0
+    plan = json.loads(out[out.index("{"): out.index("}") + 1])
+    assert plan["action"] == "none" and plan["sl_server"] == 1.09693
+    assert isinstance(plan["sl_server"], float) and fake.trendbar_symbols == []
+
+
+def test_numeric_string_tp_is_preserved_for_auto(tmp_path, monkeypatch):
+    cfg = write_json(tmp_path / "cfg.json", {"auto_arm": True})
+    row = sell_row(sl=None)
+    row["tp"] = "1.09493"
+    fake = FakeBrokerClient([[row], [sell_row(sl=1.09693)]])
+    code, _ = invoke(fake, base_argv(tmp_path, PROTECTIVE_LEDGER, cfg) + ["--mode", "auto"], monkeypatch)
+    assert code == 0 and len(fake.requests) == 1
+    assert fake.requests[0][1]["tp"] == 1.09493
+    assert isinstance(fake.requests[0][1]["tp"], float)
+
+
+def test_numeric_string_volume_proceeds(tmp_path, monkeypatch):
+    row = sell_row(sl=1.09693)
+    row["volume_lots"] = "0.5"
+    fake = FakeBrokerClient([[row]])
+    code, _ = invoke(fake, base_argv(tmp_path, PROTECTIVE_LEDGER, None), monkeypatch)
+    assert code == 0
+
+
+@pytest.mark.parametrize("entry", [None, ""])
+def test_absent_entry_price_keeps_fallback_degrade(tmp_path, monkeypatch, entry):
+    row = sell_row(sl=None)
+    row["entry_price"] = entry
+    fake = FakeBrokerClient([[row]])
+    code, out = invoke(fake, base_argv(tmp_path, PROTECTIVE_LEDGER, None), monkeypatch)
+    assert code == 0
+    plan = json.loads(out[out.index("{"): out.index("}") + 1])
+    assert plan["fallback_basis"] == "fallback_refused_no_entry"
+    assert plan["close_recommended"] is False
+
+
+def test_numeric_pure_function_guards():
+    assert rps.close_recommendation("sell", "1.09593", 1.09693, 1.09900)
+    assert not rps.close_recommendation("sell", "garbage", 1.09693, 1.09900)
+    assert rps.compute_fallback_sl("sell", "1.09593", 1.09593, 1.09693, 20.0) == \
+        rps.compute_fallback_sl("sell", 1.09593, 1.09593, 1.09693, 20.0)
