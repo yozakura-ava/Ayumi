@@ -1,0 +1,42 @@
+{
+  "card_id": "882bb953-89a5-4474-82ff-eae964e8d02f",
+  "title": "[BUILD][AYUMI][LIVE] F: per-tick live-volume read with no client / no row must be UNKNOWN, never broker-truth 0.0",
+  "labels": ["[BUILD]", "[AYUMI]", "[LIVE]"],
+  "sp_estimate": 2.0,
+  "pipeline": "BQES-SH",
+  "allowed_files": [
+    "src/forex_bot/adapters/ctrader/broker_feed_adapter.py",
+    "src/forex_bot/adapters/ctrader/forward_test_engine.py",
+    "src/forex_bot/adapters/ctrader/ladder.py",
+    "tests/test_per_tick_position_read_unknown.py",
+    "data/build-checklists/882bb953-89a5-4474-82ff-eae964e8d02f.json",
+    "data/bqes2/882bb953-89a5-4474-82ff-eae964e8d02f/**"
+  ],
+  "files_touched": [
+    "src/forex_bot/adapters/ctrader/forward_test_engine.py",
+    "tests/test_per_tick_position_read_unknown.py"
+  ],
+  "description": "The per-tick live-volume accessor treats a disconnected feed's empty reply as broker truth 0.0, so feed loss reads as 'closed broker-side externally' and drops open positions' exit management. The accessor now classifies the read through _classify_positions_read plus the feed connection surface: a client-None empty reply or a not-connected feed yields UNKNOWN (None) so the ladder fails closed (no leg cancelled, no state dropped, no close row), with one WARNING per position per outage cleared on the next valid read; a connected missing-pid read still yields 0.0 broker truth.",
+  "acceptance_criteria": [
+    "AC1: builder path confirmation - defect path confirmed: BrokerSpotFeed.reconcile_positions returns [] when _client is None (broker_feed_adapter.py L1446-1447) and the engine per-tick closure returned 0.0 for any missing pid on a 'successful' read (forward_test_engine.py _live_position_volume). Ledger close-row question belongs to the 45a59ecd inventory card, not this build.",
+    "AC2: a failed, absent or None-client read on the per-tick path is UNKNOWN - no leg cancelled, no ladder state dropped, no close row, one WARNING per position per outage; ladder logic resumes on the next valid read.",
+    "AC3: a genuine zero-volume verdict on a connected read (missing pid / empty book) still drops and cancels exactly as today - regression test test_connected_zero_volume_row_still_drops_externally.",
+    "AC4: unknown is never served as 0.0 at the accessor - caller audit: rg -n _live_position_volume over src and tests (exit 0) shows one definition in forward_test_engine._setup_ladder wired as LadderController positions_accessor; every other match is the risk/recovery StatePersistence.reconcile_positions family or test doubles, none consume the accessor output as 0.0. Gate row reader _gate_row_reader already returns None on empty/failed reads (fail-closed E2), unchanged.",
+    "AC5: targeted pytest on touched + adjacent feed/adopt test files green; full suite not run (Craig-gated).",
+    "Delegation scope note: the Ava footer amendment (AC6, sl_position_sizer None-volume guard, src/forex_bot/risk/sl_position_sizer.py) is OUTSIDE this delegation's named scope (forward_test_engine + adjacent ctrader adapter files only) and was not built; flagged in the handoff for dispatch."
+  ],
+  "tests": [
+    "tests/test_per_tick_position_read_unknown.py (4 new)",
+    "adjacent: test_ladder_slice_fill_confirmation, test_ladder_selfheal_empty_read, test_ladder_readopt_untracked, test_broker_feed_reconcile_positions, test_forward_test_engine_preflight_gate, test_ladder_slice_symbol, test_far_tp_gate_1e954c2e, test_ladder_amend_wrong_side_backoff"
+  ],
+  "pre_existing_failures_on_main_28aebf0b": [
+    "tests/test_broker_feed_reconcile_positions.py::test_reconcile_positions_parses_session_owner_payload (volume_lots_proven key, card-B follow-up)",
+    "tests/test_ladder_slice_symbol.py::test_pending_slice_age_out_needs_verification_no_resend",
+    "tests/test_ladder_slice_symbol.py::test_pending_slice_without_sent_ts_stays_blocked",
+    "tests/unit/adapters/ctrader/test_far_tp_gate_1e954c2e.py::TestFeedIPC::test_reconcile_positions_coerces_recorded_string_shapes"
+  ],
+  "confidence": {
+    "level": "high",
+    "justification": "Minimal single-site fix at the exact cited seam, reusing the council-bound _classify_positions_read classifier rather than inventing a new truth rule; gate A and the genuine-close path are byte-identical in behavior, pinned by regression tests. 4 new tests prove the tri-state contract, outage warning dedup, recovery resume, readopt re-adoption, and the AC3 regression. The 4 failing adjacent tests fail identically on clean main (verified by stash run) and are stale pins from the card-B merge, not this diff."
+  }
+}

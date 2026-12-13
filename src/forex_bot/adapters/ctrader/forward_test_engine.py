@@ -2196,6 +2196,10 @@ class ForwardTestEngine:
         # identical rows reconcile_volumes consumes). Raise/None-safe:
         # any failure returns None and the controller fails closed
         # (stay pending, no re-send).
+        # One WARNING per position per outage (card 882bb953 AC2):
+        # deduped while the outage lasts, cleared by the next valid read.
+        unknown_volume_warned: dict[str, str] = {}
+
         def _live_position_volume(position_id: str) -> float | None:
             feed = getattr(self, "_market_feed", None)
             if feed is None:
@@ -2213,14 +2217,20 @@ class ForwardTestEngine:
                     position_id,
                 )
                 return None
+            matched_row = None
             for row in rows:
                 row = row if not isinstance(row, dict) else SimpleNamespace(**row)
                 if str(getattr(row, "position_id", "")) != str(position_id):
                     continue
+                matched_row = row
+                break
+            if matched_row is not None:
                 try:
-                    return float(getattr(row, "volume", 0.0) or 0.0)
+                    volume = float(getattr(matched_row, "volume", 0.0) or 0.0)
                 except (TypeError, ValueError):
                     return None
+                unknown_volume_warned.pop(position_id, None)
+                return volume
             # RCA 2026-12-03 (slice-verification failure, acct 46877902):
             # a SUCCESSFUL reconcile read that lacks the pid is broker
             # truth — the position is CLOSED broker-side (volume 0.0),
@@ -2228,6 +2238,47 @@ class ForwardTestEngine:
             # confirmed-closed positions in needs_verification forever
             # (fail-closed on a fact we demonstrably hold). Exceptions
             # above still return None (feed down ⇒ fail-closed).
+            #
+            # Card 882bb953 (card F): ONLY a read from a CONNECTED feed
+            # is that truth. BrokerSpotFeed.reconcile_positions replies
+            # [] while its IPC client is None (feed loss / pre-connect)
+            # — a DISCONNECT reply, not a successful-empty. Serving 0.0
+            # there made feed loss read as "closed broker-side
+            # externally" and dropped live positions' exit management.
+            # UNKNOWN ⇒ None (ladder fails closed: no leg cancelled, no
+            # state dropped, no close row); broker truth resumes on the
+            # next valid read after recovery, and the periodic readopt
+            # sweep re-adopts anything already lost.
+            if not rows:
+                if self._classify_positions_read(feed, rows) is None:
+                    if position_id not in unknown_volume_warned:
+                        unknown_volume_warned[position_id] = "feed disconnected"
+                        logger.warning(
+                            "ladder live-volume read for %s is UNKNOWN "
+                            "(feed disconnected, empty reply) — fail-closed: "
+                            "no external-close verdict, exit management kept",
+                            position_id,
+                        )
+                    return None
+                conn = getattr(feed, "is_connected", True)
+                if callable(conn):
+                    try:
+                        conn_ok = bool(conn())
+                    except Exception:  # noqa: BLE001 — unknown conn state ⇒ UNKNOWN
+                        conn_ok = False
+                else:
+                    conn_ok = bool(conn)
+                if not conn_ok:
+                    if position_id not in unknown_volume_warned:
+                        unknown_volume_warned[position_id] = "feed not connected"
+                        logger.warning(
+                            "ladder live-volume read for %s is UNKNOWN (feed "
+                            "reports not connected, empty reply) — fail-closed: "
+                            "no external-close verdict, exit management kept",
+                            position_id,
+                        )
+                    return None
+            unknown_volume_warned.pop(position_id, None)
             return 0.0
 
         def _gate_row_reader(position_id: str) -> dict | None:
