@@ -48,7 +48,9 @@ ruling 2026-11-17T17:15Z). NOT via cpu_guard.
    engine-refreshed `.env` keys, or migrate the engine refresh path to
    the store (follow-up card). Until resolved the unit will stay DOWN
    with exit 2 (RestartPreventExitStatus — no restart loop, page-human
-   semantics). Check: `PYTHONPATH=<repo>/src/forex_bot:<repo>/src
+   semantics). Per-condition restart/feed-loss truth table:
+   `deploy/systemd/README-ayumi-engine.md`, "Restart / feed-loss truth
+   table" (card c321d014). Check: `PYTHONPATH=<repo>/src/forex_bot:<repo>/src
    python scripts/ctrader_credential_probe.py --no-refresh` → exit 0.
 4. **Transport state matches intent**: pre-cutover the roster config
    carries `transport: direct` and `<root>/data/ctrader-broker.sock`

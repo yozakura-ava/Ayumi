@@ -1,0 +1,16 @@
+{
+  "card_id": "c321d014-7e2d-4849-a02a-0dc65cf35a49",
+  "deliverable": "restart/feed-loss truth table (docs-only)",
+  "files": [
+    "deploy/systemd/README-ayumi-engine.md",
+    "docs/runbooks/demo-roster-deploy.md"
+  ],
+  "verify": {
+    "docs_only": true,
+    "tests_run": false,
+    "markdown_table": "12 rows, uniform 5 columns, renders",
+    "citations_checked": 22,
+    "citations_failed_before_fix": 1,
+    "citation_check": "all file:line citations grep-verified at HEAD c61fd7cd; line 10 -> line 11 corrected"
+  }
+}
