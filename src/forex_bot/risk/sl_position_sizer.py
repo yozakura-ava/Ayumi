@@ -490,11 +490,27 @@ class SLPositionSizer:
                 symbol = getattr(pos, "symbol", None) or getattr(pos, "symbol_name", None) or ""
                 # `volume` is lots in ctrader.models.Position; `volume_lots`
                 # is lots in account_state.Position. Both acceptable.
-                lots = (
-                    getattr(pos, "volume", None)
-                    if getattr(pos, "volume", None) is not None
-                    else getattr(pos, "volume_lots", None)
-                ) or 0.0
+                # A position with no lot size (volume_lots None) or an
+                # unproven one (volume_lots_proven=False) has UNKNOWN
+                # volume: refuse the read entirely rather than coercing
+                # to 0.0, which would silently register ZERO risk.
+                lots_raw = getattr(pos, "volume", None)
+                if lots_raw is None:
+                    lots_raw = getattr(pos, "volume_lots", None)
+                volume_proven = getattr(pos, "volume_lots_proven", True)
+                if lots_raw is None or volume_proven is False:
+                    missing_position_ids.append(str(position_id))
+                    logger.warning(
+                        "reconcile_with_broker: skipping position %s (%s): "
+                        "UNKNOWN volume (volume_lots=%r, volume_lots_proven=%s) "
+                        "— refusing to register zero risk",
+                        position_id,
+                        symbol,
+                        lots_raw,
+                        volume_proven,
+                    )
+                    continue
+                lots = lots_raw
                 try:
                     lots = float(lots)
                 except (TypeError, ValueError):
