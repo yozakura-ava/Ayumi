@@ -1,7 +1,11 @@
 {
   "card_id": "882bb953-89a5-4474-82ff-eae964e8d02f",
   "title": "[BUILD][AYUMI][LIVE] F: per-tick live-volume read with no client / no row must be UNKNOWN, never broker-truth 0.0",
-  "labels": ["[BUILD]", "[AYUMI]", "[LIVE]"],
+  "labels": [
+    "[BUILD]",
+    "[AYUMI]",
+    "[LIVE]"
+  ],
   "sp_estimate": 2.0,
   "pipeline": "BQES-SH",
   "allowed_files": [
@@ -38,5 +42,15 @@
   "confidence": {
     "level": "high",
     "justification": "Minimal single-site fix at the exact cited seam, reusing the council-bound _classify_positions_read classifier rather than inventing a new truth rule; gate A and the genuine-close path are byte-identical in behavior, pinned by regression tests. 4 new tests prove the tri-state contract, outage warning dedup, recovery resume, readopt re-adoption, and the AC3 regression. The 4 failing adjacent tests fail identically on clean main (verified by stash run) and are stale pins from the card-B merge, not this diff."
+  },
+  "ac6_amendment": {
+    "built_by": "tsubaki (delegated, Rin r1 LOW-4)",
+    "scope": "reconcile_with_broker UNKNOWN-volume refusal (AC6)",
+    "changes": [
+      "src/forex_bot/risk/sl_position_sizer.py: volume_lots None / volume_lots_proven=False now skipped with WARNING + missing_position_ids entry; never coerced to 0.0 lots (no zero-risk registration)",
+      "tests/unit/risk/test_sl_position_sizer_none_volume.py: (a) None volume -> UNKNOWN refusal, no 0.0 risk row; (b) proven volume unchanged (regression)"
+    ],
+    "verification": "2 passed (new file, pytest + run_test_scope.sh); 18 passed (adjacent reconcile regression file); py_compile OK",
+    "branch": "tsubaki/882bb953-ac6 off main df8467ee"
   }
 }
