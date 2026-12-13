@@ -25,6 +25,9 @@ Exit codes:
     2  usage/config error
     3  broker unavailable (socket absent/refused/timeout — fail-closed)
     4  broker protocol error (error envelope / garbage reply)
+    5  default intent ledger absent/unreadable — typed fail-closed refusal
+       (card a10f24b3); an EXPLICIT --ledger keeps the named best-effort
+       degrade (reconciliation UNAVAILABLE, server verdict unaffected)
 
 Ledger reconciliation is BEST-EFFORT and honestly degraded: when the intent
 ledger is absent/unreadable the server-presence verdict still runs (a naked
@@ -58,10 +61,14 @@ from ctrader_broker.errors import (  # noqa: E402
 
 logger = logging.getLogger("ayumi.ops.verify_position_sl")
 
-#: Live intent ledger (re-derived on disk 2026-11-25; the dispatch manifest's
-#: ``data/rsi_v2/live/tft_trade_v1.jsonl`` path does not exist on this host —
-#: the live run's tft table is where the fills actually land).
-DEFAULT_LEDGER = REPO_ROOT / "runs" / "tft-real-20261124" / "tft_trade_v1.jsonl"
+#: Live intent ledger (card a10f24b3: absolute-anchor rule — the
+#: REPO_ROOT/runs/tft-real-20261124 default was the DEAD prior forward-test
+#: file; the live run's emission lands at the services root). An IMPLICIT
+#: default that is absent/unreadable now refuses fail-closed (exit 5) —
+#: never a vacuous silent reconciliation against a dead path.
+DEFAULT_LEDGER = Path(
+    "/home/ava-agent/services/ayumi-engine/data/rsi_v2/live/tft_trade_v1.jsonl"
+)
 
 #: Append-only sl_verify event rows (ops jsonl contract, card 88295aa0
 #: lineage). Tests pass their own path (the repo data/ tree is production).
@@ -351,8 +358,10 @@ def run(
     parser = argparse.ArgumentParser(
         description="Server-truth SL verifier (card 51f6e373 D1) — broker IPC only."
     )
-    parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER,
-                        help="intent ledger jsonl (default: live tft run table)")
+    parser.add_argument("--ledger", type=Path, default=None,
+                        help="intent ledger jsonl (default: live services-root "
+                        "ledger — STRICT: an absent default refuses fail-closed "
+                        "(exit 5); an explicit path keeps best-effort degrade)")
     parser.add_argument("--events", type=Path, default=DEFAULT_EVENTS,
                         help="append-only sl_verify events jsonl")
     parser.add_argument("--socket", default=None,
@@ -364,6 +373,10 @@ def run(
     parser.add_argument("--json", action="store_true",
                         help="also print the machine-readable verdict JSON")
     args = parser.parse_args(argv)
+
+    ledger_strict = args.ledger is None
+    if args.ledger is None:
+        args.ledger = DEFAULT_LEDGER
 
     if client is None:
         client = BrokerClient(args.socket, timeout_s=args.timeout_s)
@@ -387,7 +400,31 @@ def run(
     try:
         intents: dict[int, dict] | None = load_ledger_intents(args.ledger)
         ledger_used: Path | None = args.ledger
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if ledger_strict:
+            # Card a10f24b3: an IMPLICIT dead/absent default ledger is a
+            # typed fail-closed refusal — never a vacuous matched=0
+            # mismatch=0 reconciliation against a dead file.
+            print(
+                f"LEDGER REFUSED (E_LEDGER_UNAVAILABLE): default intent "
+                f"ledger absent/unreadable ({exc}) — refusing a silent "
+                "no-op reconciliation; pass --ledger explicitly for the "
+                "named best-effort degrade",
+                file=sys.stderr,
+            )
+            return 5
+        intents = None
+        ledger_used = None
+    except (NotADirectoryError, PermissionError, IsADirectoryError, OSError) as exc:
+        if ledger_strict:
+            print(
+                f"LEDGER REFUSED (E_LEDGER_UNAVAILABLE): default intent "
+                f"ledger unreadable ({exc}) — refusing a silent no-op "
+                "reconciliation; pass --ledger explicitly for the named "
+                "best-effort degrade",
+                file=sys.stderr,
+            )
+            return 5
         intents = None
         ledger_used = None
 
