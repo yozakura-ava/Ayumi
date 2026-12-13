@@ -1,0 +1,42 @@
+{
+  "card_id": "6f233b97-7802-47fd-98a3-c461766f1ca3",
+  "sprint": "ayumi-alive-deploy-2026-12-13",
+  "phase": "1-lead",
+  "summary": "Roster runner self-stop (rotation / reconnect circuit-breaker) now returns exit code 3 after a completed bounded teardown, so Restart=on-failure actually restarts both roster units. Operator SIGINT/SIGTERM still exits 0 and wins over a concurrent self-stop. Kill switch remains non-exiting by design.",
+  "deliverables": [
+    {
+      "path": "src/forex_bot/run_wave5_paper_demo.py",
+      "change": "Added module constant EXIT_RESTART_INTENDED_SELF_STOP = 3 with the exit-code decision table in its docstring; launcher loop records self-stop and returns 3 after teardown; signal-during-teardown wins (returns 0); log line now states the real exit status.",
+      "risk": "Low: exit-code decision only; teardown path unchanged."
+    },
+    {
+      "path": "tests/unit/forex_bot/test_run_wave5_paper_demo_selfstop_exit.py",
+      "change": "New: 6 tests — constant contract (==3, not in {0,1,2}), legacy+roster self-stop returns 3, operator SIGTERM returns 0, signal-during-teardown wins over self-stop, globally-killed kill switch keeps the runner alive until operator stop (exit 0).",
+      "risk": "None: stubbed engines, no network, no broker."
+    }
+  ],
+  "verification": {
+    "pytest": "6 passed in 2.68s (tests/unit/forex_bot/test_run_wave5_paper_demo_selfstop_exit.py, -p no:cacheprovider)",
+    "run_test_scope": "single-file scope via run_test_scope.sh under cpu_guard fence (see proof note for stdout)",
+    "compile": "python3 -m py_compile OK"
+  },
+  "confidence": {
+    "level": "high",
+    "justification": "The launcher decision is a three-line return rule exercised directly through main() with stubbed heavy dependencies; the constant contract test pins the slot B RestartPreventExitStatus constraint; every path that flips is_running False was enumerated by grep (three setters: stop() L1556, rotation L6042, breaker L6402 — no others) and none besides the two self-stop paths reach the new branch."
+  },
+  "ac_map": {
+    "a_rotation_returns_3": "test_engine_self_stop_returns_3 + test_roster_mode_engine_self_stop_returns_3 (runner sees rotation and breaker identically as is_running False)",
+    "b_breaker_returns_3": "same two tests — same launcher branch",
+    "c_sigterm_returns_0": "test_operator_sigterm_returns_0",
+    "d_kill_switch_no_exit": "test_globally_killed_kill_switch_keeps_runner_alive (real KillSwitchManager global.state, runner stays alive, exit 0 on operator stop)",
+    "e_decision_table_grep": "in PR body: three _running=False setters, no non-launcher stop() callers",
+    "f_not_0_1_2": "test_selfstop_exit_constant_is_three",
+    "g_signal_wins": "test_signal_during_teardown_wins_over_self_stop",
+    "h_no_hand_rolled_backoff": "no sleep/backoff added; RestartSec untouched",
+    "i_no_unit_file_edits": "only allowed_files touched"
+  },
+  "deviations": [
+    "Pre-existing legacy-path defect found (out of scope): `--legacy` mode raises UnboundLocalError on strategy_timeframes (run_wave5_paper_demo.py L847) — flagged for a follow-up card, not fixed here.",
+    "forward_test_engine.py untouched (not strictly needed)."
+  ]
+}

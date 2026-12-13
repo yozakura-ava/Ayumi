@@ -630,6 +630,30 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
     return strategies, symbols, bar_minutes, strategy_timeframes or None
 
 
+# Card 6f233b97: exit-code contract (as-code mirror of the contract in both
+# roster unit headers, card 5f367c7c). systemd Restart=on-failure only fires
+# on the codes this table marks auto-restart.
+EXIT_RESTART_INTENDED_SELF_STOP = 3
+"""Exit code for a restart-intended engine self-stop (rotation / reconnect
+breaker) after a completed bounded teardown.
+
+Exit-code contract (unit headers, card 5f367c7c):
+
+====  ===========================================
+0     clean stop (operator SIGINT/SIGTERM wins)
+1     duplicate-start lock
+2     human-required (creds/config/transport)
+3     restart-intended self-stop (THIS constant)
+other unexpected = auto-restart
+====  ===========================================
+
+The runner uses 3, not 1 or 2, because slot B's unit sets
+``RestartPreventExitStatus='1 2'`` — exits 1 and 2 never restart there, and
+both roster units are Restart=on-failure, so exit 0 strands them (the
+2026-12-08 38h wedge, incident card 98c36e1d).
+"""
+
+
 _ENGINE_STOP_BUDGET_S = 90.0
 
 
@@ -891,25 +915,41 @@ def _run(args: argparse.Namespace) -> int:
     logger.info("wave-5 DEMO paper engine running: %s strategies, symbols=%s, bar=M%d, host=%s",
                 len(strategies), symbols, bar_minutes, DEMO_HOST)
     try:
+        self_stopped = False
         while not stop.is_set():
             stop.wait(5)
             if not engine.is_running:
-                # Card 5e9afde7 (b): the engine stopped ITSELF — proactive
-                # 24h rotation ('requesting clean stop') or the reconnect
-                # circuit-breaker. Exit NOW so systemd auto-restarts the
-                # unit with a fresh session. Previously this loop waited
-                # only on SIGINT/SIGTERM, so a self-stopped engine left the
-                # process alive and silent for hours (2026-12-06 00:44Z
-                # wedge: PID alive, zero log lines for ~4h).
+                # Card 5e9afde7 (b) + 6f233b97: the engine stopped ITSELF —
+                # proactive 24h rotation (forward_test_engine.py L6042) or
+                # the reconnect circuit-breaker (L6402). Exit NOW with exit
+                # code 3 (restart-intended self-stop) so systemd's
+                # Restart=on-failure actually restarts the unit with a fresh
+                # session. Exit 0 here stranded both roster units for 38h
+                # (2026-12-08, incident card 98c36e1d).
+                self_stopped = True
                 logger.info(
                     "engine self-stopped (rotation/circuit-breaker) — "
-                    "exiting for systemd auto-restart (fail-closed)"
+                    "exiting with status %d for systemd auto-restart "
+                    "(restart-intended self-stop)",
+                    EXIT_RESTART_INTENDED_SELF_STOP,
                 )
                 break
     finally:
         _stop_engine_bounded(engine)
         logger.info("%s", _stop_summary_line(engine))
         logger.info("engine stopped")
+    # Card 6f233b97 AC (g): operator stop wins. If SIGINT/SIGTERM was
+    # delivered — including during the teardown above — the human asked the
+    # unit DOWN, so it stays down with exit 0 even when the engine also
+    # self-stopped. Kill switch is unaffected by design (AC d): its trip
+    # paths (ftmo_guard, position_monitor, open_api_spot_feed) flip
+    # order-blocking state only and never set engine._running=False, so the
+    # loop stays alive and this runner neither exits nor restarts on a kill
+    # switch trip.
+    if stop.is_set():
+        return 0
+    if self_stopped:
+        return EXIT_RESTART_INTENDED_SELF_STOP
     return 0
 
 
