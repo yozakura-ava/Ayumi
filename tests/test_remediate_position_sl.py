@@ -84,6 +84,50 @@ def invoke(fake: FakeBrokerClient, argv: list[str], monkeypatch) -> tuple[int, s
     return code, out.getvalue()
 
 
+@pytest.mark.parametrize("mode", ["manual", "auto"])
+def test_broker_unavailable_price_lookup_exits_3_without_sends_or_refusal(
+    tmp_path, monkeypatch, capsys, mode
+) -> None:
+    cfg = write_json(tmp_path / "cfg.json", {"auto_arm": True})
+    fake = FakeBrokerClient([[sell_row(sl=None)]])
+
+    def broker_down(*args, **kwargs):
+        raise rps.BrokerUnavailableError("socket unavailable")
+
+    monkeypatch.setattr(rps, "current_price_reference", broker_down)
+    argv = base_argv(tmp_path, PROTECTIVE_LEDGER, cfg if mode == "auto" else None)
+    if mode == "auto":
+        argv += ["--mode", "auto"]
+    code, out = invoke(fake, argv, monkeypatch)
+    err = capsys.readouterr().err
+    assert code == 3
+    assert "BROKER DOWN" in err
+    assert "REMEDIATION REFUSED" not in err
+    assert "E_NO_PRICE_REF" not in err
+    assert out == ""
+    assert fake.requests == []
+
+
+def test_oversize_max_ref_age_warns(tmp_path, monkeypatch, caplog) -> None:
+    fake = FakeBrokerClient([[sell_row(sl=1.09693)]])
+    with caplog.at_level("WARNING", logger="ayumi.ops.remediate_position_sl"):
+        code, _ = invoke(
+            fake,
+            base_argv(tmp_path, PROTECTIVE_LEDGER, None)
+            + ["--max-ref-age-s", "3601"],
+            monkeypatch,
+        )
+    assert code == 0
+    assert any("3601.0" in r.message and "300s default" in r.message
+               for r in caplog.records)
+
+
+def test_compute_target_sl_non_numeric_ref_price_is_typed_refusal() -> None:
+    with pytest.raises(rps.NoPriceReferenceError) as caught:
+        rps.compute_target_sl("sell", "not-a-price", None, 20.0)
+    assert isinstance(caught.value.__cause__, ValueError)
+
+
 def base_argv(tmp_path: Path, ledger_rows: list[dict], config: Path | None) -> list[str]:
     ledger = tmp_path / "ledger.jsonl"
     ledger.write_text(
@@ -146,20 +190,79 @@ def test_stale_reference_is_typed_refusal_without_plan_or_widening(
 ) -> None:
     stale = FakeBrokerClient([[sell_row(sl=None)]], bars_ts=1)
     fallback_calls = 0
+    target_calls = 0
     original_fallback = rps.compute_fallback_sl
+    original_target = rps.compute_target_sl
 
     def count_fallback(*args, **kwargs):
         nonlocal fallback_calls
         fallback_calls += 1
         return original_fallback(*args, **kwargs)
 
+    def count_target(*args, **kwargs):
+        nonlocal target_calls
+        target_calls += 1
+        return original_target(*args, **kwargs)
+
     monkeypatch.setattr(rps, "compute_fallback_sl", count_fallback)
+    monkeypatch.setattr(rps, "compute_target_sl", count_target)
     code, out = invoke(stale, base_argv(tmp_path, PROTECTIVE_LEDGER, None), monkeypatch)
     assert code == 4
     assert out == ""
     assert "E_REF_PRICE_STALE" in capsys.readouterr().err
     assert fallback_calls == 0
+    assert target_calls == 0
     assert stale.requests == []
+
+
+@pytest.mark.parametrize("mode", ["manual", "auto"])
+def test_no_price_reference_refuses_without_plan_widening_or_alert(
+    tmp_path, monkeypatch, capsys, mode
+) -> None:
+    """A lookup that yields no usable price must fail closed before planning."""
+    cfg = write_json(tmp_path / "cfg.json", {"auto_arm": True})
+    alerts = tmp_path / "alerts.jsonl"
+    row = sell_row(sl=None)
+    row["symbol"] = "EURUSD"
+    fake = FakeBrokerClient([[row]])
+    fallback_calls = 0
+    target_calls = 0
+
+    def no_price(*args, **kwargs):
+        raise RuntimeError("no recent M1 bars served")
+
+    original_fallback = rps.compute_fallback_sl
+    original_target = rps.compute_target_sl
+
+    def count_fallback(*args, **kwargs):
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return original_fallback(*args, **kwargs)
+
+    def count_target(*args, **kwargs):
+        nonlocal target_calls
+        target_calls += 1
+        return original_target(*args, **kwargs)
+
+    monkeypatch.setattr(rps, "current_price_reference", no_price)
+    monkeypatch.setattr(rps, "compute_fallback_sl", count_fallback)
+    monkeypatch.setattr(rps, "compute_target_sl", count_target)
+    argv = base_argv(tmp_path, PROTECTIVE_LEDGER, cfg if mode == "auto" else None)
+    argv += ["--alerts", str(alerts)]
+    if mode == "auto":
+        argv += ["--mode", "auto"]
+
+    code, out = invoke(fake, argv, monkeypatch)
+    err = capsys.readouterr().err
+    assert code == 4
+    assert "E_NO_PRICE_REF" in err
+    assert "REMEDIATION REFUSED" in err
+    assert "Traceback" not in err
+    assert out == ""
+    assert fake.requests == []
+    assert not alerts.exists() or alerts.read_text(encoding="utf-8") == ""
+    assert target_calls == 0
+    assert fallback_calls == 0
 
 
 def test_fresh_reference_plan_includes_timestamp_and_unchanged_target(tmp_path, monkeypatch) -> None:

@@ -194,17 +194,24 @@ def compute_target_sl(
     live price reference — markets closed) used to raise a raw TypeError
     at the comparison below. It is now a typed fail-closed refusal.
     """
+    try:
+        if isinstance(ref_price, bool):
+            raise ValueError("boolean is not a numeric price")
+        ref_price = float(ref_price)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NoPriceReferenceError(
+            "no usable current-price reference for the SL target "
+            f"(ref_price={ref_price!r}) — remediation refused fail-closed"
+        ) from exc
     if (
-        ref_price is None
-        or isinstance(ref_price, bool)
-        or not math.isfinite(float(ref_price))
-        or float(ref_price) <= 0
+        isinstance(ref_price, bool)
+        or not math.isfinite(ref_price)
+        or ref_price <= 0
     ):
         raise NoPriceReferenceError(
             "no usable current-price reference for the SL target "
             f"(ref_price={ref_price!r}) — remediation refused fail-closed"
         )
-    ref_price = float(ref_price)
     if intended_sl is not None and intended_sl > 0 and math.isfinite(intended_sl):
         if side == "buy" and intended_sl < ref_price:
             return intended_sl, "intended_still_protective"
@@ -381,7 +388,7 @@ def build_plan(
             # they cannot represent a broker candle timestamp.
             ref_price = float(ref_result)
             ref_ts = int(datetime.now(timezone.utc).timestamp())
-    except RefPriceStaleError:
+    except (RefPriceStaleError, BrokerUnavailableError):
         raise
     except Exception as exc:  # noqa: BLE001 — typed fail-closed below
         logger.warning(
@@ -589,6 +596,12 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
     args = parser.parse_args(argv)
     if not math.isfinite(args.max_ref_age_s) or args.max_ref_age_s < 0:
         parser.error("--max-ref-age-s must be a finite non-negative number")
+    if args.max_ref_age_s > DEFAULT_MAX_REF_AGE_S:
+        logger.warning(
+            "--max-ref-age-s=%s exceeds the %ss default",
+            args.max_ref_age_s,
+            int(DEFAULT_MAX_REF_AGE_S),
+        )
     ledger_strict = args.ledger is None
     if args.ledger is None:
         args.ledger = DEFAULT_LEDGER
