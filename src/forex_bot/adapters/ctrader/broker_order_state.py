@@ -483,11 +483,13 @@ class SessionOrderApi:
         the position's tradeData.symbolId + true wire volume and the lot
         size comes from the id-keyed cache. Either way the full-close
         equality guard compares the requested lots against the position's
-        reconcile-derived actual lots (Decimal-safe, 1e-6): mismatch is a
-        request-shape error on the reconcile path, and a LOUD WARNING on
-        the explicit-symbol path (the ops relay reports volumes on a
-        universal /10^5 scale that disagrees with per-symbol lotSize for
-        non-FX symbols — the ops script already warns on that mismatch).
+        reconcile-derived actual lots (Decimal-safe, 1e-6): requested >
+        actual is REFUSED fail-closed on BOTH paths (card 8686af0e
+        oversized-close containment — never sent); requested < actual is
+        a request-shape error on the reconcile path and a LOUD WARNING on
+        the explicit-symbol path (a legitimate partial close; the ops
+        relay reports volumes on a universal /10^5 scale that disagrees
+        with per-symbol lotSize for non-FX symbols).
         """
         if isinstance(position_id, bool) or not isinstance(position_id, int):
             raise ValueError(
@@ -575,17 +577,36 @@ class SessionOrderApi:
                 f"{requested_lots} lots vs actual {actual_lots} lots "
                 f"(wire {pos_volume_wire} / lotSize {lot_size})"
             )
+            if requested_lots > actual_lots:
+                # Card 8686af0e — oversized-close containment: a close
+                # LARGER than the open position is never sent, whether or
+                # not ``symbol`` was passed. The explicit-symbol path's
+                # old warn-and-proceed posture existed to tolerate a
+                # relay /10^5 scale read, but requested > actual is not
+                # a unit artifact the broker forgives: it is an unfilled,
+                # aging close that hard-caps into needs_verification.
+                # Fail CLOSED here; a genuine full close is exact
+                # (equality within tolerance) and never hits this branch.
+                logger.error(
+                    "SessionOrderApi: refused: close exceeds position — %s "
+                    "(oversized-close containment, nothing sent)", detail,
+                )
+                raise BrokerBadRequestError(
+                    f"refused: close exceeds position — {detail} "
+                    f"(oversized-close containment: a close larger than "
+                    f"the open position is never sent, symbol or not)"
+                )
             if symbol is not None:
-                # Explicit-symbol path: the requested volume may have been
-                # read off the relay positions row (universal /10^5 scale)
-                # which disagrees with per-symbol lotSize for non-FX
-                # symbols. WARN loud, proceed — same posture as the ops
+                # Explicit-symbol path, requested < actual: a legitimate
+                # partial close (or a relay-scale read that came in
+                # SMALLER). WARN loud, proceed — same posture as the ops
                 # script's own VOLUME MISMATCH warning; never a silent
                 # partial close.
                 logger.warning(
-                    "SessionOrderApi: %s — proceeding (symbol explicitly "
-                    "provided; relay /10^5 scale vs per-symbol lotSize may "
-                    "disagree for non-FX symbols)", detail,
+                    "SessionOrderApi: %s — proceeding as a partial close "
+                    "(symbol explicitly provided; relay /10^5 scale vs "
+                    "per-symbol lotSize may disagree for non-FX symbols)",
+                    detail,
                 )
             else:
                 raise BrokerBadRequestError(
