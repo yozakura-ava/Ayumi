@@ -11,6 +11,8 @@
 - Build rework r1 (orchestrator gate): round 0 shipped the script with no tests; mutants G1/G4 stayed green. Fixed in round 1.
 - Rin review: APPROVE round 1, one LOW (manifest/postmortem cited earlier build tips) - accepted as cosmetic.
 - Record note: this file cannot hold the hash of the commit that last writes it, so build_sha and the required metadata fields were completed on main by the orchestrator at close (record commits only, no code change).
+- What would have caught the Rin r1 LOW at checklist stage: a pre-handoff step that runs the postmortem validator and writes build_sha from the final tip - a postmortem cannot cite the hash of the commit that last edits it, so the record has to be verified after the last commit.
+- What would have caught the round-0 rework (no tests) at checklist stage: a pre-build checklist item requiring a named test per acceptance criterion that names tests, plus the builder running the guard matrix itself before handoff instead of leaving it to review.
 
 ---BUILD-METADATA---
 card_id: c260a5d2-ac5b-4ef2-b020-176b27dd03bf
