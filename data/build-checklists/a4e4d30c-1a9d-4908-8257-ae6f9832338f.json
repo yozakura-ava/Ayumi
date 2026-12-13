@@ -1,0 +1,75 @@
+{
+  "card_id": "a4e4d30c-1a9d-4908-8257-ae6f9832338f",
+  "title": "[DEBT][AYUMI][CTRADER] Prove lotSize for symbolIds 1/2/4 — config symbol_id_map or live wire evidence; drop legacy /100000 volume scale for catalog-known ids",
+  "labels": ["DEBT", "ayumi"],
+  "sp_estimate": 2.0,
+  "pipeline": "BQES-SH",
+  "allowed_files": [
+    "src/forex_bot/adapters/ctrader/lot_size_evidence.py",
+    "src/forex_bot/ctrader_broker/service.py",
+    "tests/unit/adapters/ctrader/test_lot_size_evidence_a4e4d30c.py",
+    "data/build-checklists/a4e4d30c-1a9d-4908-8257-ae6f9832338f.json",
+    "data/bqes2/a4e4d30c-1a9d-4908-8257-ae6f9832338f/**"
+  ],
+  "files_touched": [
+    "src/forex_bot/adapters/ctrader/lot_size_evidence.py",
+    "src/forex_bot/ctrader_broker/service.py",
+    "tests/unit/adapters/ctrader/test_lot_size_evidence_a4e4d30c.py",
+    "data/build-checklists/a4e4d30c-1a9d-4908-8257-ae6f9832338f.json",
+    "data/bqes2/a4e4d30c-1a9d-4908-8257-ae6f9832338f/evidence.md"
+  ],
+  "description": "Static lot-size evidence for symbolIds 1/2/4: a typed recorded-catalog table (EURUSD/GBPUSD/USDJPY, lotSize OMITTED by the demo server per recorded fixtures — name proven, lot UNPROVEN) plus a startup-time fail-closed validation that the engine's lot interpretation matches the catalog record (config map contradicting a recorded name, or a proven contract size appearing for an unproven id without an override, refuses startup). Legacy /100000 scale is not reintroduced anywhere; unproven ids keep UNKNOWN volume.",
+  "acceptance_criteria": [
+    "AC1 (partial, static): lotSize evidence for ids 1/2/4 captured from ALREADY-RECORDED local fixtures — the recorded demo SymbolByIdRes shape proves NAME ONLY (lotSize omitted/0). A live ProtoOASymbolByIdReq wire capture is OWNER-GATED (delegation hard rule: never touch live broker) and is recorded as a deviation, not performed.",
+    "AC2: legacy scale is NOT used for catalog-known ids — lot_size_evidence.py fail-closes any engine claim of a proven contract size for an unproven id; account_state already yields UNKNOWN volume (None) when lotSize is unproven (cards d6f9384d/882bb953); no /100000 divisor exists in the volume path (rg verified).",
+    "AC3: live-journal lot_unproven dropping to 0 for 46877902/49738376 requires deploy+restart — OWNER-GATED (Ava-only, Craig-gated); recorded as deviation with the expected post-deploy check command.",
+    "AC4: scoped tests green at committed HEAD via run_test_scope.sh (targeted only, per HR5).",
+    "Rin review: branch released to review, not merged (delegation rule: do NOT merge)."
+  ],
+  "tests": [
+    "tests/unit/adapters/ctrader/test_lot_size_evidence_a4e4d30c.py (9 new)"
+  ],
+  "edge_cases": [
+    {
+      "type": "fail_closed",
+      "description": "config symbol_id_map names a card-known id with a name that contradicts the recorded catalog (e.g. 4:XAUUSD) — build_components raises LotSizeEvidenceError at startup, broker never comes up mis-scaled"
+    },
+    {
+      "type": "fail_closed",
+      "description": "engine claims a proven contract size (e.g. 100000) for an id whose recorded lot is unproven and no override supplies it — startup refuses rather than silently projecting wire volume through a guessed scale"
+    },
+    {
+      "type": "degrade_loud",
+      "description": "recorded lots stay unproven and no override configured — ids 1/2/4 keep volume UNKNOWN (volume_lots=None), per-position lot-missing warning stays loud, no legacy /100000 divisor applied"
+    },
+    {
+      "type": "regression",
+      "description": "engine proven size disagreeing with the config override for the same id fails startup; a cold (None) engine against a proven catalog lot is not an error"
+    }
+  ],
+  "test_plan": [
+    "9 new tests in test_lot_size_evidence_a4e4d30c.py pin: recorded name/lot facts, unproven->UNKNOWN report, proven-size-from-nowhere refusal, name-contradiction refusal, override->PROVEN path, engine-vs-override disagreement refusal, proven-catalog mismatch refusal, cold-engine tolerance, service-module hook wiring",
+    "adjacent regression suites: test_positions_snapshot_scaling.py + test_symbol_catalog_repair.py must stay green (40 passed together with the new file at committed HEAD)"
+  ],
+  "api_verification": [
+    {
+      "verified_by": "bash scripts/run_test_scope.sh tests/unit/adapters/ctrader/test_lot_size_evidence_a4e4d30c.py tests/unit/ctrader_broker/test_positions_snapshot_scaling.py tests/unit/adapters/ctrader/test_symbol_catalog_repair.py",
+      "command": "TEST_SCOPE_PY_PYTEST=/home/ava-agent/projects/Ayumi/.venv/bin/pytest bash scripts/run_test_scope.sh tests/unit/adapters/ctrader/test_lot_size_evidence_a4e4d30c.py tests/unit/ctrader_broker/test_positions_snapshot_scaling.py tests/unit/adapters/ctrader/test_symbol_catalog_repair.py",
+      "result": "40 passed at committed HEAD 2e43ee15fb824b96937fb42648c5808b485e3081 (clean worktree)"
+    },
+    {
+      "verified_by": "python3 -m py_compile src/forex_bot/adapters/ctrader/lot_size_evidence.py src/forex_bot/ctrader_broker/service.py",
+      "result": "PYCOMPILE_OK"
+    }
+  ],
+  "pre_existing_failures_on_main": [],
+  "confidence": {
+    "score": 0.85,
+    "level": "high",
+    "justification": "Pure additive module + one guarded hook in build_components; the fail-closed rules are pinned by 8 tests; no wire code, no broker/systemd/DuckDB touch. The unproven-lot UNKNOWN behavior it asserts is the already-merged 882bb953/d6f9384d semantics."
+  },
+  "owner_gated": [
+    "AC1 live-wire branch: ProtoOASymbolByIdReq capture proving lotSize for ids 1/2/4 (if the server can return it at all — recorded evidence says the demo omits it); alternatively populate config symbol_id_map (e.g. '1:EURUSD:100000,2:GBPUSD:100000,4:USDJPY:100000') from an owner-verified source.",
+    "AC3: deploy + restart + journal check: grep 'symbol catalog: account=46877902' and '49738376' post-restart, expect lot_unproven=0."
+  ]
+}

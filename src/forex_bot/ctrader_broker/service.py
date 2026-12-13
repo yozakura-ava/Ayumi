@@ -28,6 +28,7 @@ from uuid import uuid4
 from adapters.ctrader.account_state import get_open_positions
 from adapters.ctrader.connection_manager import ConnectionManager
 from adapters.ctrader.credential_store import CredentialStore, Credentials
+from adapters.ctrader.lot_size_evidence import validate_lot_interpretation
 from adapters.ctrader.reconnect_strategy import ReconnectStrategy
 from adapters.ctrader.session import cTraderSession
 from adapters.ctrader.token_lifecycle import TokenLifecycle
@@ -262,6 +263,18 @@ def build_components(config: BrokerConfig) -> Components:
         config.symbol_id_map
         if config.symbol_id_map is not None
         else _parse_symbol_id_map(os.environ.get(SYMBOL_ID_MAP_ENV))
+    )
+    # Card a4e4d30c: STARTUP-TIME lot-interpretation assertion. The
+    # recorded catalog (fixtures, never a live query) proves names for
+    # symbolIds 1/2/4 with lotSize OMITTED (unproven). Cross-check the
+    # effective lot interpretation against that record: a config
+    # override contradicting the recorded NAME, or a proven contract
+    # size appearing from nowhere for an unproven id, fails the startup
+    # CLOSED (LotSizeEvidenceError) rather than silently mis-scaling
+    # live volume.
+    validate_lot_interpretation(
+        {},  # engine cache is cold at composition; unproven until fed
+        symbol_id_map=symbol_id_map,
     )
     def positions_fn(session: Any, account_id: int, *, timeout: float):
         # Use the order API's warmed per-symbol cache: the same lotSize source
