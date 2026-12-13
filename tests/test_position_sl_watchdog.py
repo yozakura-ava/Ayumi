@@ -217,3 +217,113 @@ def test_interval_above_ceiling_refuses(tmp_path, capsys) -> None:
     assert code == 2
     err = capsys.readouterr().err
     assert "CEILING" in err
+
+
+# --- card 70d0e67d: multi-account (slot B / account 49738376) coverage ---
+
+ACCOUNT_B = "49738376"
+
+
+def test_account_b_naked_position_alerts_and_names_account(tmp_path) -> None:
+    """A stop-less position on slot B produces a HIGH alert naming 49738376."""
+    ledger_b = tmp_path / "ledger_b.jsonl"
+    ledger_b.write_text(
+        json.dumps(
+            {
+                "position_id": 310487046,
+                "sl_price": 158.50,
+                "risk_amount": 80.0,
+                "exit_reason": "open",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    naked_b = naked_row(pid=310487046)
+    naked_b["symbol"] = "USDJPY"
+    naked_b["account_id"] = 49738376
+    alerts = tmp_path / "alerts.jsonl"
+    out = io.StringIO()
+    code = wd.sweep(
+        FakeBrokerClient([naked_b]),
+        alerts_path=alerts,
+        daily_cap_ccy=None,
+        ledgers={ACCOUNT_B: ledger_b},
+        out=out,
+    )
+    assert code == 1, out
+    rows = [json.loads(line) for line in alerts.read_text().splitlines()]
+    missing = [r for r in rows if r["category"] == "position_sl_missing"]
+    assert len(missing) == 1, rows
+    assert missing[0]["severity"] == "HIGH"
+    assert missing[0]["position_id"] == 310487046
+    assert missing[0]["account"] == ACCOUNT_B
+    assert "ledger[49738376]=intents=1" in out.getvalue()
+
+
+def test_named_account_ledger_missing_is_typed_high_refusal(tmp_path) -> None:
+    """Named-account ledger absent: typed HIGH refusal row + exit 1, not silence."""
+    alerts = tmp_path / "alerts.jsonl"
+    out = io.StringIO()
+    code = wd.sweep(
+        FakeBrokerClient([protected_row()]),
+        alerts_path=alerts,
+        daily_cap_ccy=None,
+        ledgers={ACCOUNT_B: tmp_path / "does-not-exist.jsonl"},
+        out=out,
+    )
+    assert code == 1, out
+    rows = [json.loads(line) for line in alerts.read_text().splitlines()]
+    refusals = [r for r in rows if r["category"] == "position_sl_watchdog_ledger_missing"]
+    assert len(refusals) == 1, rows
+    assert refusals[0]["severity"] == "HIGH"
+    assert refusals[0]["account"] == ACCOUNT_B
+    assert "REFUSED" in refusals[0]["note"]
+    assert "ledger[49738376]=REFUSED" in out.getvalue()
+
+
+def test_slot_a_bare_ledger_absent_stays_best_effort_no_alert(tmp_path) -> None:
+    """Slot A (bare legacy --ledger PATH, absent file) is unchanged: no alert."""
+    code, out, rows, _ = sweep(FakeBrokerClient([protected_row()]), tmp_path)
+    assert code == 0, out
+    assert rows == []
+    assert "UNAVAILABLE (intent ledger not found)" in out
+
+
+def test_parse_ledger_args_named_and_legacy() -> None:
+    named, legacy = wd.parse_ledger_args(
+        ["46877902=/tmp/a.jsonl", "49738376=/tmp/b.jsonl", "/tmp/legacy.jsonl"]
+    )
+    assert legacy == Path("/tmp/legacy.jsonl")
+    assert named == {
+        "46877902": Path("/tmp/a.jsonl"),
+        "49738376": Path("/tmp/b.jsonl"),
+    }
+    with pytest.raises(ValueError):
+        wd.parse_ledger_args(["46877902=/tmp/a.jsonl", "46877902=/tmp/a2.jsonl"])
+    with pytest.raises(ValueError):
+        wd.parse_ledger_args(["=/tmp/x.jsonl"])
+
+
+def test_exit_codes_documented_and_breach_semantics(tmp_path) -> None:
+    """AC3: docstring documents exit codes; INFO rows do not flip the exit."""
+    assert "Exit codes" in wd.__doc__
+    assert "3  broker unavailable" in wd.__doc__
+    # INFO-only diff alert → exit 0 (documented 'INFO rows do not flip it').
+    ledger = tmp_path / "ledger_b.jsonl"
+    ledger.write_text(
+        json.dumps({"position_id": 306092628, "sl_price": 1.09750,
+                    "exit_reason": "open"})
+        + "\n",
+        encoding="utf-8",
+    )
+    alerts2 = tmp_path / "alerts2.jsonl"
+    out2 = io.StringIO()
+    code2 = wd.sweep(
+        FakeBrokerClient([protected_row()]),
+        alerts_path=alerts2,
+        daily_cap_ccy=None,
+        ledgers={ACCOUNT_B: ledger},
+        out=out2,
+    )
+    assert code2 == 0, out2.getvalue()
