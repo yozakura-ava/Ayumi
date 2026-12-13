@@ -1,0 +1,58 @@
+{
+  "card_id": "42efeb37-7d3b-4f4a-830b-2062442c207c",
+  "card_title": "[BUILD][AYUMI][LIVE] C: Re-adopt open positions the ladder no longer tracks + pin the slot A second leak (rework r1)",
+  "label": "[BUILD]",
+  "agent": "tsubaki",
+  "worker_session": "agent:tsubaki:subagent:82730427-7e21-4c49-a6fc-0bad689df125",
+  "branch": "build/42efeb37-rework-r1",
+  "worktree": "/home/ava-agent/projects/Ayumi/wt/42efeb37-rework",
+  "base_commit": "191ea5a7 (main)",
+  "bqes": {
+    "pipeline": "BQES-SH",
+    "sp_estimate": 1,
+    "note": "rework r1 scope = Rin findings F1-F4 only; planner=rin r1 verdict + card notes; council=not applicable (no strategy-logic change, seams reused); builder+validator=this session (targeted tests + discrimination run); post-build review=rin sweep"
+  },
+  "failure_mode": "Re-adoption ran only at startup (forward_test_engine.py:1280): a ladder state dropped mid-run stayed untracked until restart, so its position got no partial closes and never moved its stop (AC1 periodic half unmet — rin F1 HIGH). The AC3 pin passed on base, so the 310447598 no-volume terminal-close drop path was unpinned (rin F2). Registration exceptions were labeled UNMANAGED, a terminal claim never proven (rin F3). The health test asserted dicts, never an emitted [S1 Health] line (rin F4).",
+  "source_files_read": [
+    {"file": "data/build-rin-reviews/42efeb37-7d3b-4f4a-830b-2062442c207c.json", "symbols": ["rin r1 verdict F1-F4"]},
+    {"file": "src/forex_bot/adapters/ctrader/forward_test_engine.py", "symbols": ["_rehydrate_startup_positions", "_register_ladder_position_live", "_emit_s1_health_lines", "_unmanaged_position_ids", "_deferred_position_ids", "_health_monitor_loop diagnostic gate"]},
+    {"file": "src/forex_bot/adapters/ctrader/broker_feed_adapter.py", "symbols": ["reconcile_positions (sanctioned read-only full-coverage sweep)", "_reconcile_once"]}
+  ],
+  "design_decisions": [
+    "F1: _periodic_readopt_ladder_positions runs each 60s health-monitor diagnostic cycle BEFORE _emit_s1_health_lines: one read-only full-coverage reconcile_positions() sweep through the EXISTING C1 seam _register_ladder_position_live, so gate A E1+E2+E3 governs every periodic re-adoption identically to startup; already-managed ids are never re-registered; diagnostics are refreshed only after a successful sweep (a failed sweep leaves the previous UNMANAGED/DEFERRED sets untouched).",
+    "F3: new _retryable_registration_ids set — registration exceptions and seam rejections are RETRYABLE (the id stays unmanaged, so the next successful sweep attempts it again) and surface as RETRYABLE= in the consolidated health line; only true invalid geometry/symbol/missing direction keeps the terminal UNMANAGED label. No gate threshold weakened.",
+    "F2: test_periodic_sweep_re_adopts_mid_run_dropped_state drives the mid-run drop (register then pop state) then one periodic sweep; it fails on base 191ea5a7 (method absent) and passes on the tip.",
+    "F4: test_health_block_emits_s1_line_with_ids uses caplog and asserts a real [S1 Health] ladder positions warning line carrying both ids.",
+    "Built off CURRENT main 191ea5a7 (cherry-picked fix 6ff40cdf from the stale branch, then applied r1 changes); the stale branch build/42efeb37-readopt and its worktree were not touched. No broker_feed_adapter.py change needed — the engine drives reconcile_positions directly, keeping the diff inside already-allowed paths."
+  ],
+  "edge_cases": [
+    "Sweep failure (reconcile_positions raises): method returns before touching diagnostics — never a silent clean bill.",
+    "Non-dict rows, non-numeric and zero position ids: skipped or terminal invalid_position_id.",
+    "Rows with placeholder SYMBOL_* / zero entry / zero volume / missing SL or direction: terminal incomplete_geometry_or_symbol, never registered, never guessed.",
+    "Seam already-managed id whose state is gate-deferred: reclassified DEFERRED in diagnostics, never re-registered (no rung reset)."
+  ],
+  "test_plan": [
+    {"file": "tests/unit/adapters/ctrader/test_ladder_readopt_untracked.py", "assertions": [
+      "periodic sweep re-adopts a mid-run dropped state (rin F1/F2; fails on base)",
+      "failed sweep preserves previous UNMANAGED/DEFERRED diagnostics (rin F1 fail-closed half)",
+      "transient registration exception is RETRYABLE, retried and adopted on the next successful sweep, retryable set then clears (rin F3)",
+      "invalid geometry stays terminal UNMANAGED in the periodic path (rin F3 separation)",
+      "caplog captures a [S1 Health] warning line carrying the UNMANAGED and DEFERRED ids (rin F4)",
+      "prior cherry-picked startup/UNMANAGED/DEFERRED tests remain green"
+    ]}
+  ],
+  "verification_commands": [
+    "TMPDIR=/tmp /home/ava-agent/projects/Ayumi/.venv/bin/python -m pytest tests/unit/adapters/ctrader/test_ladder_readopt_untracked.py tests/unit/adapters/ctrader/test_ladder_state_machine.py tests/unit/ctrader_broker/test_ladder_slice_fill_confirmation.py tests/unit/adapters/ctrader/test_preflight_seed.py tests/unit/adapters/ctrader/test_position_volume_units.py tests/unit/ctrader_broker/test_positions_snapshot_scaling.py -q -p no:cacheprovider",
+    "TEST_SCOPE_PY_PYTEST=/home/ava-agent/projects/Ayumi/.venv/bin/pytest bash scripts/run_test_scope.sh tests/unit/adapters/ctrader/test_ladder_readopt_untracked.py",
+    "base discrimination: same test file in detached worktree at 191ea5a7"
+  ],
+  "confidence": {
+    "justification": "All four rin findings carry a test or a labeled state change in one allowed file plus its test file; scoped suite 72 passed at tip; base run of the same file is 7 failed / 2 passed, so the r1 tests discriminate; no order send path, gate threshold, or adapter file changed; no live restart performed."
+  },
+  "ac_disposition": {
+    "AC1": "both halves: startup rehydrate (prior fix, re-applied) + periodic _periodic_readopt_ladder_positions hooked into the 60s diagnostic cycle; UNMANAGED/DEFERRED/RETRYABLE ids surface in the [S1 Health] line",
+    "AC2": "unchanged disposition from round 1: 310572031/310583969 stay gate-DEFERRED because broker SL-derived risk_dist cannot reproduce the TP placed from original signal risk; no gate weakened",
+    "AC3": "discriminating pin added (F2): fails on base 191ea5a7, passes on tip",
+    "AC4": "scope script green on the re-adopt test file; scoped suite 72 passed; full suite not run (Craig-gated)"
+  }
+}

@@ -829,6 +829,14 @@ class ForwardTestEngine:
         # path. Persists across preflights so error-then-empty NEVER drops
         # (a non-success observation resets the streak, fail-closed).
         self._empty_read_gate = _EmptyReadGate()
+        # Card 42efeb37: every successful open-position sweep replaces these
+        # diagnostic sets. Invalid rows are UNMANAGED; valid rows that fail
+        # gate A are DEFERRED (tracked, but not managed).
+        self._unmanaged_position_ids: dict[str, str] = {}
+        self._deferred_position_ids: dict[str, str] = {}
+        # Card 42efeb37 r1 F3: retryable registration errors — distinct
+        # from terminal UNMANAGED; retried on every successful sweep.
+        self._retryable_registration_ids: dict[str, str] = {}
 
         # Kill switch — global safety system (card d3bf8456: per-roster
         # arming + per-roster state dir; default keeps today's behavior —
@@ -2846,6 +2854,8 @@ class ForwardTestEngine:
         if controller is None:
             return 0
         registered_count = 0
+        unmanaged: dict[str, str] = {}
+        deferred: dict[str, str] = {}
         for pos in list(positions or []):
             try:
                 pid_raw = getattr(pos, "position_id", None)
@@ -2860,10 +2870,14 @@ class ForwardTestEngine:
                     )
                     continue
                 if pid_int == 0:
+                    unmanaged[str(pid_raw)] = "invalid_position_id"
                     continue
                 # Idempotency: already-managed positions (restored snapshot
                 # or registered earlier in this pass) are never re-registered.
                 if controller.is_managed(str(pid_int)):
+                    state = controller.state(str(pid_int))
+                    if state is not None and not state.ladder_managed:
+                        deferred[str(pid_int)] = "gate_a_deferred"
                     continue
                 entry = float(getattr(pos, "entry_price", 0.0) or 0.0)
                 sl = getattr(pos, "stop_loss", None)
@@ -2871,12 +2885,15 @@ class ForwardTestEngine:
                 direction = getattr(pos, "direction", None)
                 if direction is not None:
                     sl_val = float(sl) if sl is not None else 0.0
-                    if entry <= 0 or volume <= 0 or sl_val <= 0:
+                    symbol = getattr(pos, "symbol", None)
+                    if (entry <= 0 or volume <= 0 or sl_val <= 0
+                            or not symbol or str(symbol).startswith("SYMBOL_")):
                         logger.warning(
-                            "rehydrate: incomplete geometry for %s — falls back "
-                            "to F1 exit geometry",
+                            "rehydrate: position %s is UNMANAGED — incomplete "
+                            "geometry or unknown symbol",
                             pid_int,
                         )
+                        unmanaged[str(pid_int)] = "incomplete_geometry_or_symbol"
                         continue
                     # Broker Position shape → signal-like namespace so the
                     # C1 seam does the geometry guards + registration.
@@ -2885,7 +2902,7 @@ class ForwardTestEngine:
                         stop_loss=sl_val,
                         direction=direction,
                         volume=volume,
-                        symbol=getattr(pos, "symbol", None),
+                        symbol=symbol,
                     )
                     self._register_ladder_position_live(
                         signal_like, pid_int, filled_volume=volume,
@@ -2903,12 +2920,141 @@ class ForwardTestEngine:
                     # failed non-fatally inside the seam).
                     if controller.is_managed(str(pid_int)):
                         registered_count += 1
+                        state = controller.state(str(pid_int))
+                        if state is not None and not state.ladder_managed:
+                            deferred[str(pid_int)] = "gate_a_deferred"
+                    else:
+                        unmanaged[str(pid_int)] = "registration_rejected"
+                else:
+                    unmanaged[str(pid_int)] = "missing_direction"
             except Exception:  # noqa: BLE001 — registration must never break startup
                 logger.exception(
                     "rehydrate: ladder registration failed for %r (non-fatal)",
                     getattr(pos, "position_id", None),
                 )
+                if pid_raw is not None:
+                    unmanaged[str(pid_raw)] = "registration_exception"
+        self._unmanaged_position_ids = unmanaged
+        self._deferred_position_ids = deferred
         return registered_count
+
+    def _periodic_readopt_ladder_positions(self) -> None:
+        """Card 42efeb37 r1 F1: the periodic half of AC1 re-adoption.
+
+        Every health-monitor diagnostic cycle runs ONE read-only
+        full-coverage positions sweep (the sanctioned
+        ``reconcile_positions`` IPC) through the existing C1 seam
+        ``_register_ladder_position_live``, so a position whose ladder
+        state was dropped MID-RUN (e.g. the 310447598 unknown-volume
+        terminal-close seam) is re-adopted without waiting for a
+        restart. Idempotent: already-managed positions are never
+        re-registered or reset. Gate A stays fail-closed — the seam's
+        E1+E2+E3 evaluation governs every re-adoption exactly as at
+        startup; nothing is force-granted.
+
+        Card 42efeb37 r1 F3: registration EXCEPTIONS and seam
+        rejections are RETRYABLE, never terminal UNMANAGED facts. They
+        are recorded in ``_retryable_registration_ids`` and retried on
+        the next successful sweep (the id is still not managed, so the
+        next cycle attempts it again). Only true invalid
+        geometry/symbol is a terminal UNMANAGED label.
+
+        Diagnostics are refreshed ONLY after a successful sweep: a
+        failed ``reconcile_positions`` call leaves the previous
+        UNMANAGED/DEFERRED sets untouched (fail-closed, never a
+        silent clean bill).
+        """
+        controller = self._ladder
+        if controller is None:
+            return
+        feed = getattr(self, "_market_feed", None)
+        reconcile = getattr(feed, "reconcile_positions", None)
+        if reconcile is None:
+            return
+        try:
+            rows = reconcile() or []
+        except Exception:  # noqa: BLE001 — the sweep never kills the health loop
+            logger.exception(
+                "readopt: reconcile_positions sweep failed (diagnostics "
+                "unchanged, retry next cycle)"
+            )
+            return
+        unmanaged: dict[str, str] = {}
+        deferred: dict[str, str] = {}
+        retryable: dict[str, str] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            pid_raw = row.get("position_id")
+            if pid_raw is None or str(pid_raw) == "":
+                continue
+            try:
+                pid_int = int(str(pid_raw))
+            except (TypeError, ValueError):
+                logger.warning(
+                    "readopt: non-numeric broker position id %r — skipped",
+                    pid_raw,
+                )
+                continue
+            if pid_int == 0:
+                unmanaged[str(pid_raw)] = "invalid_position_id"
+                continue
+            if controller.is_managed(str(pid_int)):
+                state = controller.state(str(pid_int))
+                if state is not None and not state.ladder_managed:
+                    deferred[str(pid_int)] = "gate_a_deferred"
+                continue
+            entry = float(row.get("entry_price") or 0.0)
+            sl = row.get("stop_loss")
+            sl_val = float(sl) if sl is not None else 0.0
+            volume = float(row.get("volume") or 0.0)
+            symbol = row.get("symbol")
+            direction = row.get("direction")
+            if (entry <= 0 or volume <= 0 or sl_val <= 0
+                    or not symbol or str(symbol).startswith("SYMBOL_")
+                    or direction is None):
+                # F3: true invalid geometry/symbol is TERMINAL — never
+                # guessed, surfaced as UNMANAGED until it closes.
+                logger.warning(
+                    "readopt: position %s is UNMANAGED — incomplete "
+                    "geometry or unknown symbol",
+                    pid_int,
+                )
+                unmanaged[str(pid_int)] = "incomplete_geometry_or_symbol"
+                continue
+            signal_like = SimpleNamespace(
+                entry_price=entry,
+                stop_loss=sl_val,
+                direction=direction,
+                volume=volume,
+                symbol=symbol,
+            )
+            try:
+                self._register_ladder_position_live(
+                    signal_like, pid_int, filled_volume=volume,
+                    wire_tp=None,
+                    gate_snapshot_tp=row.get("take_profit"),
+                    gate_snapshot_symbol=symbol,
+                )
+            except Exception:  # noqa: BLE001 — F3: transient, retried next sweep
+                logger.exception(
+                    "readopt: registration raised for %s — RETRYABLE "
+                    "(attempted again next successful sweep)",
+                    pid_int,
+                )
+                retryable[str(pid_int)] = "registration_exception"
+                continue
+            if controller.is_managed(str(pid_int)):
+                state = controller.state(str(pid_int))
+                if state is not None and not state.ladder_managed:
+                    deferred[str(pid_int)] = "gate_a_deferred"
+            else:
+                # F3: the seam declined to register despite a valid
+                # row — treated as RETRYABLE, not a terminal fact.
+                retryable[str(pid_int)] = "registration_rejected"
+        self._unmanaged_position_ids = unmanaged
+        self._deferred_position_ids = deferred
+        self._retryable_registration_ids = retryable
 
     def _normalize_tracked_far_tp(self, positions: list) -> None:
         """Card bdc30c8f: startup far-TP normalization for ladder-tracked
@@ -6202,6 +6348,12 @@ class ForwardTestEngine:
                     # S1: Per-strategy diagnostic in B5 Periodic health
                     # (card 0b27abc1: extracted to a method — identical
                     # log output, unit-testable outside the 60s gate)
+                    # Card 42efeb37 r1 F1: the periodic half of AC1 —
+                    # one read-only full-coverage sweep re-adopts
+                    # mid-run dropped ladder states BEFORE the health
+                    # line, so UNMANAGED/DEFERRED diagnostics reflect
+                    # this cycle's outcome.
+                    self._periodic_readopt_ladder_positions()
                     self._emit_s1_health_lines()
             except Exception as exc:
                 logger.error("Health monitor error: %s", exc, exc_info=True)
@@ -6216,6 +6368,17 @@ class ForwardTestEngine:
         it. Runs under the health monitor's 60s diagnostic gate in
         production; extracted so tests can call it directly.
         """
+        unmanaged = getattr(self, "_unmanaged_position_ids", {})
+        deferred = getattr(self, "_deferred_position_ids", {})
+        retryable = getattr(self, "_retryable_registration_ids", {})
+        if unmanaged or deferred or retryable:
+            logger.warning(
+                "[S1 Health] ladder positions: UNMANAGED=%s DEFERRED=%s "
+                "RETRYABLE=%s (one line per health block)",
+                ",".join(sorted(unmanaged)) or "none",
+                ",".join(sorted(deferred)) or "none",
+                ",".join(sorted(retryable)) or "none",
+            )
         for sname in sorted(self._strategy_eval_counts):
             last_eval_ago = time.monotonic() - self._strategy_last_eval.get(sname, 0)
             stf = self._strategy_timeframes.get(
