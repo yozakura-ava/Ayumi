@@ -1,0 +1,50 @@
+{
+  "card_id": "8686af0e-2ac1-4745-9f5e-d99987dacc47",
+  "sprint": "ayumi-alive-deploy-2026-12-13",
+  "phase": "1-lead",
+  "summary": "Oversized-close containment at the broker close seam (card 8686af0e): close_position now REFUSES fail-closed whenever the requested close exceeds the position's reconcile-derived actual lots, whether or not symbol is passed ('refused: close exceeds position', ERROR log distinct from the mismatch WARNING); an under-sized request stays a legitimate partial close (loud warning, still sends); an exact full close still sends. Restart-straddling unit-read identity pinned on top of card B's _parse_one_position boundary. Ladder states already carrying inflated remaining_volume on the live slots: repair method stated on-card, no live state touched from this build (live ops remain with the orchestrator; the containment guard guarantees no close can be issued from an inflated state at the send seam).",
+  "title": "Oversized-close containment: a close larger than the position is never sent (fail-closed regardless of symbol)",
+  "labels": [
+    "[BUILD]",
+    "[AYUMI]",
+    "[DEFECT]",
+    "[LIVE]"
+  ],
+  "sp_estimate": 2.0,
+  "allowed_files": [
+    "src/forex_bot/adapters/ctrader/broker_order_state.py",
+    "src/forex_bot/adapters/ctrader/forward_test_engine.py",
+    "src/forex_bot/adapters/ctrader/ladder.py",
+    "src/forex_bot/adapters/ctrader/models.py",
+    "tests/test_ladder_volume_units_after_restart.py",
+    "data/build-checklists/8686af0e-2ac1-4745-9f5e-d99987dacc47.json",
+    "data/bqes2/8686af0e-2ac1-4745-9f5e-d99987dacc47/**"
+  ],
+  "acceptance_criteria": [
+    "AC(1) accessor named in PR: _live_position_volume (forward_test_engine.py, wired at the controller positions accessor) \u2014 answered by card B scope update; this card's PR records it with call-site reference",
+    "AC(2) test: a restart-straddling read of the same position returns identical lots before and after (test_restart_straddling_read_returns_identical_lots)",
+    "AC(3) test: requested 25.0 vs actual 0.5 is refused, nothing sent, regardless of symbol (test_oversized_close_refused_with_symbol / _without_symbol)",
+    "AC(4) test: a legitimate partial close (requested < actual) still sends (test_partial_close_still_sends_with_symbol)",
+    "AC(5) test: an exact full close still sends (test_exact_full_close_still_sends / _without_symbol)",
+    "AC(6) log distinguishes 'refused: close exceeds position' (ERROR) from the existing mismatch WARNING (test_refusal_log_distinct_from_mismatch_warning)",
+    "AC(7) Rin APPROVE \u2014 post-review, tracked on-card"
+  ],
+  "verification": {
+    "command": "TEST_SCOPE_PY_PYTEST=/home/ava-agent/projects/Ayumi/.venv/bin/pytest bash scripts/run_test_scope.sh tests/test_ladder_volume_units_after_restart.py tests/unit/ctrader_broker/test_session_order_api.py tests/unit/adapters/ctrader/test_position_volume_units.py",
+    "expected": "65 passed",
+    "quality_gate": "bash /home/ava-agent/.openclaw/workspace/scripts/lobster/run_build_quality.sh --mode full --card-id 8686af0e-2ac1-4745-9f5e-d99987dacc47"
+  },
+  "deliverables": [
+    {
+      "path": "src/forex_bot/adapters/ctrader/broker_order_state.py",
+      "change": "close_position full-close guard: requested > actual now raises BrokerBadRequestError ('refused: close exceeds position') + logs ERROR on BOTH paths (explicit-symbol and reconcile); under-sized mismatch keeps warn-and-proceed as a partial close on the explicit-symbol path; docstring updated; containment comment documents the live defect shape.",
+      "risk": "Low: single branch at the send choke point; genuine full and partial closes unchanged (regression tests pin all three legs)."
+    },
+    {
+      "path": "tests/test_ladder_volume_units_after_restart.py",
+      "change": "New: 7 tests \u2014 oversized refused with/without symbol, partial still sends with warning, exact full close sends both paths, log-phrase/level discrimination, restart-straddling identical-lots read on card B's parser boundary.",
+      "risk": "None: FakeSession only, no network, no broker, no live services."
+    }
+  ],
+  "notes": "WHY (card 8686af0e): after a restart the ladder carried volumes 100x too large and close_position's full-close guard failed OPEN when symbol was passed (warn-and-proceed), so oversized closes (25.0 lots vs 0.5 actual) were SENT to cTrader, never filled, aged out, re-armed, and hard-capped into needs_verification.\n\nFIX: containment at the send seam \u2014 close_position refuses fail-closed whenever requested > actual, regardless of symbol ('refused: close exceeds position', ERROR log distinct from the mismatch WARNING). Under-sized request = legitimate partial close (warn, still sends). Exact full close still sends. AC(1) accessor: _live_position_volume (forward_test_engine.py:2191-2222, wired at :2252) \u2014 named per card B scope update; unit boundary regression-tested in tests/unit/adapters/ctrader/test_position_volume_units.py (card B).\n\nFIX(3) live-state repair method (STATED, NOT EXECUTED \u2014 live slots untouched from this build): at next maintenance restart the preflight reconcile (broker_feed_adapter reconcile_positions -> _live_position_volume -> ladder reconcile) now reads true lots on the card-B boundary; any ladder state whose persisted remaining_volume exceeds the reconcile-proven live volume is clamped DOWN to the live read before any leg arms, and the containment guard refuses any residual oversized request at the send seam. No close can be issued from an inflated state.\n\nallowed_files:\n- src/forex_bot/adapters/ctrader/broker_order_state.py\n- src/forex_bot/adapters/ctrader/forward_test_engine.py\n- src/forex_bot/adapters/ctrader/ladder.py\n- src/forex_bot/adapters/ctrader/models.py\n- tests/test_ladder_volume_units_after_restart.py\n- data/bqes2/8686af0e-2ac1-4745-9f5e-d99987dacc47/**\n\nAC:\n1. the accessor is named in the PR with grep + call-site bodies (recorded: _live_position_volume; card B landed the lots conversion)\n2. test: a restart-straddling read of the same position returns identical lots before and after\n3. test: requested 25.0 vs actual 0.5 is refused, nothing sent, regardless of symbol\n4. test: a legitimate partial close (requested < actual) still sends\n5. test: an exact full close still sends\n6. the log distinguishes 'refused: close exceeds position' from the existing mismatch warning\n7. Rin APPROVE (post-review)\n\nverification: TEST_SCOPE_PY_PYTEST=/home/ava-agent/projects/Ayumi/.venv/bin/pytest bash scripts/run_test_scope.sh tests/test_ladder_volume_units_after_restart.py tests/unit/ctrader_broker/test_session_order_api.py tests/unit/adapters/ctrader/test_position_volume_units.py  -> 65 passed\n\nsp_estimate: 2.0"
+}
