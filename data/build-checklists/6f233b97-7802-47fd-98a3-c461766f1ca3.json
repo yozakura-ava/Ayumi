@@ -15,6 +15,25 @@
       "risk": "None: stubbed engines, no network, no broker."
     }
   ],
+  "title": "Roster runner self-stop exit 3 for systemd restart",
+  "labels": ["[BUILD]"],
+  "sp_estimate": 2.0,
+  "allowed_files": [
+    "src/forex_bot/run_wave5_paper_demo.py",
+    "tests/unit/forex_bot/test_run_wave5_paper_demo_selfstop_exit.py",
+    "data/build-checklists/6f233b97-7802-47fd-98a3-c461766f1ca3.json"
+  ],
+  "acceptance_criteria": {
+    "a_rotation_returns_3": "launcher exits 3 on engine self-stop",
+    "b_breaker_returns_3": "same branch covers reconnect breaker",
+    "c_sigterm_returns_0": "SIGTERM/SIGINT exit 0",
+    "d_kill_switch_no_exit": "kill switch never stops the runner",
+    "e_decision_table_grep": "decision table documented; grep proves setter set",
+    "f_not_0_1_2": "constant not in {0,1,2}",
+    "g_signal_wins": "signal during teardown wins with 0",
+    "h_no_hand_rolled_backoff": "no sleep/backoff added",
+    "i_no_unit_file_edits": "only allowed_files touched"
+  },
   "verification": {
     "pytest": "6 passed in 2.68s (tests/unit/forex_bot/test_run_wave5_paper_demo_selfstop_exit.py, -p no:cacheprovider)",
     "run_test_scope": "single-file scope via run_test_scope.sh under cpu_guard fence (see proof note for stdout)",
