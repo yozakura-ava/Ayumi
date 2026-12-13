@@ -215,6 +215,56 @@ def test_stale_reference_is_typed_refusal_without_plan_or_widening(
     assert stale.requests == []
 
 
+@pytest.mark.parametrize("mode", ["manual", "auto"])
+def test_no_price_reference_refuses_without_plan_widening_or_alert(
+    tmp_path, monkeypatch, capsys, mode
+) -> None:
+    """A lookup that yields no usable price must fail closed before planning."""
+    cfg = write_json(tmp_path / "cfg.json", {"auto_arm": True})
+    alerts = tmp_path / "alerts.jsonl"
+    row = sell_row(sl=None)
+    row["symbol"] = "EURUSD"
+    fake = FakeBrokerClient([[row]])
+    fallback_calls = 0
+    target_calls = 0
+
+    def no_price(*args, **kwargs):
+        raise RuntimeError("no recent M1 bars served")
+
+    original_fallback = rps.compute_fallback_sl
+    original_target = rps.compute_target_sl
+
+    def count_fallback(*args, **kwargs):
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return original_fallback(*args, **kwargs)
+
+    def count_target(*args, **kwargs):
+        nonlocal target_calls
+        target_calls += 1
+        return original_target(*args, **kwargs)
+
+    monkeypatch.setattr(rps, "current_price_reference", no_price)
+    monkeypatch.setattr(rps, "compute_fallback_sl", count_fallback)
+    monkeypatch.setattr(rps, "compute_target_sl", count_target)
+    argv = base_argv(tmp_path, PROTECTIVE_LEDGER, cfg if mode == "auto" else None)
+    argv += ["--alerts", str(alerts)]
+    if mode == "auto":
+        argv += ["--mode", "auto"]
+
+    code, out = invoke(fake, argv, monkeypatch)
+    err = capsys.readouterr().err
+    assert code == 4
+    assert "E_NO_PRICE_REF" in err
+    assert "REMEDIATION REFUSED" in err
+    assert "Traceback" not in err
+    assert out == ""
+    assert fake.requests == []
+    assert not alerts.exists() or alerts.read_text(encoding="utf-8") == ""
+    assert target_calls == 0
+    assert fallback_calls == 0
+
+
 def test_fresh_reference_plan_includes_timestamp_and_unchanged_target(tmp_path, monkeypatch) -> None:
     fresh = FakeBrokerClient([[sell_row(sl=None)]])
     code, out = invoke(fresh, base_argv(tmp_path, PROTECTIVE_LEDGER, None), monkeypatch)
