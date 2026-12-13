@@ -7,6 +7,7 @@
 - Guard matrix: G1 48 failed/22 passed; G2 8 failed/62 passed; G3 8 failed/62 passed; G4 12 failed/58 passed; G5 3 failed/67 passed. Each mutation was restored with SHA-256 equality asserted.
 - Quality gate: PASS (run with TEST_SCOPE_PY_PYTEST set).
 - No live broker socket was used.
+- Artifact citations: tests/test_remediate_position_sl.py:368 test_string_entry_price_live_repro_is_normalised; tests/test_remediate_position_sl.py:389 test_bad_position_fields_refuse_before_lookup; scripts/ops/remediate_position_sl.py:122 _normalise_position; scripts/ops/remediate_position_sl.py:101 BadPositionFieldError.
 - Build rework r1 (orchestrator gate): round 0 shipped the script with no tests; mutants G1/G4 stayed green. Fixed in round 1.
 - Rin review: APPROVE round 1, one LOW (manifest/postmortem cited earlier build tips) - accepted as cosmetic.
 - Record note: this file cannot hold the hash of the commit that last writes it, so build_sha and the required metadata fields were completed on main by the orchestrator at close (record commits only, no code change).
