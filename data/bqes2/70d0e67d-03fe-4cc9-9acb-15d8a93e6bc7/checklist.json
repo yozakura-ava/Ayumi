@@ -1,0 +1,22 @@
+{
+  "card_id": "70d0e67d-03fe-4cc9-9acb-15d8a93e6bc7",
+  "title": "[BUILD][AYUMI][OPS] D: Position-SL watchdog covers both slots/accounts (slot B has no stop-loss coverage)",
+  "label": "[BUILD]",
+  "sp_estimate": 1,
+  "pipeline": "light",
+  "allowed_files": [
+    "scripts/ops/position_sl_watchdog.py",
+    "tests/test_position_sl_watchdog.py",
+    "data/bqes2/70d0e67d-03fe-4cc9-9acb-15d8a93e6bc7/**"
+  ],
+  "acceptance_criteria": [
+    "AC1: the watchdog takes multiple --ledger/account pairs and reports each account separately; slot A behavior is unchanged.",
+    "AC2: a stop-less position on slot B produces a HIGH alert row naming account 49738376 (test).",
+    "AC3: exit-code semantics are documented in the script docstring and tested: non-zero means a check could not run or a breach-tier alert exists; INFO rows do not flip the exit.",
+    "AC4: python3 scripts/run_test_scope.sh tests/test_position_sl_watchdog.py green. Full suite is Craig-gated - not run.",
+    "AC5: handoff names the exact unit-file ExecStart change needed (orchestrator applies it; the builder does not edit systemd units or restart anything)."
+  ],
+  "confidence": {
+    "justification": "The change is additive and config-driven: a repeatable --ledger flag parses ACCOUNT=PATH pairs into named account ledgers; named ledgers load fail-closed so an absent file becomes a typed HIGH refusal row instead of a silent skip, while the bare legacy path keeps slot A behavior byte-identical. Alert rows carry the account name from ledger provenance or the position row's account_id. All five acceptance criteria map to concrete tests in the existing watchdog test file; the 14-test targeted run is green through both the direct pytest invocation and run_test_scope.sh. No broker, DuckDB, systemd, or live-ledger surface is touched; the sibling branch tsubaki/a10f24b3-fail-closed remains unmerged and its diff was left untouched."
+  }
+}

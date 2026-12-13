@@ -1,8 +1,37 @@
 #!/usr/bin/env python3
-"""Position-SL watchdog — D3 of card 51f6e373 (Owner's 30-minute rule).
+"""Position-SL watchdog — D3 of card 51f6e373 (Owner's 30-minute rule);
+multi-account ledgers per card 70d0e67d.
 
 "Safeguards must check for unprotected open positions AT LEAST ONCE EVERY 30
 MINUTES WHEN WE HAVE OPEN POSITIONS."
+
+Exit codes (AC3, tested):
+    0  sweep completed, no breach-tier alert (INFO rows do not flip it);
+    1  breach-tier alert exists (HIGH/CRITICAL) — naked SL, daily-cap
+       breach, floating loss past intent, OR a named-account ledger that
+       was absent (fail-closed typed refusal — a check could not run);
+    2  usage/config error (interval above the 30-min ceiling, bad cap,
+       malformed/duplicate --ledger entry);
+    3  broker unavailable (check could not run — fail-closed loud);
+    4  broker protocol error;
+    5  implicit default ledger absent/unreadable (card a10f24b3 — only
+       when --ledger is entirely unset; an explicit bare PATH stays
+       best-effort, and a NAMED ledger refusal exits 1 above).
+
+Exit-code lattice (missing-ledger cases, explicit):
+    implicit default absent  -> position_sl_watchdog_ledger_unavailable, exit 5;
+    NAMED account ledger absent -> position_sl_watchdog_ledger_missing, exit 1;
+    explicit bare PATH absent   -> best-effort (no alert, empty intents).
+
+Multi-account (card 70d0e67d): ``--ledger`` is repeatable. An entry of the
+form ``ACCOUNT=PATH`` (e.g. ``46877902=.../live/tft_trade_v1.jsonl``
+``49738376=.../live/49738376/tft_trade_v1.jsonl``) registers a named
+account ledger; alert rows for that account's positions carry the
+``account`` field. A NAMED ledger whose file is absent yields a HIGH
+``position_sl_watchdog_ledger_missing`` row + exit 1 — never a silent
+skip (fail-closed, card 70d0e67d). A bare ``--ledger PATH`` entry keeps
+the legacy single-account best-effort behavior (absent ledger → intents
+UNAVAILABLE, no alert) so slot A behavior is unchanged.
 
 Cadence contract: one sweep per invocation by default (the systemd-timer
 shape; run it on a <=30-min timer). ``--loop`` sweeps every
@@ -114,12 +143,67 @@ def _first_key(row: dict, keys: tuple[str, ...]) -> Any:
     return None
 
 
+def parse_ledger_args(entries: list[str]) -> tuple[dict[str, Path], Path | None]:
+    """Split repeatable --ledger entries into (named account ledgers, legacy path).
+
+    ``ACCOUNT=PATH`` registers a named account ledger (fail-closed when the
+    file is absent); a bare PATH keeps the legacy single-account behavior.
+    A repeated ACCOUNT name is a config error (ValueError).
+    """
+    named: dict[str, Path] = {}
+    legacy: Path | None = None
+    for entry in entries:
+        if "=" in entry:
+            account, _, path = entry.partition("=")
+            account = account.strip()
+            if not account:
+                raise ValueError("empty ACCOUNT in --ledger ACCOUNT=PATH")
+            if account in named:
+                raise ValueError(f"duplicate account ledger for {account}")
+            named[account] = Path(path)
+        else:
+            legacy = Path(entry)
+    return named, legacy
+
+
+def _load_account_ledger(
+    name: str,
+    path: Path,
+    intents: dict[int, dict],
+    intent_account: dict[int, str],
+    alerts: list[dict],
+) -> None:
+    """Load one NAMED account ledger into the shared intent maps (fail-closed).
+
+    An absent ledger for a named account appends a HIGH typed-refusal row
+    and returns without fabricating intents — never a silent skip.
+    """
+    try:
+        account_intents = load_ledger_intents(path)
+    except FileNotFoundError:
+        alerts.append(
+            {
+                "severity": "HIGH",
+                "category": "position_sl_watchdog_ledger_missing",
+                "account": name,
+                "ledger": str(path),
+                "note": "named account ledger ABSENT — SL intent check for "
+                "this account REFUSED, fail-closed loud (not a silent skip)",
+            }
+        )
+        return
+    for pid, row in account_intents.items():
+        intents[pid] = row
+        intent_account[pid] = name
+
+
 def sweep(
     client: BrokerClient,
     *,
     alerts_path: Path,
-    ledger_path: Path,
-    daily_cap_ccy: float | None,
+    ledger_path: Path | None = None,
+    daily_cap_ccy: float | None = None,
+    ledgers: dict[str, Path] | None = None,
     out: Any = sys.stdout,
     ledger_strict: bool = False,
 ) -> int:
@@ -129,7 +213,12 @@ def sweep(
     IMPLICIT default ledger — a missing/unreadable default is then a
     loud HIGH alert + exit 5, never a silent empty-intent sweep. An
     explicitly passed ``--ledger`` keeps the named best-effort degrade.
+
+    ``ledgers`` maps named accounts (e.g. ``"49738376"``) to ledger paths
+    (card 70d0e67d multi-account). ``ledger_path`` alone is the legacy
+    single-account slot-A form.
     """
+    named_ledgers = ledgers or {}
     try:
         snap = client.positions()
     except BrokerUnavailableError as exc:
@@ -166,31 +255,49 @@ def sweep(
         )
         return 0
 
-    try:
-        intents = load_ledger_intents(ledger_path)
-    except FileNotFoundError as exc:
-        if ledger_strict:
-            write_alert(
-                alerts_path,
-                {
-                    "severity": "HIGH",
-                    "category": "position_sl_watchdog_ledger_unavailable",
-                    "error": str(exc),
-                    "note": "default intent ledger absent/unreadable — "
-                    "intent reconciliation refused fail-closed (card "
-                    "a10f24b3); pass --ledger explicitly to override",
-                },
-            )
-            print(
-                f"LEDGER REFUSED (E_LEDGER_UNAVAILABLE): default intent "
-                f"ledger absent/unreadable ({exc}) — sweep refuses a "
-                "silent no-op; see alert row",
-                file=sys.stderr,
-            )
-            return 5
-        intents = {}
+    # Intent ledgers — the explicit exit-code lattice (cards a10f24b3 +
+    # 70d0e67d):
+    #   NAMED account ledger absent  -> HIGH ledger_missing   + EXIT 1
+    #   IMPLICIT default ledger absent -> HIGH ledger_unavailable + EXIT 5
+    #   explicit bare PATH absent    -> best-effort (no alert), intents {}
+    intents: dict[int, dict] = {}
+    intent_account: dict[int, str] = {}
+
 
     alerts: list[dict] = []
+    for name, path in named_ledgers.items():
+        _load_account_ledger(name, path, intents, intent_account, alerts)
+    if ledger_path is not None:
+        try:
+            for pid, row in load_ledger_intents(ledger_path).items():
+                intents.setdefault(pid, row)
+        except FileNotFoundError as exc:
+            if ledger_strict:
+                # Card a10f24b3: an ABSENT IMPLICIT default ledger is a
+                # fail-closed refusal — loud typed alert + exit 5. Only
+                # the implicit default gets this; an explicit bare PATH
+                # keeps the legacy best-effort degrade, and NAMED account
+                # ledgers refuse with ledger_missing + exit 1 above.
+                write_alert(
+                    alerts_path,
+                    {
+                        "severity": "HIGH",
+                        "category": "position_sl_watchdog_ledger_unavailable",
+                        "error": str(exc),
+                        "note": "default intent ledger absent/unreadable — "
+                        "intent reconciliation refused fail-closed (card "
+                        "a10f24b3); pass --ledger explicitly to override",
+                    },
+                )
+                print(
+                    f"LEDGER REFUSED (E_LEDGER_UNAVAILABLE): default intent "
+                    f"ledger absent/unreadable ({exc}) — sweep refuses a "
+                    "silent no-op; see alert row",
+                    file=sys.stderr,
+                )
+                return 5
+            pass  # legacy best-effort: empty intents, no alert
+
     naked = 0
     total_pnl = 0.0
     pnl_known = True
@@ -204,6 +311,10 @@ def sweep(
         pnl = _as_float(row.get("unrealized_pnl"))
         entry = _as_float(row.get("entry_price"))
         intent = intents.get(pid) if pid is not None else None
+        account = intent_account.get(pid) if pid is not None else None
+        if account is None and pid is not None:
+            raw_account = row.get("account_id")
+            account = str(raw_account) if raw_account is not None else None
         intended_sl = (intent or {}).get("sl_intended")
         if sl_server is None or sl_server <= 0:
             naked += 1
@@ -221,6 +332,8 @@ def sweep(
                     "(remediation: scripts/ops/remediate_position_sl.py)",
                 }
             )
+            if account is not None:
+                alerts[-1]["account"] = account
         if pnl is None:
             pnl_known = False
         else:
@@ -298,6 +411,25 @@ def sweep(
     for entry in alerts:
         write_alert(alerts_path, entry)
 
+    ledger_lines: list[str] = []
+    for name, path in named_ledgers.items():
+        if any(
+            r.get("category") == "position_sl_watchdog_ledger_missing"
+            and r.get("account") == name
+            for r in alerts
+        ):
+            state = "REFUSED (ledger file absent -- fail-closed)"
+        else:
+            loaded = sum(1 for acct in intent_account.values() if acct == name)
+            state = f"intents={loaded}"
+        ledger_lines.append(f"ledger[{name}]={state}")
+    if ledger_path is not None:
+        ledger_lines.append(
+            "ledger[legacy]='loaded'"
+            if intents
+            else "ledger[legacy]=UNAVAILABLE (intent ledger not found)"
+        )
+
     floating_line = (
         f"floating_vs_intent checked={floating_checked} "
         f"unavailable={floating_unavailable}"
@@ -307,8 +439,8 @@ def sweep(
     summary = (
         f"WATCHDOG: positions={len(rows)} naked={naked} alerts={len(alerts)} "
         f"aggregate_pnl_check={cap_line} floating_check={floating_line} "
-        f"ledger={'loaded' if intents else 'UNAVAILABLE (intent ledger not found)'} "
-        f"as_of={snap.get('as_of')}"
+        + (" ".join(ledger_lines) + " " if ledger_lines else "")
+        + f"as_of={snap.get('as_of')}"
     )
     print(summary, file=out)
     # Exit 1 on ANY breach-tier alert (HIGH/CRITICAL): naked SL, daily-cap
@@ -324,10 +456,13 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
         "sweep cadence ceiling 30 min."
     )
     parser.add_argument("--alerts", type=Path, default=DEFAULT_ALERTS)
-    parser.add_argument("--ledger", type=Path, default=None,
-                        help="intent ledger jsonl (default: live services-root "
-                        "ledger — STRICT: an absent default alerts + exits 5; "
-                        "an explicit path keeps best-effort degrade)")
+    parser.add_argument(
+        "--ledger", action="append", default=None,
+        help="intent ledger; repeatable. Bare PATH = legacy single-account "
+        "(best-effort); ACCOUNT=PATH = named account (fail-closed when "
+        "absent), e.g. 46877902=... 49738376=... . Unset: live services-root "
+        "default ledger (STRICT: an absent implicit default alerts + exits 5)",
+    )
     parser.add_argument("--socket", default=None)
     parser.add_argument("--timeout-s", type=float, default=30.0)
     parser.add_argument("--daily-cap-ccy", type=float, default=None,
@@ -339,6 +474,18 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
                         "(default: ONE sweep, timer-driven shape)")
     args = parser.parse_args(argv)
 
+    if args.ledger is None:
+        # Card a10f24b3: implicit default = live services-root ledger,
+        # STRICT (absent -> HIGH ledger_unavailable + exit 5, never a
+        # silent sweep of the DEAD old default path).
+        legacy_ledger = DEFAULT_LEDGER
+        named_ledgers = {}
+    else:
+        try:
+            named_ledgers, legacy_ledger = parse_ledger_args(args.ledger)
+        except ValueError as exc:
+            print(f"CONFIG ERROR: --ledger: {exc}", file=sys.stderr)
+            return 2
     if not (0 < args.interval_min <= MAX_INTERVAL_MIN):
         print(
             f"CONFIG ERROR: --interval-min must be in (0, {MAX_INTERVAL_MIN}] — "
@@ -353,15 +500,22 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
         return 2
 
     client = BrokerClient(args.socket, timeout_s=args.timeout_s)
+    # ledger_strict (card a10f24b3): only when --ledger is entirely unset
+    # does the implicit services-root DEFAULT_LEDGER apply, and its absence
+    # refuses fail-closed (exit 5). Any explicit entry — bare PATH or
+    # ACCOUNT=PATH — is never "strict"; named entries carry their own
+    # ledger_missing + exit 1 contract.
     ledger_strict = args.ledger is None
     if args.ledger is None:
-        args.ledger = DEFAULT_LEDGER
+        legacy_ledger = DEFAULT_LEDGER
+        named_ledgers = {}
     while True:
         code = sweep(
             client,
             alerts_path=args.alerts,
-            ledger_path=args.ledger,
+            ledger_path=legacy_ledger,
             daily_cap_ccy=args.daily_cap_ccy,
+            ledgers=named_ledgers or None,
             out=out,
             ledger_strict=ledger_strict,
         )
