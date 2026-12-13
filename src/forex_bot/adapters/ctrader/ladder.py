@@ -285,6 +285,11 @@ class LadderState:
     # Rung attribution ledger (card 42c968e7 phase 2d, AC3): one row per
     # CONFIRMED rung action — {rung, r_multiple, volume_closed,
     # sl_before_r, sl_after_r, ts}. Rides on the terminal tft_trade_v1 row.
+    # P0 2026-12-13 (unit reconcile): volume UNIT PROVENANCE for
+    # remaining_volume/pending volumes — 'lots' once proven, None for
+    # legacy snapshots written in raw units (mixed-unit incident
+    # 2026-12-13 22:11Z). Fail-closed: None never drives reconcile math.
+    volume_unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -508,6 +513,10 @@ class LadderController:
         # not spam ops channels per tick.
         self._gate_row_reader = gate_row_reader
         self._gate_deferred_logged: set[tuple[str, str]] = set()
+        # P0 2026-12-13 (unit reconcile): one-shot WARNING dedupe for
+        # unit-unproven states — the fail-closed reconcile deferral must
+        # not spam per reconcile pass.
+        self._unit_unproven_logged: set[str] = set()
         # Card ee800b5a: cancelled slice-close legs — (position_id, rung)
         # legs whose position was recorded closed broker-side EXTERNALLY.
         # A cancelled leg must never produce a close_position call (the
@@ -773,6 +782,9 @@ class LadderController:
             side=side,
             original_volume=float(volume),
             remaining_volume=float(volume),
+            # P0 2026-12-13: fresh registrations come from the lots-proven
+            # broker feed — proven at birth.
+            volume_unit="lots",
             symbol=str(symbol) if symbol else None,
             ladder_managed=bool(ladder_managed),
             gate_e2_clean_reads=int(gate_e2_clean_reads),
@@ -804,6 +816,9 @@ class LadderController:
                     "side": s.side,
                     "original_volume": s.original_volume,
                     "remaining_volume": s.remaining_volume,
+                    # P0 2026-12-13: unit provenance rides every snapshot;
+                    # absent key on restore = legacy/unknown (fail-closed).
+                    "volume_unit": s.volume_unit,
                     "symbol": s.symbol,
                     "rungs_fired": sorted(s.rungs_fired),
                     "sl_r": s.sl_r,
@@ -898,6 +913,15 @@ class LadderController:
                         gate_e2_clean_reads=int(
                             snap.get("gate_e2_clean_reads", 0) or 0
                         ),
+                        # P0 2026-12-13 (unit reconcile): only an explicit
+                        # 'lots' marker proves the unit. Legacy snapshots
+                        # (key absent / other value) restore None → the
+                        # reconcile defers fail-closed until the identity
+                        # path or a proven re-adoption marks them lots.
+                        volume_unit=(
+                            "lots"
+                            if snap.get("volume_unit") == "lots" else None
+                        ),
                     )
                 except (KeyError, TypeError, ValueError):
                     logger.warning(
@@ -974,6 +998,42 @@ class LadderController:
                         "ladder reconcile: %s closed broker-side — state dropped",
                         pid,
                     )
+                elif state.volume_unit != "lots":
+                    # P0 2026-12-13 (unit reconcile, incident 22:11Z):
+                    # legacy/unknown-unit snapshot vs lots-proven live read.
+                    # The persisted value may be RAW units (mixed per-
+                    # snapshot) — any drop/confirm inference from the diff
+                    # is unsafe. Fail-closed: keep the ladder pending; no
+                    # external-close drop, no fired-rung attribution, no
+                    # slice confirm, no volume sync. Lots adoption happens
+                    # ONLY via (a) the proven identity path below (values
+                    # EQUAL → the live read proves the unit) or (b) the
+                    # card-C proven re-adoption / seeded restore — never by
+                    # arithmetic inference.
+                    if state.first_absent_ts is not None:
+                        # Position is present — absence tracking resets.
+                        state.first_absent_ts = None
+                    if abs(live_vol - state.remaining_volume) <= 1e-9:
+                        state.volume_unit = "lots"  # proven identity
+                        self._unit_unproven_logged.discard(pid)
+                        logger.info(
+                            "ladder reconcile: %s unit-unproven state "
+                            "matches live volume %.4f exactly — unit "
+                            "proven lots, reconcile resumes",
+                            pid, live_vol,
+                        )
+                    else:
+                        if pid not in self._unit_unproven_logged:
+                            self._unit_unproven_logged.add(pid)
+                            logger.warning(
+                                "ladder reconcile: %s unit-unproven state "
+                                "(remaining %.4f) vs live %.4f lots — "
+                                "reconcile deferred, fail-closed (state "
+                                "kept pending; no external-close drop, no "
+                                "slice confirm)",
+                                pid, state.remaining_volume, live_vol,
+                            )
+                    continue
                 elif abs(live_vol - state.remaining_volume) > 1e-9:
                     # d23d3180 (council-required): stale-pending clearance.
                     # If the live volume already reflects the in-flight
