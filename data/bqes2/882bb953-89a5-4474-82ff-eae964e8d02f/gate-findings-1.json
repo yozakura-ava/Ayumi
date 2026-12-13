@@ -1,0 +1,19 @@
+{
+  "card_id": "882bb953-89a5-4474-82ff-eae964e8d02f",
+  "created": "2026-12-13T20:08:24Z",
+  "source": "scripts/lobster/bqes_rin_review.py",
+  "clearance_artifact": null,
+  "verdict": "FAIL",
+  "counts": {
+    "total": 1,
+    "passed": 0,
+    "failed": 1
+  },
+  "findings": [
+    {
+      "status": "fail",
+      "check": "clearance-artifact-present",
+      "detail": "no Rin clearance artifact for 882bb953-89a5-4474-82ff-eae964e8d02f under data/build-rin-reviews or data/build-rin-reviews/consumed"
+    }
+  ]
+}
