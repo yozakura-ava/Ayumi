@@ -6503,6 +6503,11 @@ class ForwardTestEngine:
 
         with self._lock:
             feed_connected = self._market_feed.is_running if self._market_feed else False
+            feed_state_mgr = getattr(self._market_feed, "state_manager", None) if self._market_feed is not None else None
+            session_connected = (
+                feed_state_mgr is not None
+                and feed_state_mgr.state == ConnectionState.CONNECTED
+            )
             last_tick = self._health.last_tick_at
 
         staleness = float("inf")
@@ -6532,7 +6537,11 @@ class ForwardTestEngine:
             and (now_utc - tick_by_symbol[symbol]).total_seconds()
             < self._config.stale_tick_threshold_sec
         }
-        if feed_connected and recent_symbols:
+        # ``is_running`` only means the transport task exists.  A dead socket
+        # can remain running while its last cached tick is still fresh; only a
+        # session explicitly reporting CONNECTED may take the quiet-feed
+        # bypass or clear the reconnect breaker.
+        if session_connected and recent_symbols:
             self._reconnect_delay = self._config.reconnect_delay_sec
             with self._lock:
                 if self._health.reconnection_attempts > 0:
@@ -6558,11 +6567,11 @@ class ForwardTestEngine:
                 self._last_feed_quiet_warning_at = now_warning
             return
 
-        if feed_connected and last_tick is None:
+        if session_connected and last_tick is None:
             # No ticks received yet — skip reconnect (feed still initializing)
             return
 
-        if feed_connected and is_forex_market_closed():
+        if session_connected and is_forex_market_closed():
             self._reconnect_delay = self._config.reconnect_delay_sec
             with self._lock:
                 if self._health.reconnection_attempts > 0:
