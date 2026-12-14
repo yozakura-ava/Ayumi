@@ -2,7 +2,7 @@
   "card": "5c521070-a5fb-4ce7-98b0-1424c2c2bfbd",
   "resolvedModel": "openai-codex",
   "base": "70b8cdb6fd0102e0e989f61ac39d51b763e513b1",
-  "tip": "pending",
+  "tip": "5188e487",
   "targeted_command": "/home/ava-agent/projects/Ayumi/.venv/bin/python -m pytest tests/test_b5_health_warning.py tests/test_forward_test_engine_preflight_gate.py tests/test_ladder_reconcile_unit_units.py -q -p no:cacheprovider",
-  "result": "40 passed, 3 warnings in 11.42s"
+  "result": "41 passed, 3 warnings in 12.07s; AC2 guard replay: defect 1 failed, restored 1 passed"
 }
