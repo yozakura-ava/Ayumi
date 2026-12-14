@@ -1624,6 +1624,12 @@ class BrokerSpotFeed:
             )
         except Exception as exc:  # noqa: BLE001 — UNKNOWN must not close state
             self._reconcile_failures += 1
+            # An unknown roster cannot prove either presence or absence.
+            # Discard any partial absence streak so a later clean read must
+            # provide two consecutive absences before surfacing a close.
+            with self._lock:
+                for pid in candidates:
+                    self._reconcile_absent_reads.pop(pid, None)
             logger.warning(
                 "BrokerSpotFeed: position reconcile UNKNOWN for account=%s "
                 "(consecutive_failures=%d, interval=%.1fs): %s — no closes",
@@ -1635,6 +1641,12 @@ class BrokerSpotFeed:
         rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
         if any(r.get("volume_lots_proven") is False for r in rows):
             self._reconcile_failures += 1
+            # Unproven lot metadata makes the whole open-set read UNKNOWN;
+            # it must not sit between two absent reads and preserve a
+            # terminal-close streak.
+            with self._lock:
+                for pid in candidates:
+                    self._reconcile_absent_reads.pop(pid, None)
             logger.warning(
                 "BrokerSpotFeed: position reconcile UNKNOWN for account=%s "
                 "(unproven lot size) — no closes",

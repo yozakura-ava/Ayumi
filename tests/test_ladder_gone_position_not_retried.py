@@ -4,8 +4,10 @@ DELEG-REF: 7cb01439-4ac9-4dfe-af64-c63284975581
 """
 
 from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 from forex_bot.adapters.ctrader.broker_feed_adapter import BrokerSpotFeed
+from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine
 
 
 def _feed(snapshots, caplog=None):
@@ -58,4 +60,57 @@ def test_absent_then_present_resets_terminal_streak():
     assert feed._reconcile_once() == []
     assert len(feed._reconcile_once()) == 1
     assert len(surfaced) == 1
+
+
+def test_unknown_read_resets_absence_streak():
+    """Guard AC3: an unproven-lot read is UNKNOWN, not a clean absence."""
+    feed = _feed([
+        {"positions": []},
+        {"positions": [{"position_id": 310850661,
+                        "volume_lots_proven": False}]},
+        {"positions": []},
+        {"positions": []},
+    ])
+    surfaced = []
+    feed.register_callback("on_position_closed", surfaced.append)
+
+    assert feed._reconcile_once() == []
+    assert feed._reconcile_once() == []  # UNKNOWN resets, no close
+    assert feed._reconcile_once() == []
+    assert len(feed._reconcile_once()) == 1
+    assert len(surfaced) == 1
+
+
+def test_restored_managed_ladder_position_seeds_reconcile_identity():
+    """Restored state still enters the adapter's absence-tracking set."""
+    class _Controller:
+        def is_managed(self, pid):
+            return str(pid) == "310850661"
+
+        def state(self, pid):
+            return SimpleNamespace(ladder_managed=True)
+
+    class _Feed:
+        def __init__(self):
+            self.calls = []
+
+        def track_position_for_reconcile(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
+
+    engine = object.__new__(ForwardTestEngine)
+    engine._blend_runner = None
+    engine._ladder = _Controller()
+    engine._market_feed = _Feed()
+    positions = [SimpleNamespace(
+        position_id=310850661, symbol="XAUUSD", entry_price=3712.44,
+        direction="short", stop_loss=3714.0, volume=0.5,
+    )]
+
+    assert engine._rehydrate_startup_positions(positions) == 0
+    assert engine._market_feed.calls == [
+        ((310850661,), {
+            "symbol": "XAUUSD", "entry_price": 3712.44,
+            "direction": "short",
+        })
+    ]
 

@@ -2530,6 +2530,22 @@ class ForwardTestEngine:
                 side, volume,
             )
 
+    def _seed_ladder_reconcile_identity(self, position_id, position) -> None:
+        """Seed broker absence reconciliation for every managed ladder leg."""
+        feed = getattr(self, "_market_feed", None)
+        track = getattr(feed, "track_position_for_reconcile", None)
+        if track is None:
+            return
+        try:
+            track(
+                int(position_id),
+                symbol=getattr(position, "symbol", None),
+                entry_price=getattr(position, "entry_price", None),
+                direction=getattr(position, "direction", None),
+            )
+        except (TypeError, ValueError):
+            logger.warning("ladder: cannot seed reconcile identity for %r", position_id)
+
     @staticmethod
     def evaluate_ladder_prearm(
         *, reconcile_ok, seeded_count, dispatch_count, relocation_count,
@@ -2953,6 +2969,7 @@ class ForwardTestEngine:
                 # Idempotency: already-managed positions (restored snapshot
                 # or registered earlier in this pass) are never re-registered.
                 if controller.is_managed(str(pid_int)):
+                    self._seed_ladder_reconcile_identity(pid_int, pos)
                     state = controller.state(str(pid_int))
                     if state is not None and not state.ladder_managed:
                         deferred[str(pid_int)] = "gate_a_deferred"
@@ -3081,6 +3098,11 @@ class ForwardTestEngine:
                 unmanaged[str(pid_raw)] = "invalid_position_id"
                 continue
             if controller.is_managed(str(pid_int)):
+                self._seed_ladder_reconcile_identity(pid_int, SimpleNamespace(
+                    symbol=row.get("symbol"),
+                    entry_price=row.get("entry_price"),
+                    direction=row.get("direction"),
+                ))
                 state = controller.state(str(pid_int))
                 if state is not None and not state.ladder_managed:
                     deferred[str(pid_int)] = "gate_a_deferred"
