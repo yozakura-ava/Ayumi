@@ -711,6 +711,7 @@ class BlendForwardTestRunner:
         deals: list[dict],
         *,
         manual_position_ids: list[str] | set[str] | None = None,
+        broker_open_positions: dict[str, Any] | set[str] | None = None,
     ) -> dict:
         """Card eb8063b8 AC2: startup reconcile of exits that happened while
         the roster was down.
@@ -758,6 +759,9 @@ class BlendForwardTestRunner:
                         if isinstance(_meta, dict) else "unknown"
                     ),
                     "lots": float(getattr(_order, "lots", 0.0) or 0.0) or None,
+                    # Keep the join key inside the context as provenance,
+                    # rather than relying only on the outer mapping key.
+                    "position_id": str(_pid),
                 }
             # Card 1eb3a391: enrich the entry context from the DURABLE
             # position-context store (``blend_position_context.jsonl``).
@@ -774,23 +778,34 @@ class BlendForwardTestRunner:
                         continue
                     _existing = ctx_by_pos.get(_pid)
                     if _existing is None:
+                        _record_pid = _rec.get("position_id")
+                        _provenance_ok = (
+                            _record_pid in (None, "", 0, "0")
+                            or str(_record_pid) == str(_pid)
+                        )
                         ctx_by_pos[_pid] = {
                             "entry_ts": _rec.get("entry_ts"),
                             "entry_price": _rec.get("entry_price"),
                             "sl_price": _rec.get("sl_price"),
                             "tp_price": _rec.get("tp_price"),
-                            "risk_amount": _rec.get("risk_amount"),
+                            "risk_amount": (
+                                _rec.get("risk_amount") if _provenance_ok else None
+                            ),
+                            **({} if _provenance_ok else {
+                                "risk_amount_position_id": _record_pid,
+                            }),
                             "symbol": _rec.get("symbol"),
                             "direction": _rec.get("direction"),
                             "strategy": _rec.get("strategy"),
                             "timeframe": _rec.get("timeframe") or "unknown",
                             "lots": _rec.get("lots"),
+                            "position_id": str(_rec.get("position_id", _pid)),
                         }
                         continue
                     for _key in (
                         "entry_ts", "entry_price", "sl_price", "tp_price",
                         "risk_amount", "symbol", "direction", "strategy",
-                        "timeframe", "lots",
+                        "timeframe", "lots", "position_id",
                     ):
                         if _existing.get(_key) in (None, ""):
                             _value = _rec.get(_key)
@@ -806,6 +821,7 @@ class BlendForwardTestRunner:
                 emitter=emitter,
                 entry_ctx_by_position=ctx_by_pos,
                 manual_position_ids=set(manual_position_ids or ()),
+                broker_open_positions=broker_open_positions,
             )
         except Exception as exc:  # noqa: BLE001 — ledger-only, never fatal
             logger.error("exit-ledger startup reconcile failed (non-fatal): %r", exc)

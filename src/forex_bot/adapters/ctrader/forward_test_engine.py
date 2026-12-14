@@ -1335,7 +1335,16 @@ class ForwardTestEngine:
         # AFTER the preflight/rehydrate (the blend runner's durable
         # position-context store is the risk source) and is LOUD-not-fatal.
         try:
-            self._startup_reconcile_exits()
+            broker_open_positions = {
+                str(getattr(position, "position_id")): {
+                    "volume": getattr(position, "volume", 0.0),
+                }
+                for position in (positions or [])
+                if getattr(position, "position_id", None) is not None
+            }
+            self._startup_reconcile_exits(
+                broker_open_positions=broker_open_positions,
+            )
         except Exception:  # noqa: BLE001 — reconcile must not kill startup
             logger.exception("startup exit reconcile failed (non-fatal)")
 
@@ -1476,7 +1485,9 @@ class ForwardTestEngine:
             )
             return []
 
-    def _startup_reconcile_exits(self) -> dict:
+    def _startup_reconcile_exits(
+        self, *, broker_open_positions: dict[str, object] | None = None,
+    ) -> dict:
         """Recover exits that happened while the roster was DOWN.
 
         Card 1eb3a391: the production startup path now calls the exit
@@ -1499,7 +1510,9 @@ class ForwardTestEngine:
             deals = self._pull_startup_deals()
             if not deals:
                 return {"reconcile_skipped": "no deals served in window"}
-            summary = blend_runner.reconcile_exits_from_deals(deals)
+            summary = blend_runner.reconcile_exits_from_deals(
+                deals, broker_open_positions=broker_open_positions,
+            )
             logger.info(
                 "startup exit reconcile: %s", summary,
             )

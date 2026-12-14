@@ -12,6 +12,7 @@ sys.path[:0] = [str(REPO / "scripts"), str(REPO / "src")]
 
 from rsi_v2.exit_ledger import build_exit_row, startup_reconcile  # noqa: E402
 from rsi_v2.live_emission import LiveRunIdentity, LiveTradeEmitter  # noqa: E402
+from forward_test.blend_runner import BlendForwardTestRunner  # noqa: E402
 
 
 SAMPLES = Path("/tmp/ayumi-restart-2026-12-14/samples")
@@ -72,3 +73,44 @@ def test_wrong_context_risk_is_none_with_reason():
     assert row["outcome_r"] is None
     assert "risk amount belongs to position" in row["exit_ledger"]["outcome_r_reason"]
 
+
+def test_production_blend_reconcile_passes_broker_open_snapshot(tmp_path):
+    """The production runner seam must apply the broker-open skip guard."""
+    runner = object.__new__(BlendForwardTestRunner)
+    emitter = LiveTradeEmitter(tmp_path / "live", run=RUN, now_fn=lambda: NOW)
+    runner._position_id_to_signal_id = {}
+    runner._open_positions = {}
+    runner._get_live_emitter = lambda: emitter
+    runner._get_position_context_store = lambda: {}
+    deal = _deal({"exit_ledger": {"realised_pnl": 80.8}}, "9101", 1)
+
+    summary = runner.reconcile_exits_from_deals(
+        [deal], broker_open_positions={"9101": {"volume": 0.2}}
+    )
+
+    assert summary["open_positions_skipped"] == 1
+    ledger_path = tmp_path / "live" / "tft_trade_v1.jsonl"
+    assert not ledger_path.exists()
+
+
+def test_production_durable_context_mismatch_withholds_outcome_r(tmp_path):
+    """A durable context joined under the wrong position cannot set R."""
+    runner = object.__new__(BlendForwardTestRunner)
+    emitter = LiveTradeEmitter(tmp_path / "live", run=RUN, now_fn=lambda: NOW)
+    runner._position_id_to_signal_id = {}
+    runner._open_positions = {}
+    runner._get_live_emitter = lambda: emitter
+    runner._get_position_context_store = lambda: {
+        "9101": {
+            "position_id": "wrong-position",
+            "risk_amount": 10.0,
+            "symbol": "EURUSD",
+        }
+    }
+    summary = runner.reconcile_exits_from_deals(
+        [_deal({"exit_ledger": {"realised_pnl": 80.8}}, "9101", 1)]
+    )
+    assert summary["reconciled"] == 1
+    row = json.loads((tmp_path / "live" / "tft_trade_v1.jsonl").read_text())
+    assert row["outcome_r"] is None
+    assert "risk amount belongs to position" in row["exit_ledger"]["outcome_r_reason"]
