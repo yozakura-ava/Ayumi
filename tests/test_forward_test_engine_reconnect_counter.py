@@ -73,6 +73,32 @@ def test_fresh_cached_tick_does_not_bypass_when_session_is_not_connected():
     assert engine._health.reconnection_attempts == 2
 
 
+def test_authenticated_fresh_ticks_do_not_reconnect_or_reset_counter():
+    engine = _engine(symbols=("EURUSD",), ages={"EURUSD": 10})
+    engine._market_feed.state_manager.state = ConnectionState.AUTHENTICATED
+
+    engine._check_connection_health()
+
+    engine._attempt_reconnect.assert_not_called()
+    assert engine._health.reconnection_attempts == 0
+
+
+def test_authenticated_fully_silent_subscriptions_still_reconnect(caplog):
+    engine = _engine(
+        symbols=("EURUSD",), ages={"EURUSD": 120}, attempts=4
+    )
+    engine._market_feed.state_manager.state = ConnectionState.AUTHENTICATED
+    engine._attempt_reconnect = ForwardTestEngine._attempt_reconnect.__get__(engine)
+
+    with caplog.at_level("WARNING", logger="ayumi.forward_test"):
+        engine._check_connection_health()
+
+    assert engine._health.reconnection_attempts == 5
+    assert engine._running is False
+    assert "reconnecting" in caplog.text
+    assert any(record.levelname == "CRITICAL" for record in caplog.records)
+
+
 def test_real_ticks_after_reconnect_window_expiry_reset_counter_and_rate_limit_warning(caplog):
     engine = _engine(symbols=("EURUSD",), ages={"EURUSD": 120}, attempts=2)
     engine._health.last_tick_at = datetime.now(timezone.utc) - timedelta(seconds=120)

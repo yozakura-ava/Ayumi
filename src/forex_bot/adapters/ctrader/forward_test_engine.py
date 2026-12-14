@@ -6506,7 +6506,12 @@ class ForwardTestEngine:
             feed_state_mgr = getattr(self._market_feed, "state_manager", None) if self._market_feed is not None else None
             session_connected = (
                 feed_state_mgr is not None
-                and feed_state_mgr.state == ConnectionState.CONNECTED
+                # AUTHENTICATED is the normal post-login state for a feed
+                # whose session is up and subscriptions are active.
+                and feed_state_mgr.state in (
+                    ConnectionState.CONNECTED,
+                    ConnectionState.AUTHENTICATED,
+                )
             )
             last_tick = self._health.last_tick_at
 
@@ -6539,8 +6544,8 @@ class ForwardTestEngine:
         }
         # ``is_running`` only means the transport task exists.  A dead socket
         # can remain running while its last cached tick is still fresh; only a
-        # session explicitly reporting CONNECTED may take the quiet-feed
-        # bypass or clear the reconnect breaker.
+        # session explicitly reporting an operational state may take the
+        # quiet-feed bypass or clear the reconnect breaker.
         if session_connected and recent_symbols:
             self._reconnect_delay = self._config.reconnect_delay_sec
             with self._lock:
