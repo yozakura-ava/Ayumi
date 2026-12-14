@@ -24,5 +24,6 @@ issues_found: {r1: {critical: 0, high: 0, medium: 0, low: 0}}
 total_issues: 0
 test_status: pass
 base_commit: 8eb7909f
+build_commit: 21cbb3a4ea5d442f1b9fb41739523eebac38b162
 allowed_files: [src/forex_bot/adapters/ctrader/forward_test_engine.py, src/forex_bot/adapters/ctrader/ladder.py, src/forex_bot/adapters/ctrader/broker_feed_adapter.py, tests/test_ladder_far_tp_owner_target.py, tests/test_ladder_reconcile_unit_units.py, data/bqes2/b1debbd6-4ed4-4b2f-a535-530a88e740fe/**]
 ---END-METADATA---
