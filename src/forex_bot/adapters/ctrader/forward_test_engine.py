@@ -6592,15 +6592,27 @@ class ForwardTestEngine:
         with self._lock:
             feed_connected = self._market_feed.is_running if self._market_feed else False
             feed_state_mgr = getattr(self._market_feed, "state_manager", None) if self._market_feed is not None else None
-            session_connected = (
-                feed_state_mgr is not None
-                # AUTHENTICATED is the normal post-login state for a feed
-                # whose session is up and subscriptions are active.
-                and feed_state_mgr.state in (
+            if feed_state_mgr is not None:
+                # Direct OpenAPI feeds expose the cTrader state machine;
+                # AUTHENTICATED is the normal post-login state with active
+                # subscriptions.
+                session_connected = feed_state_mgr.state in (
                     ConnectionState.CONNECTED,
                     ConnectionState.AUTHENTICATED,
                 )
-            )
+            else:
+                # BrokerSpotFeed deliberately has no cTrader
+                # ConnectionStateManager: its broker IPC client reports
+                # transport loss through _connection_failed instead.  The
+                # old state-manager-only check treated every broker feed as
+                # disconnected despite fresh callbacks.
+                connection_failed = getattr(self._market_feed, "_connection_failed", False)
+                if not isinstance(connection_failed, bool):
+                    connection_failed = False
+                broker_connected = getattr(self._market_feed, "is_connected", None)
+                if not isinstance(broker_connected, bool):
+                    broker_connected = feed_connected
+                session_connected = feed_connected and broker_connected and not connection_failed
             last_tick = self._health.last_tick_at
 
         staleness = float("inf")
