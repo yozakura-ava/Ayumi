@@ -338,6 +338,11 @@ class BrokerSpotFeed:
         # the close execution events are dropped broker-session-side
         # (broker_order_state._handle_execution_payload unknown-entry branch).
         self._tracked_positions: dict[int, dict] = {}
+        # Consecutive successful open-set reads are required before an
+        # absent position is surfaced as broker-closed.  This is deliberately
+        # separate from the age grace: rehydrated ladder positions may already
+        # be old, while one transient roster omission must remain fail-closed.
+        self._reconcile_absent_reads: dict[int, int] = {}
         self._reconcile_interval_s = float(reconcile_interval_s)
         self._reconcile_stop = threading.Event()
         self._reconcile_thread: threading.Thread | None = None
@@ -1025,6 +1030,36 @@ class BrokerSpotFeed:
     # broker accepted the request, NOT that the fill landed — callers
     # must treat the fill as confirmed only via the position close/
     # positions() truth (the ladder controller does exactly that).
+    def track_position_for_reconcile(
+        self, position_id, *, symbol="", entry_price=None,
+        direction=None, opened_monotonic=None,
+    ) -> None:
+        """Register a rehydrated/ladder position for close reconciliation.
+
+        Order-event fills normally seed ``_tracked_positions``.  Ladder
+        rehydration can legitimately have no such event, so it uses this
+        explicit identity seam instead of reaching into adapter state.
+        """
+        try:
+            pid = int(position_id)
+        except (TypeError, ValueError):
+            return
+        if not pid:
+            return
+        with self._lock:
+            current = self._tracked_positions.get(pid)
+            self._tracked_positions[pid] = {
+                "order_id": (current or {}).get("order_id", f"ladder-seed-{pid}"),
+                "symbol": symbol or (current or {}).get("symbol", ""),
+                "entry_price": entry_price if entry_price is not None else (current or {}).get("entry_price"),
+                "direction": direction or (current or {}).get("direction"),
+                "opened_monotonic": (
+                    opened_monotonic if opened_monotonic is not None
+                    else (current or {}).get("opened_monotonic", time.monotonic() - 120.0)
+                ),
+            }
+            self._reconcile_absent_reads.pop(pid, None)
+
     def close_position(self, position_id, volume_lots,
                        symbol: str | None = None) -> bool:
         """Partial-close ``volume_lots`` of broker position ``position_id``
@@ -1616,10 +1651,16 @@ class BrokerSpotFeed:
         with self._lock:
             for pid, meta in candidates.items():
                 if str(pid) in live_ids:
+                    self._reconcile_absent_reads.pop(pid, None)
                     continue
                 if now - float(meta.get("opened_monotonic", 0.0)) < grace_s:
                     continue
+                absent_reads = self._reconcile_absent_reads.get(pid, 0) + 1
+                self._reconcile_absent_reads[pid] = absent_reads
+                if absent_reads < 2:
+                    continue
                 if self._tracked_positions.pop(pid, None) is not None:
+                    self._reconcile_absent_reads.pop(pid, None)
                     closed.append((pid, meta))
         payloads: list[dict] = []
         for pid, meta in closed:
@@ -1634,6 +1675,11 @@ class BrokerSpotFeed:
                 "reason": "reconcile_absent",
             }
             payloads.append(payload)
+            logger.warning(
+                "BrokerSpotFeed: position close surfaced by two consecutive "
+                "absent open-set reads (position_id=%s reason=reconcile_absent)",
+                pid,
+            )
             self._emit_position_closed(payload)
         return payloads
 

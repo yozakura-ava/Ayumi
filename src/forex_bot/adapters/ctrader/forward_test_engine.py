@@ -2883,6 +2883,19 @@ class ForwardTestEngine:
                     target_r=(abs(float(signal.take_profit_1) - entry) / risk_dist
                               if signal.take_profit_1 is not None else None),
                 )
+                # A fill event is not guaranteed for rehydrated/late-fill
+                # positions.  Seed the broker adapter's reconcile identity so
+                # two consecutive absent open-set reads can use the same
+                # close-surfacing path as ordinary fills.
+                feed = getattr(self, "_market_feed", None)
+                track = getattr(feed, "track_position_for_reconcile", None)
+                if track is not None:
+                    track(
+                        pid_int,
+                        symbol=getattr(signal, "symbol", None),
+                        entry_price=entry,
+                        direction=side,
+                    )
             except TypeError:
                 # legacy controller register() without the symbol kwarg
                 controller.register(str(pid_int), entry, risk_dist, side, volume)
