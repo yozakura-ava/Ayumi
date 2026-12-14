@@ -742,6 +742,10 @@ class ForwardTestEngine:
 
         self._callbacks: list[tuple[str, "Callable"]] = []
         self._health = ForwardTestHealth()
+        # Per-subscription freshness: reconnect only when every subscribed
+        # pair is silent (Craig's ruling), not when one quiet pair is stale.
+        self._last_tick_by_symbol: dict[str, datetime] = {}
+        self._last_feed_quiet_warning_at: float = 0.0
         # Consecutive stats recording failures (resets on success).
         self._stats_fail_count: int = 0
         # Cached confidence from last successful stats recording.
@@ -3764,6 +3768,8 @@ class ForwardTestEngine:
         # Use precomputed normalized config symbols for comparison
         if symbol_name not in self._cfg_symbols_normalized:
             return
+        with self._lock:
+            self._last_tick_by_symbol[symbol_name] = now
 
         # Build bars for ALL required timeframes from this tick
         with self._lock:
@@ -6503,64 +6509,53 @@ class ForwardTestEngine:
         if last_tick is not None:
             staleness = (datetime.now(timezone.utc) - last_tick).total_seconds()
 
-        is_healthy = feed_connected and last_tick is not None and staleness < self._config.stale_tick_threshold_sec
-        if is_healthy:
+        # A connected feed is healthy when any subscribed pair is fresh.
+        # Reconnecting on the aggregate timestamp made a quiet-but-healthy
+        # multi-pair roster flap. Craig's ruling is to reconnect only when
+        # every subscribed pair is silent.
+        with self._lock:
+            tick_by_symbol = dict(getattr(self, "_last_tick_by_symbol", {}))
+        subscribed = set(getattr(self, "_cfg_symbols_normalized", set()))
+        if not subscribed:
+            subscribed = {
+                str(symbol).upper().replace("/", "")
+                for symbol in (getattr(self._config, "symbols", None) or [])
+            }
+        # Compatibility for partial/single-symbol fixtures that only provide
+        # the aggregate health timestamp.
+        if not tick_by_symbol and len(subscribed) == 1 and last_tick is not None:
+            tick_by_symbol[next(iter(subscribed))] = last_tick
+        now_utc = datetime.now(timezone.utc)
+        recent_symbols = {
+            symbol for symbol in subscribed
+            if symbol in tick_by_symbol
+            and (now_utc - tick_by_symbol[symbol]).total_seconds()
+            < self._config.stale_tick_threshold_sec
+        }
+        if feed_connected and recent_symbols:
             self._reconnect_delay = self._config.reconnect_delay_sec
-            # Card f37e7b74: sustained-tick gate. The counter is NOT reset
-            # merely because the feed is currently sending ticks — the
-            # single snapshot spot event from ProtoOASubscribeSpotsReq used
-            # to short-circuit the gate and let a silent-but-subscribed
-            # broker farm one tick per reconnect. We require N ticks within
-            # T seconds of the last successful reconnect before clearing
-            # the consecutive-failure counter. If the window has elapsed
-            # without enough ticks, the gate expires and the counter is
-            # left untouched (next reconnect attempt will trip the breaker
-            # once max_reconnect_attempts is reached).
-            if self._post_reconnect_at is not None:
-                now_mono = time.monotonic()
-                window_age = now_mono - self._post_reconnect_at
-                if window_age > self._config.sustained_ticks_window_sec:
-                    # Window expired without sustained recovery — drop the
-                    # window state so we don't keep evaluating it forever.
-                    logger.warning(
-                        "Sustained-tick gate EXPIRED after %.1fs with only "
-                        "%d/%d ticks — counter NOT reset (attempt=%d)",
-                        window_age,
-                        len(self._post_reconnect_ticks),
-                        self._config.sustained_ticks_required,
+            with self._lock:
+                if self._health.reconnection_attempts > 0:
+                    logger.info(
+                        "Sustained tick recovery — reset consecutive reconnect "
+                        "counter (%d -> 0); %d/%d subscribed pairs fresh",
                         self._health.reconnection_attempts,
+                        len(recent_symbols),
+                        len(subscribed),
                     )
-                    # Card 7d3b535d (rework of f37e7b74 INSUFFICIENT): when
-                    # the gate expires with only the snapshot event tick
-                    # (``_post_reconnect_ticks <= 1``), the feed is in a
-                    # "subscribed-but-silent" state — exactly the 21:45 UTC
-                    # secondary flap mode. Bypass the reconnect-storm path
-                    # (``_attempt_reconnect`` which counts toward the
-                    # circuit breaker) and call ``_start_market_feed``
-                    # directly so the feed gets a fresh subscribe cycle.
-                    # This is the primary mitigation against the 24-min
-                    # secondary flap observed Sep 8-10.
-                    if len(self._post_reconnect_ticks) <= 1:
-                        self._resubscribe_market_feed(skip_circuit=True)
-                    self._post_reconnect_at = None
-                    self._post_reconnect_ticks = []
-                elif len(self._post_reconnect_ticks) >= self._config.sustained_ticks_required:
-                    with self._lock:
-                        if self._health.reconnection_attempts > 0:
-                            logger.info(
-                                "Sustained tick recovery — reset consecutive "
-                                "reconnect counter (%d -> 0) after %d ticks "
-                                "in %.1fs (gate: %d ticks / %.1fs)",
-                                self._health.reconnection_attempts,
-                                len(self._post_reconnect_ticks),
-                                window_age,
-                                self._config.sustained_ticks_required,
-                                self._config.sustained_ticks_window_sec,
-                            )
-                            self._health.reconnection_attempts = 0
-                    self._post_reconnect_at = None
-                    self._post_reconnect_ticks = []
-                # else: gate not yet satisfied — leave counter alone.
+                    self._health.reconnection_attempts = 0
+            # A later healthy tick is sufficient to clear a stale breaker;
+            # the post-reconnect gate is no longer needed for this decision.
+            self._post_reconnect_at = None
+            self._post_reconnect_ticks = []
+            now_warning = time.monotonic()
+            if now_warning - getattr(self, "_last_feed_quiet_warning_at", 0.0) >= self._config.stale_tick_threshold_sec:
+                logger.warning(
+                    "WARNING FEED QUIET: connected feed has fresh ticks for "
+                    "%d/%d subscribed pairs; no reconnect",
+                    len(recent_symbols), len(subscribed),
+                )
+                self._last_feed_quiet_warning_at = now_warning
             return
 
         if feed_connected and last_tick is None:
