@@ -45,7 +45,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from rsi_v2.live_emission import LiveRunIdentity, LiveTradeEmitter, build_close_row
 
@@ -188,6 +188,8 @@ def build_exit_row(
     lands as None with a reason in the ``exit_ledger`` extras block.
     """
     ctx = entry_ctx or {}
+    position_id = deal_row.get("position_id")
+    pid = str(position_id) if position_id not in (None, 0, "0", "") else None
     cpd = deal_row.get("close_position_detail")
     pnl_net, pnl_basis = realised_pnl_net(deal_row)
     exit_price = deal_row.get("execution_price")
@@ -202,6 +204,23 @@ def build_exit_row(
         has_close_detail=cpd is not None,
     )
     risk_amount = ctx.get("risk_amount")
+    risk_context_pid = next(
+        (ctx.get(key) for key in (
+            "risk_amount_position_id", "risk_context_position_id",
+            "risk_amount_source_position_id", "position_id",
+        ) if ctx.get(key) not in (None, "", 0, "0")), None,
+    )
+    risk_context_mismatch = (
+        pid is not None and risk_context_pid is not None
+        and str(risk_context_pid) != pid
+    )
+    outcome_r_reason = None
+    if risk_context_mismatch:
+        risk_amount = None
+        outcome_r_reason = (
+            "risk amount belongs to position "
+            f"{risk_context_pid}, not closing position {pid}"
+        )
     outcome_r = None
     if pnl_net is not None and risk_amount is not None:
         try:
@@ -216,8 +235,6 @@ def build_exit_row(
         if executed_ms
         else now.isoformat()
     )
-    position_id = deal_row.get("position_id")
-    pid = str(position_id) if position_id not in (None, 0, "0", "") else None
     symbol = ctx.get("symbol") or (
         f"symbol_id:{deal_row.get('symbol_id')}" if deal_row.get("symbol_id") is not None
         else "unknown"
@@ -272,8 +289,10 @@ def build_exit_row(
                 "bars_held_reason": BARS_HELD_UNMEASURABLE_REASON,
                 "risk_amount_basis": (
                     "tracked entry context" if risk_amount is not None
-                    else "no tracked risk amount for this position"
+                    else (outcome_r_reason or
+                          "no tracked risk amount for this position")
                 ),
+                "outcome_r_reason": outcome_r_reason,
             },
         },
     )
@@ -290,6 +309,7 @@ def startup_reconcile(
     emitter: LiveTradeEmitter,
     entry_ctx_by_position: dict[str, dict[str, Any]] | None = None,
     manual_position_ids: frozenset[str] | set[str] = frozenset(),
+    broker_open_positions: Mapping[str, Any] | set[str] | frozenset[str] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Recover exits that happened while the roster was down (AC2).
@@ -300,11 +320,43 @@ def startup_reconcile(
     exit row through the emitter. Never silently drops: deals that cannot
     resolve a position id are counted LOUDLY in the summary.
 
+    ``broker_open_positions`` is broker truth at startup: a mapping of
+    position id to remaining volume (or a set of ids).  We choose a
+    position-level skip rather than inventing partial-close rows because the
+    existing ledger key is position-level; every skip is logged with id and
+    volume left.
+
     ``manual_position_ids`` marks positions the owner hand-closed during
     the down window (operator report / roster close log) → ``manual``.
     """
     now = now or datetime.now(timezone.utc)
     ctx_by_pos = entry_ctx_by_position or {}
+    open_positions = broker_open_positions or {}
+
+    def _open_volume(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            for key in ("volume_left", "remaining_volume", "volume_lots", "volume"):
+                if key in value:
+                    return value[key]
+            return None
+        return value if not isinstance(value, (set, frozenset)) else None
+
+    def _is_open(pid: str | None) -> tuple[bool, Any]:
+        if pid is None or not broker_open_positions:
+            return False, None
+        if isinstance(open_positions, (set, frozenset)):
+            return pid in open_positions, "unknown"
+        if pid not in open_positions and str(pid) not in open_positions:
+            return False, None
+        value = open_positions.get(pid, open_positions.get(str(pid)))
+        volume = _open_volume(value)
+        if volume is None:
+            return True, "unknown"
+        try:
+            return float(volume) > 0, volume
+        except (TypeError, ValueError):
+            return True, volume
+
     reconciled_pids: set[str] = set()
     summary: dict[str, Any] = {
         "deals_seen": len(deals),
@@ -314,6 +366,8 @@ def startup_reconcile(
         "no_position_id": 0,
         "dropped": 0,
         "reconciled_position_ids": [],
+        "open_positions_skipped": 0,
+        "open_position_ids": [],
     }
     for deal_row in deals:
         if not isinstance(deal_row, dict) or not is_closing_deal(deal_row):
@@ -329,6 +383,18 @@ def startup_reconcile(
                 "dropped)", deal_row.get("deal_id"),
             )
         else:
+            is_open, volume_left = _is_open(pid_s)
+            if is_open:
+                logger.info(
+                    "exit-ledger reconcile: skip closing deal_id=%s for open "
+                    "position_id=%s volume_left=%s (position-level skip; no "
+                    "partial-close representation)",
+                    deal_row.get("deal_id"), pid_s, volume_left,
+                )
+                summary["open_positions_skipped"] += 1
+                if pid_s not in summary["open_position_ids"]:
+                    summary["open_position_ids"].append(pid_s)
+                continue
             if emitter.has_row("close", f"close:{pid_s}"):
                 summary["already_recorded"] += 1
                 continue
