@@ -164,6 +164,23 @@ def test_startup_reconcile_emits_close_row_with_outcome_r(tmp_path):
     assert close["risk_amount"] == pytest.approx(RISK_AMOUNT)
 
 
+def test_startup_reconcile_dedupes_existing_backfill_row(tmp_path):
+    """A close:deal backfill is already the position's active close."""
+    emitter = LiveTradeEmitter(tmp_path / "live", run=IDENTITY, now_fn=lambda: NOW)
+    rows_path = tmp_path / "live" / "tft_trade_v1.jsonl"
+    rows_path.parent.mkdir(parents=True, exist_ok=True)
+    rows_path.write_text(json.dumps({
+        "event": "close", "row_key": "close:deal:555", "position_id": "9101",
+    }) + "\n")
+    summary = startup_reconcile(
+        [_closing_deal()], emitter=emitter,
+        entry_ctx_by_position={"9101": dict(ENTRY_CTX)},
+    )
+    assert summary["reconciled"] == 0
+    assert summary["already_recorded"] == 1
+    assert len(_rows(tmp_path / "live")) == 1
+
+
 # ---------------------------------------------------------------------------
 # AC2 — the reconcile is invoked from the production startup path
 # ---------------------------------------------------------------------------

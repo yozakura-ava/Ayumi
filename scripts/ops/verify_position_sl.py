@@ -43,8 +43,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-
-from rsi_v2.exit_ledger import active_ledger_rows
 import os
 import sys
 from datetime import datetime, timezone
@@ -55,6 +53,10 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "src" / "forex_bot") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src" / "forex_bot"))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from rsi_v2.exit_ledger import active_ledger_rows  # noqa: E402
 
 from ctrader_broker.client import BrokerClient  # noqa: E402
 from ctrader_broker.errors import (  # noqa: E402

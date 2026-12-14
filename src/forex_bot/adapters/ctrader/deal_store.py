@@ -38,14 +38,25 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
+# ``deal_store.py`` is commonly invoked as a module with only ``src`` on
+# PYTHONPATH.  Bootstrap the repository's scripts tree exactly as the ops
+# readers do; silently treating every correction as absent corrupts indexes.
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_SCRIPTS = str(_REPO_ROOT / "scripts")
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
 try:
     from rsi_v2.exit_ledger import active_ledger_rows
-except ImportError:  # tooling that does not expose scripts/ on PYTHONPATH
-    active_ledger_rows = lambda rows: rows
+except ImportError as exc:
+    raise RuntimeError(
+        "deal_store requires scripts/rsi_v2/exit_ledger.py; refusing to "
+        "load ledger without correction semantics"
+    ) from exc
 
 SCHEMA_VERSION = 1
 
