@@ -42,6 +42,11 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
+try:
+    from rsi_v2.exit_ledger import active_ledger_rows
+except ImportError:  # tooling that does not expose scripts/ on PYTHONPATH
+    active_ledger_rows = lambda rows: rows
+
 SCHEMA_VERSION = 1
 
 # Broker positions IPC can return SYMBOL_<id> placeholders (cards f6227.../
@@ -81,11 +86,14 @@ def load_ledger_index(ledger_path: str) -> Dict[str, List[dict]]:
             pid = row.get("position_id")
             if pid:
                 idx[str(pid)].append(row)
+    for pid, rows in list(idx.items()):
+        idx[pid] = list(active_ledger_rows(rows))
     return idx
 
 
 def ledger_ref(rows: List[dict]) -> dict:
     """Compact reference from a position's ledger rows (latest close wins)."""
+    rows = list(active_ledger_rows(rows))
     if not rows:
         return {}
     ref: dict = {

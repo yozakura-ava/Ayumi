@@ -81,6 +81,31 @@ VOLUME_LOTS_UNRESOLVED_REASON = (
 CLOSING_DEAL_STATUSES = frozenset({"FILLED"})
 
 
+def is_superseded(row: Mapping[str, Any], rows: list[Mapping[str, Any]] | set[str]) -> bool:
+    """Return whether an append-only ledger row is corrected by a later row.
+
+    ``rows`` may be the loaded ledger rows or a precomputed set of corrected
+    row keys.  Keeping this rule here gives every ledger reader one source of
+    truth; correction rows themselves are never close/intent rows.
+    """
+    corrected = (
+        rows if isinstance(rows, set) else {
+            str(r.get("corrects_row_key"))
+            for r in rows
+            if isinstance(r, Mapping) and r.get("corrects_row_key")
+        }
+    )
+    key = row.get("row_key")
+    return bool(key and str(key) in corrected)
+
+
+def active_ledger_rows(rows: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Rows visible to consumers: corrected rows and correction markers removed."""
+    corrected = {str(r.get("corrects_row_key")) for r in rows if r.get("corrects_row_key")}
+    return [r for r in rows if not is_superseded(r, corrected)
+            and r.get("event") not in {"close_correction", "outcome_r_correction"}]
+
+
 # ---------------------------------------------------------------------------
 # deal-fact extraction (wire shape per ctrader_broker.service.session_deals_fn)
 # ---------------------------------------------------------------------------
@@ -395,7 +420,9 @@ def startup_reconcile(
                 if pid_s not in summary["open_position_ids"]:
                     summary["open_position_ids"].append(pid_s)
                 continue
-            if emitter.has_row("close", f"close:{pid_s}"):
+            existing = _read_jsonl(emitter._rows_path) if hasattr(emitter, "_rows_path") else []
+            if any(r.get("event") == "close" and r.get("row_key") == f"close:{pid_s}"
+                   and not is_superseded(r, existing) for r in existing):
                 summary["already_recorded"] += 1
                 continue
         row = build_exit_row(
