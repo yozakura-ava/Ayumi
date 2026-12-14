@@ -1421,7 +1421,7 @@ class LadderController:
                     # Volume truth proves the slice left the position —
                     # confirm the close (rung fired, amend armed) exactly
                     # once, even if the close event never arrives.
-                    logger.critical(
+                    logger.info(
                         "ladder %s: per-tick volume truth %.4f reflects rung %d "
                         "slice (%.4f) — confirming close (exactly once, no "
                         "re-send)",

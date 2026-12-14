@@ -1155,7 +1155,7 @@ class BrokerSpotFeed:
                         ask if direction == "short" else (bid or ask)
                     )
                 if not ref_price:
-                    logger.error(
+                    logger.warning(
                         "BrokerSpotFeed.amend_sl_tp: no ref price for %s "
                         "(symbol=%r) — refusing (fail-closed, shape error "
                         "otherwise)", position_id, symbol_name,
