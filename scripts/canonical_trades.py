@@ -24,6 +24,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from rsi_v2.exit_ledger import active_ledger_rows
+
 REPO = Path(__file__).resolve().parent.parent
 DATA_REPO = Path.home() / "projects/Ayumi"  # data/ is gitignored; exports live in the main checkout
 
@@ -77,11 +79,9 @@ def load_ledger():
     if not LEDGER_PATH.exists():
         return by_pos
     with LEDGER_PATH.open() as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            r = json.loads(line)
+        rows = [json.loads(line) for line in fh if line.strip()]
+    for r in active_ledger_rows(rows):
+        if r.get("position_id") is not None:
             by_pos[r["position_id"]].append(r)
     return by_pos
 

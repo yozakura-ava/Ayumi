@@ -81,6 +81,57 @@ VOLUME_LOTS_UNRESOLVED_REASON = (
 CLOSING_DEAL_STATUSES = frozenset({"FILLED"})
 
 
+def is_superseded(row: Mapping[str, Any], rows: list[Mapping[str, Any]] | set[str]) -> bool:
+    """Return whether an append-only ledger row is corrected by a later row.
+
+    ``rows`` may be the loaded ledger rows or a precomputed set of corrected
+    row keys.  Keeping this rule here gives every ledger reader one source of
+    truth; correction rows themselves are never close/intent rows.
+    """
+    corrected = (
+        rows if isinstance(rows, set) else {
+            str(r.get("corrects_row_key"))
+            for r in rows
+            if isinstance(r, Mapping) and r.get("corrects_row_key")
+        }
+    )
+    key = row.get("row_key")
+    return bool(key and str(key) in corrected)
+
+
+def active_ledger_rows(rows: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Rows visible to consumers, applying the two correction semantics.
+
+    A close correction removes the close it names.  An outcome-R correction
+    only replaces that close's ``outcome_r``; it must never make the close
+    disappear from pairing/position indexes.
+    """
+    close_corrections = {
+        str(r.get("corrects_row_key"))
+        for r in rows
+        if r.get("event") == "close_correction" and r.get("corrects_row_key")
+    }
+    outcome_corrections = {
+        str(r.get("corrects_row_key")): r
+        for r in rows
+        if r.get("event") == "outcome_r_correction" and r.get("corrects_row_key")
+    }
+    visible: list[Mapping[str, Any]] = []
+    for row in rows:
+        if row.get("event") in {"close_correction", "outcome_r_correction"}:
+            continue
+        if row.get("row_key") and str(row["row_key"]) in close_corrections:
+            continue
+        correction = outcome_corrections.get(str(row.get("row_key")))
+        if correction is not None:
+            row = dict(row)
+            row["outcome_r"] = correction.get("outcome_r")
+            if "outcome_r_gross" in row:
+                row["outcome_r_gross"] = correction.get("outcome_r")
+        visible.append(row)
+    return visible
+
+
 # ---------------------------------------------------------------------------
 # deal-fact extraction (wire shape per ctrader_broker.service.session_deals_fn)
 # ---------------------------------------------------------------------------
@@ -395,7 +446,18 @@ def startup_reconcile(
                 if pid_s not in summary["open_position_ids"]:
                     summary["open_position_ids"].append(pid_s)
                 continue
-            if emitter.has_row("close", f"close:{pid_s}"):
+            existing = _read_jsonl(emitter._rows_path) if hasattr(emitter, "_rows_path") else []
+            # Use the same correction-aware projection as every other reader:
+            # a close corrected away may be reconciled again, while an
+            # outcome-R correction leaves the close present for dedupe.
+            existing_keys = {
+                str(r.get("row_key")) for r in active_ledger_rows(existing)
+                if r.get("event") == "close"
+            }
+            close_keys = {f"close:{pid_s}"}
+            if deal_row.get("deal_id") not in (None, ""):
+                close_keys.add(f"close:deal:{deal_row['deal_id']}")
+            if existing_keys & close_keys:
                 summary["already_recorded"] += 1
                 continue
         row = build_exit_row(
@@ -576,6 +638,8 @@ def backfill_outcome_r(
 
 def _read_jsonl(path: str | Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    if not Path(path).exists():
+        return rows
     with Path(path).open("r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()

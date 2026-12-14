@@ -53,6 +53,10 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "src" / "forex_bot") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src" / "forex_bot"))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from rsi_v2.exit_ledger import active_ledger_rows  # noqa: E402
 
 from ctrader_broker.client import BrokerClient  # noqa: E402
 from ctrader_broker.errors import (  # noqa: E402
@@ -125,6 +129,7 @@ def load_ledger_intents(path: Path) -> dict[int, dict]:
         raise FileNotFoundError(f"intent ledger not found: {path}")
     intents: dict[int, dict] = {}
     with path.open("r", encoding="utf-8") as f:
+        raw_rows = []
         for line_no, line in enumerate(f, 1):
             line = line.strip()
             if not line:
@@ -134,7 +139,11 @@ def load_ledger_intents(path: Path) -> dict[int, dict]:
             except json.JSONDecodeError:
                 logger.warning("ledger %s line %d unparsable — skipped", path, line_no)
                 continue
-            if not isinstance(row, dict):
+            if isinstance(row, dict):
+                raw_rows.append(row)
+        for row in active_ledger_rows(raw_rows):
+            # Correction markers and the close rows they supersede are never intents.
+            if row.get("event") in {"close_correction", "outcome_r_correction"}:
                 continue
             pid = _as_pid(_first_key(row, _LEDGER_ID_KEYS))
             if pid is None:

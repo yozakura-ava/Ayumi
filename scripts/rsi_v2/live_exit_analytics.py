@@ -34,6 +34,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from rsi_v2.exit_ledger import active_ledger_rows
+
 #: Versioned schema identity for the analytics report.
 EXIT_ANALYTICS_SCHEMA = "ayumi-live-exit-analytics-v1"
 
@@ -268,6 +270,7 @@ def build_analytics(
     ledger_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     """Full analytics report over ledger rows (read-only; HR55-masked)."""
+    rows = list(active_ledger_rows(rows))
     p = pair_trades(rows)
     report: dict[str, Any] = {
         "schema": EXIT_ANALYTICS_SCHEMA,

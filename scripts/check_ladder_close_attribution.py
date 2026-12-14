@@ -24,6 +24,8 @@ import argparse
 import json
 import os
 import sys
+
+from rsi_v2.exit_ledger import is_superseded
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -107,6 +109,9 @@ def main() -> int:
     arm_ts, arm_source = resolve_arm_ts(args.arm_ts)
 
     closes, attributed = [], 0
+    ledger_rows = []
+    if ledger.exists():
+        ledger_rows = [json.loads(x) for x in ledger.read_text().splitlines() if x.strip()]
     if ledger.exists() and arm_ts is not None:
         for line in ledger.read_text().splitlines():
             if not line.strip():
@@ -118,8 +123,8 @@ def main() -> int:
             ts = _parse_ts(str(row.get("emitted_at_utc", "")))
             if ts is None or ts < arm_ts:
                 continue
-            if row.get("event") == "close" or \
-                    (row.get("exit_reason") not in (None, "open")):
+            if row.get("event") == "close" and not is_superseded(row, ledger_rows) or \
+                    (row.get("exit_reason") not in (None, "open")) and not is_superseded(row, ledger_rows):
                 ok = _rung_attributed(row)
                 closes.append({"ts": str(row.get("emitted_at_utc")),
                                "exit_reason": row.get("exit_reason"),
