@@ -327,3 +327,29 @@ def test_exit_codes_documented_and_breach_semantics(tmp_path) -> None:
         out=out2,
     )
     assert code2 == 0, out2.getvalue()
+
+
+def test_broker_open_membership_ignores_ledger_close_and_unknown(tmp_path) -> None:
+    """AC1/AC2: broker-open rows are checked even without open ledger intent."""
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(json.dumps({"position_id": 306092629, "sl_price": 3544.0,
+                                  "exit_reason": "close"}) + "\n")
+    code, out, rows, _ = sweep(FakeBrokerClient([naked_row()]), tmp_path,
+                               ledger_path=ledger)
+    assert code == 1, out
+    assert any(r["category"] == "position_sl_missing" for r in rows)
+
+
+def test_unknown_broker_open_position_without_ledger_alerts(tmp_path) -> None:
+    """AC2: a broker position absent from the ledger is still naked."""
+    code, _, rows, _ = sweep(FakeBrokerClient([naked_row()]), tmp_path)
+    assert code == 1
+    assert any(r["position_id"] == 306092629 for r in rows
+               if r["category"] == "position_sl_missing")
+
+
+def test_broker_failure_says_stops_unverified(tmp_path, capsys) -> None:
+    """AC3: failed broker reads are loud and explicitly unverified."""
+    code, _, _, _ = sweep(FakeBrokerClient([], error=BrokerUnavailableError("down")), tmp_path)
+    assert code != 0
+    assert "stops unverified" in capsys.readouterr().err.lower()
