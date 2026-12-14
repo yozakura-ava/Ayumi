@@ -3253,6 +3253,24 @@ class ForwardTestEngine:
                     pid,
                 )
                 continue
+            # Never derive a target from an ops-set/cap stop.  The server
+            # stop must retain the strategy's own risk distance.
+            expected_sl = (
+                state.entry_price - state.risk_dist
+                if state.side == "long"
+                else state.entry_price + state.risk_dist
+            )
+            if abs(abs(state.entry_price - broker_sl) - state.risk_dist) > max(
+                1e-9, state.risk_dist * 1e-6
+            ):
+                deferred += 1
+                logger.info(
+                    "far-tp normalization: %s deferred — server stop %.10g "
+                    "differs from strategy stop distance %.10g (expected %.10g); "
+                    "no target relocation",
+                    pid, broker_sl, state.risk_dist, expected_sl,
+                )
+                continue
             if broker_tp_raw is None or broker_tp == 0.0:
                 # Explicit case: no broker TP set at all (0/empty) still
                 # amends to far_tp, but it is logged distinctly so an
@@ -4083,14 +4101,24 @@ class ForwardTestEngine:
                 pips = price_distance / pip_size if pip_size else 0.0
                 risk_amount = pips * lots * pip_value_per_lot
             else:
-                # Conservative fallback: assume $100 of risk per lot when broker
-                # position has no stop loss.
-                risk_amount = lots * 100.0
+                # Conservative fallback: use the instrument's broker-provided
+                # lot value when available.  Never multiply the wire volume
+                # (raw units) here; ``volume`` is already lots after the
+                # preflight row adapter.
+                lot_value = getattr(sym_info, "lot_value", None)
+                try:
+                    lot_value = float(lot_value)
+                except (TypeError, ValueError):
+                    lot_value = 100.0
+                if lot_value <= 0.0:
+                    lot_value = 100.0
+                risk_amount = lots * lot_value
                 logger.warning(
-                    "Preflight: position %s (%s %.4f lots) has no stop loss — using conservative risk estimate $%.2f",
+                    "Preflight: position %s (%s %.4f lots) has no stop loss — using lot value $%.2f/lot; conservative risk estimate $%.2f",
                     position_id,
                     symbol,
                     lots,
+                    lot_value,
                     risk_amount,
                 )
 

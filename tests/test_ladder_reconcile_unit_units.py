@@ -22,6 +22,7 @@ Fix under test: fail-closed unit gate in reconcile_volumes —
 from __future__ import annotations
 
 import logging
+import inspect
 
 import pytest
 
@@ -114,6 +115,24 @@ class TestUnitUnprovenFailClosed:
                  if r.levelno == logging.WARNING
                  and "unit-unproven" in r.getMessage()]
         assert len(warns) == 1
+
+
+def test_volume_truth_confirmation_logs_info_at_both_sites():
+    """AC2 pin: routine confirmation must never emit CRITICAL.
+
+    Keep both call sites pinned: the per-tick caller and the helper's own
+    confirmation record are routine INFO; only confirmation faults are loud.
+    """
+    helper = inspect.getsource(LadderController._confirm_pending_slice)
+    assert "logger.info(" in helper
+    assert "logger.critical(" not in helper
+
+    reconcile = inspect.getsource(LadderController._drive_one_locked)
+    marker = "per-tick volume truth"
+    start = reconcile.index(marker)
+    window = reconcile[max(0, start - 350): start + 450]
+    assert "logger.info(" in window
+    assert "logger.critical(" not in window
 
 
 class TestIdentityAdoption:
