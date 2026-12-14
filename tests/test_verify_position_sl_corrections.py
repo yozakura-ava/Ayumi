@@ -9,5 +9,5 @@ def test_correction_does_not_replace_open_intent(tmp_path):
         '{"event":"close_correction","corrects_row_key":"close:1","position_id":1}',
     ]) + '\n')
     got = load_ledger_intents(p)
-    assert got[1]["sl_price"] == 1.2
+    assert got[1]["sl_intended"] == 1.2
     assert got[1]["open"] is True
