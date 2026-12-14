@@ -1,0 +1,42 @@
+{
+  "card_id": "332f233c-426b-4663-8426-5d83481b1c14",
+  "title": "Quiet-feed reconnect fix for broker IPC and direct cTrader feeds",
+  "labels": ["BUILD", "AYUMI", "LIVE", "P1"],
+  "sp_estimate": 2.0,
+  "pipeline": "BQES-SH",
+  "allowed_files": [
+    "src/forex_bot/adapters/ctrader/forward_test_engine.py",
+    "tests/test_forward_test_engine_reconnect_counter.py",
+    "tests/test_forward_test_engine_live_feed_health.py",
+    "data/build-checklists/332f233c-426b-4663-8426-5d83481b1c14.json",
+    "data/bqes2/332f233c-426b-4663-8426-5d83481b1c14/**"
+  ],
+  "files_touched": [
+    "src/forex_bot/adapters/ctrader/forward_test_engine.py",
+    "tests/test_forward_test_engine_live_feed_health.py",
+    "data/build-checklists/332f233c-426b-4663-8426-5d83481b1c14.json",
+    "data/bqes2/332f233c-426b-4663-8426-5d83481b1c14/postmortem.md",
+    "data/bqes2/332f233c-426b-4663-8426-5d83481b1c14/BUILD-METADATA.json"
+  ],
+  "description": "Treat broker IPC feeds as operational when their transport is connected and not explicitly failed, while retaining ConnectionState checks for direct OpenAPI feeds. Per-symbol freshness remains the reconnect rule.",
+  "acceptance_criteria": [
+    "AC1: verified root cause recorded on the card with source lines and journal evidence",
+    "AC2: any fresh subscribed pair keeps a healthy live feed from reconnecting",
+    "AC3: reconnect occurs only when every subscribed pair is stale",
+    "AC4: healthy feed resets the breaker and explicit broker socket failure still reconnects",
+    "AC5: tests cover the real ConnectionStateManager auth/subscribe sequence and a recorded multi-pair stream with one quiet pair",
+    "AC6: targeted scope command is green; full suite not run",
+    "AC7: branch handed to orchestrator for review; no merge/push/deploy"
+  ],
+  "tests": [
+    "test_real_feed_state_manager_subscribe_auth_tick_sequence_is_healthy",
+    "test_recorded_multi_pair_stream_any_fresh_pair_is_healthy_but_dead_socket_reconnects",
+    "tests/test_forward_test_engine_reconnect_counter.py (7 existing regressions)"
+  ],
+  "test_plan": [
+    "TEST_SCOPE_PY_PYTEST=/home/ava-agent/projects/Ayumi/.venv/bin/pytest scripts/run_test_scope.sh tests/test_forward_test_engine_reconnect_counter.py tests/test_forward_test_engine_live_feed_health.py",
+    "Expected: 9 passed; full suite Craig-gated and not run"
+  ],
+  "pre_existing_failures_on_main": [],
+  "confidence": {"score": 0.96, "level": "high", "justification": "Targeted tests exercise both direct state-manager lifecycle and broker-style no-state-manager health with explicit disconnect."}
+}
