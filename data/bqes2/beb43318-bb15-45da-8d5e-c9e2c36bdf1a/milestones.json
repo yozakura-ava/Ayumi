@@ -1,0 +1,1 @@
+{"card":"beb43318-bb15-45da-8d5e-c9e2c36bdf1a","milestones":[{"name":"m1-verify-first","artifact":"verify-first card comment"},{"name":"m2-tool","artifact":"scripts/ops/repair_ledger_close_rows_v2.py"},{"name":"m3-tests-green","artifact":"data/bqes2/beb43318-bb15-45da-8d5e-c9e2c36bdf1a/test-run.txt"}]}
