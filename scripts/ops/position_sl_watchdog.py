@@ -220,7 +220,34 @@ def sweep(
     """
     named_ledgers = ledgers or {}
     try:
-        snap = client.positions()
+        # Named ledgers define account scope, but never membership: each
+        # account's open set comes from the broker.  Keep the legacy call for
+        # a bare ledger and tolerate old test doubles lacking the kwarg.
+        snapshots: list[dict] = []
+        if named_ledgers:
+            for account in named_ledgers:
+                try:
+                    snap_for_account = client.positions(account_id=int(account))
+                except TypeError:
+                    snap_for_account = client.positions()
+                scoped_rows = snap_for_account.get("positions") or []
+                scoped_rows = [
+                    row for row in scoped_rows
+                    if not isinstance(row, dict)
+                    or row.get("account_id") is None
+                    or str(row.get("account_id")) == str(account)
+                ]
+                snapshots.append({**snap_for_account, "positions": scoped_rows})
+        else:
+            snapshots.append(client.positions())
+        snap = {
+            "as_of": snapshots[-1].get("as_of") if snapshots else None,
+            "positions": [
+                row for snapshot in snapshots
+                for row in (snapshot.get("positions") or [])
+                if isinstance(row, dict)
+            ],
+        }
     except BrokerUnavailableError as exc:
         write_alert(
             alerts_path,
@@ -231,7 +258,7 @@ def sweep(
                 "note": "open-position SL state UNKNOWN — fail-closed loud",
             },
         )
-        print(f"BROKER DOWN: {exc}", file=sys.stderr)
+        print(f"BROKER DOWN: stops unverified: {exc}", file=sys.stderr)
         return 3
     except BrokerProtocolError as exc:
         write_alert(
