@@ -131,6 +131,7 @@ def test_reconcile_positions_parses_session_owner_payload() -> None:
         "stop_loss",
         "take_profit",
         "open_time",
+        "volume_lots_proven",
     }
     assert set(first) == expected_keys
     assert set(second) == expected_keys
@@ -263,6 +264,11 @@ def test_reconcile_flat_book_closes_after_grace() -> None:
         }
     }
     feed._client.request.return_value = {"count": 0, "positions": []}
+
+    # One clean absence is fail-closed; only two consecutive absences
+    # surface the terminal close.
+    assert feed._reconcile_once() == []
+    assert 99 in feed._tracked_positions
 
     payloads = feed._reconcile_once()
     assert [p["position_id"] for p in payloads] == [99]
