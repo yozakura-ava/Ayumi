@@ -2011,8 +2011,24 @@ class BlendForwardTestRunner:
         self._balance = self._sizer.account_balance
         self._orchestrator.update_balance(self._balance)
 
-        symbol = pos["order"].signal.symbol if pos else "unknown"
-        strategy_id = pos["order"].signal.strategy_id if pos else "unknown"
+        # Rehydrated positions intentionally carry no live order object.  The
+        # close must still finish after the sizer release; dereferencing
+        # ``pos["order"].signal`` here used to raise and skip the exit row.
+        _order = pos.get("order") if isinstance(pos, dict) else None
+        _signal = getattr(_order, "signal", None)
+        _ctx = None
+        if _signal is None and position_id is not None:
+            _ctx = self.lookup_entry_context(position_id)
+        symbol = (
+            getattr(_signal, "symbol", None)
+            or (_ctx.get("symbol") if _ctx else None)
+            or "unknown"
+        )
+        strategy_id = (
+            getattr(_signal, "strategy_id", None)
+            or (_ctx.get("strategy") if _ctx else None)
+            or "unknown"
+        )
         risk_amount = pos["risk_amount"] if pos else 0.0
         logger.info(
             "Position closed: signal_id=%s symbol=%s pnl=%s open_risk=%.2f",
