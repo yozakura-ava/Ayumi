@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -362,6 +363,8 @@ def run(
                         help="intent ledger jsonl (default: live services-root "
                         "ledger — STRICT: an absent default refuses fail-closed "
                         "(exit 5); an explicit path keeps best-effort degrade)")
+    parser.add_argument("--account", type=int, default=None,
+                        help="broker account id; scope open positions to this roster")
     parser.add_argument("--events", type=Path, default=DEFAULT_EVENTS,
                         help="append-only sl_verify events jsonl")
     parser.add_argument("--socket", default=None,
@@ -381,10 +384,21 @@ def run(
     if client is None:
         client = BrokerClient(args.socket, timeout_s=args.timeout_s)
 
+    if args.account is None and os.environ.get("AYUMI_ROSTER_ACCOUNT"):
+        try:
+            args.account = int(os.environ["AYUMI_ROSTER_ACCOUNT"])
+        except ValueError:
+            print("CONFIG ERROR: AYUMI_ROSTER_ACCOUNT must be numeric", file=sys.stderr)
+            return 2
+
     try:
-        snap = client.positions()
+        try:
+            snap = client.positions(account_id=args.account)
+        except TypeError:
+            # Compatibility with narrow in-process BrokerClient doubles.
+            snap = client.positions()
     except BrokerUnavailableError as exc:
-        print(f"BROKER DOWN: {exc}", file=sys.stderr)
+        print(f"BROKER DOWN: stops unverified: {exc}", file=sys.stderr)
         return 3
     except BrokerProtocolError as exc:
         print(f"BROKER PROTOCOL ERROR ({exc.error_code}): {exc}", file=sys.stderr)
@@ -395,6 +409,13 @@ def run(
         print("BROKER PROTOCOL ERROR (E_BAD_REPLY): positions reply missing "
               "'positions' list — protocol violation", file=sys.stderr)
         return 4
+    if args.account is not None:
+        rows = [
+            r for r in rows
+            if isinstance(r, dict)
+            and (r.get("account_id") is None
+                 or str(r.get("account_id")) == str(args.account))
+        ]
     verdicts = [classify_position(r) for r in rows if isinstance(r, dict)]
 
     try:

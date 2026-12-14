@@ -248,3 +248,15 @@ def test_sl_matches_intent_half_tick_tolerance_not_exact_equality(tmp_path) -> N
     assert by_pid[306096520]["sl_matches_intent"] is False
     assert "sl_matches_intent=True" in out
     assert "sl_matches_intent=False" in out
+
+
+def test_verifier_scopes_open_set_to_requested_account(tmp_path) -> None:
+    """AC4: roster verification must not include another account's rows."""
+    rows = [dict(protected_row(1), account_id=46877902),
+            dict(naked_row(2), account_id=49738376)]
+    code, out, _ = run(FakeBrokerClient(rows),
+                       ["--account", "46877902", "--ledger", str(tmp_path / "missing.jsonl")],
+                       tmp_path)
+    assert code == 0, out
+    assert "positions=1" in out
+    assert "[2]" not in out
