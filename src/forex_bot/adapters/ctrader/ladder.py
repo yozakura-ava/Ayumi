@@ -1311,7 +1311,9 @@ class LadderController:
             "remaining_volume": state.remaining_volume,
             "source": source,
         })
-        logger.critical(
+        # Routine volume-truth confirmation is expected reconciliation, not
+        # an incident. Faults that prevent confirmation remain CRITICAL.
+        logger.info(
             "ladder %s: pending rung %d slice (%.4f) CONFIRMED by volume "
             "truth (%s; live=%.4f) — rung fired, amend armed (exactly once)",
             state.position_id, pending["rung_index"] + 1, pending["volume"],

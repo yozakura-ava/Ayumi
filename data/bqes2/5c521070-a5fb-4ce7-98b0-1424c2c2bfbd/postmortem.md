@@ -3,6 +3,10 @@
 - AC1: no-reference-price amend refusal is WARNING (fail-closed, non-fault).
 - AC2: volume-truth confirmed profit-step close is INFO; send failures and
   verification faults remain CRITICAL.
+- AC2 r2: both the per-tick confirmation caller and `_confirm_pending_slice`
+  confirmation record are INFO. Guard replay was red (1 failed) when the
+  helper was reverted to CRITICAL, then green after restoration. Remaining
+  CRITICAL matches in changed production files are fault paths only.
 - AC3: preflight uses reconciled lot volume and an instrument lot-value field
   when supplied, so raw cTrader volume cannot be printed as lots/dollars.
 - AC4: far-target normalization defers when server SL distance differs from
