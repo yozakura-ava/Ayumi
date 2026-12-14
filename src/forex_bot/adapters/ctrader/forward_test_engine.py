@@ -2968,6 +2968,9 @@ class ForwardTestEngine:
                         direction=direction,
                         volume=volume,
                         symbol=symbol,
+                        # Preserve the strategy's live TP as state.target_r;
+                        # startup must not fall back to variant far_tp_r.
+                        take_profit_1=getattr(pos, "take_profit", None),
                     )
                     self._register_ladder_position_live(
                         signal_like, pid_int, filled_volume=volume,
@@ -3224,11 +3227,23 @@ class ForwardTestEngine:
                     "amending to far_tp",
                     pid,
                 )
+            # The target is strategy-owned state. Never relocate a live TP
+            # to the variant config default when a persisted position carries
+            # its own target; old snapshots without one are deferred rather
+            # than silently moved to the fixed far target.
+            if state.target_r is None:
+                deferred += 1
+                logger.warning(
+                    "far-tp normalization: %s deferred — stored target_r "
+                    "missing; refusing config-default TP relocation",
+                    pid,
+                )
+                continue
             target = price_at_r(
                 state.entry_price,
                 state.risk_dist,
                 state.side,
-                controller.config.far_tp_r,
+                state.target_r,
             )
             tolerance = 0.5 * state.risk_dist
             if abs(broker_tp - target) <= tolerance:

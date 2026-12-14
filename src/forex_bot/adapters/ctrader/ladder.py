@@ -1080,6 +1080,14 @@ class LadderController:
                         rung_i = self._attribute_drop_to_rung(state, drop)
                         if rung_i is not None:
                             rung = self.config.rungs[rung_i]
+                            if state.target_r is None:
+                                logger.warning(
+                                    "ladder reconcile: %s matched rung %d but "
+                                    "stored target_r is missing — refusing "
+                                    "to arm a TP amend",
+                                    pid, rung_i + 1,
+                                )
+                                continue
                             logger.critical(
                                 "ladder reconcile: %s volume drop %.4f matches "
                                 "unfired rung %d slice — fired-rung evidence "
@@ -1103,7 +1111,7 @@ class LadderController:
                                 ),
                                 "tp": price_at_r(
                                     state.entry_price, state.risk_dist,
-                                    state.side, self.config.far_tp_r,
+                                    state.side, state.target_r,
                                 ),
                                 "sl_r": rung.sl_r,
                             }
