@@ -42,8 +42,14 @@ class FakeBrokerClient:
         self.positions_calls = 0
         self.requests: list[tuple[str, dict]] = []
         self.trendbar_symbols: list[str] = []
+        self.account_ids: list[int | None] = []
 
-    def positions(self) -> dict:
+    def status(self) -> dict:
+        return {"accounts_held": [49738376],
+                "accounts": {"49738376": {"connected": True}}}
+
+    def positions(self, *, account_id=None) -> dict:
+        self.account_ids.append(account_id)
         snap = self.snapshots[min(self.positions_calls, len(self.snapshots) - 1)]
         self.positions_calls += 1
         return {"count": len(snap), "positions": snap, "as_of": "2026-11-25T02:00:00+00:00"}
@@ -55,6 +61,8 @@ class FakeBrokerClient:
 
     def request(self, method: str, params: dict) -> dict:
         self.requests.append((method, params))
+        if method == "fetch-trendbars":
+            return {"bars": [{"ts": self.bars_ts, "close": self.bars_close}]}
         return {"status": "submitted"}
 
 
@@ -362,6 +370,33 @@ def test_armed_auto_unverified_after_amend_fails_loud_exit_1(tmp_path, monkeypat
     assert '"sl_verified": false' in out
     rows = [json.loads(line) for line in alerts.read_text().splitlines()]
     assert any(r["category"] == "position_sl_amend_unverified" for r in rows)
+
+
+def test_account_id_binds_positions_price_and_amend_calls(tmp_path, monkeypatch) -> None:
+    cfg = write_json(tmp_path / "cfg.json", {"auto_arm": True})
+    fake = FakeBrokerClient([[sell_row(sl=None)], [sell_row(sl=1.09693)]])
+    argv = (base_argv(tmp_path, PROTECTIVE_LEDGER, cfg)
+            + ["--account-id", "49738376", "--mode", "auto"])
+    code, out = invoke(fake, argv, monkeypatch)
+    assert code == 0, out
+    assert fake.account_ids == [49738376, 49738376]
+    trend = [p for method, p in fake.requests if method == "fetch-trendbars"]
+    amend = [p for method, p in fake.requests if method == "amend-position"]
+    assert trend and trend[0]["account_id"] == 49738376
+    assert amend and amend[0]["account_id"] == 49738376
+
+
+def test_unknown_account_refused_before_positions_or_send(tmp_path, monkeypatch, capsys) -> None:
+    fake = FakeBrokerClient([[sell_row(sl=None)]])
+    argv = base_argv(tmp_path, PROTECTIVE_LEDGER, None) + ["--account-id", "123"]
+    code, out = invoke(fake, argv, monkeypatch)
+    assert code == 4
+    assert out == ""
+    err = capsys.readouterr().err
+    assert "E_UNKNOWN_ACCOUNT" in err
+    assert "account 123" in err
+    assert fake.account_ids == []
+    assert fake.requests == []
 
 
 @pytest.mark.parametrize("mode", ["manual", "auto"])

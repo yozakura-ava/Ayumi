@@ -55,6 +55,7 @@ from ctrader_broker.errors import (  # noqa: E402
     BrokerProtocolError,
     BrokerUnavailableError,
 )
+from ctrader_broker.client import account_binding_ok  # noqa: E402
 
 logger = logging.getLogger("ayumi.ops.remediate_position_sl")
 
@@ -104,6 +105,17 @@ class BadPositionFieldError(BrokerProtocolError):
     def __init__(self, position_id: int, field: str, raw: Any, reason: str) -> None:
         message = f"position {position_id} field {field}={raw!r} is invalid ({reason})"
         super().__init__(message, error_code="E_BAD_POSITION_FIELD")
+
+
+class UnknownAccountError(BrokerProtocolError):
+    """Requested account is not held and connected by the broker."""
+
+    def __init__(self, account_id: int, reason: str) -> None:
+        super().__init__(
+            f"account {account_id} is not available for remediation "
+            f"({reason}) — refusing before any account operation",
+            error_code="E_UNKNOWN_ACCOUNT",
+        )
 
 
 def _numeric_or_none(value: Any) -> float | None:
@@ -173,6 +185,7 @@ def current_price_reference(
     symbol: str,
     timeout_s: float,
     max_ref_age_s: float = DEFAULT_MAX_REF_AGE_S,
+    account_id: int | None = None,
 ) -> tuple[float, int]:
     """Last M1 trendbar close as the current-price reference (fail-loud).
 
@@ -182,14 +195,22 @@ def current_price_reference(
     """
     end_ts = int(datetime.now(timezone.utc).timestamp())
     start_ts = end_ts - 2 * 3600
-    result = client.fetch_trendbars(
-        symbol,
-        "M1",
-        start_ts,
-        end_ts,
-        timeout_s=max(timeout_s, 25.0),
-        max_pages=1,
-    )
+    if account_id is None:
+        result = client.fetch_trendbars(
+            symbol, "M1", start_ts, end_ts,
+            timeout_s=max(timeout_s, 25.0), max_pages=1,
+        )
+    else:
+        # BrokerClient.fetch_trendbars predates multi-account binding. Keep
+        # this one-page call equivalent, but include the binding on the wire.
+        result = client.request("fetch-trendbars", {
+            "symbol": str(symbol).strip().upper(),
+            "timeframe": "M1",
+            "start_ts": int(start_ts),
+            "end_ts": int(end_ts),
+            "limit": 500,
+            "account_id": int(account_id),
+        })
     bars = result.get("bars") or []
     if not bars:
         raise BrokerProtocolError(
@@ -351,6 +372,7 @@ def build_plan(
     timeout_s: float,
     max_ref_age_s: float = DEFAULT_MAX_REF_AGE_S,
     ledger_strict: bool = False,
+    account_id: int | None = None,
 ) -> dict:
     """Resolve one naked position → amend plan (server truth + policy).
 
@@ -359,7 +381,8 @@ def build_plan(
     typed fail-closed refusal, never a silent no-intent plan. An
     explicitly passed ``--ledger`` keeps the named best-effort degrade.
     """
-    snap = client.positions()
+    snap = (client.positions(account_id=account_id)
+            if account_id is not None else client.positions())
     rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
     row = next(
         (r for r in rows if int(r.get("position_id", 0) or 0) == position_id),
@@ -410,15 +433,23 @@ def build_plan(
             )
         try:
             ref_result = current_price_reference(
-                client, lookup, timeout_s, max_ref_age_s
+                client, lookup, timeout_s, max_ref_age_s, account_id
             )
         except TypeError as exc:
             # Keep the historical three-argument test seam usable. Production
             # always uses the timestamped four-argument path above.
-            try:
-                ref_result = current_price_reference(client, lookup, timeout_s)
-            except TypeError:
-                raise exc
+            if account_id is None:
+                try:
+                    ref_result = current_price_reference(client, lookup, timeout_s)
+                except TypeError:
+                    raise exc
+            else:
+                try:
+                    ref_result = current_price_reference(
+                        client, lookup, timeout_s, account_id=account_id
+                    )
+                except TypeError:
+                    raise exc
         if isinstance(ref_result, tuple):
             ref_price, ref_ts = ref_result
         else:
@@ -510,6 +541,7 @@ def execute_amend(
     plan: dict,
     *,
     timeout_s: float,
+    account_id: int | None = None,
 ) -> dict:
     """Send the amend via IPC, then RE-VERIFY via positions() (server truth)."""
     params: dict[str, Any] = {
@@ -518,6 +550,8 @@ def execute_amend(
         "ref_price": float(plan["ref_price"]),
         "timeout": timeout_s,
     }
+    if account_id is not None:
+        params["account_id"] = int(account_id)
     if plan.get("preserve_tp") is not None:
         params["tp"] = float(plan["preserve_tp"])
     verdict = client.request("amend-position", params)
@@ -525,7 +559,8 @@ def execute_amend(
     # snapshot normalizer: an already-sent amend must not be relabeled refused.
     # The ack is structural, the reconcile
     # is the contract (the amend proto's live semantics are unverified).
-    snap = client.positions()
+    snap = (client.positions(account_id=account_id)
+            if account_id is not None else client.positions())
     rows = [r for r in (snap.get("positions") or []) if isinstance(r, dict)]
     row = next(
         (r for r in rows if int(r.get("position_id", 0) or 0) == int(plan["position_id"])),
@@ -548,6 +583,7 @@ def execute_amend_with_fallback(
     plan: dict,
     *,
     timeout_s: float,
+    account_id: int | None = None,
 ) -> dict:
     """amend → on TRADING_BAD_STOPS rejection, ONE widened-SL retry.
 
@@ -558,7 +594,7 @@ def execute_amend_with_fallback(
     entry / no longer protective) fails closed — no silent anything, no
     close, never a retry loop.
     """
-    result = execute_amend(client, plan, timeout_s=timeout_s)
+    result = execute_amend(client, plan, timeout_s=timeout_s, account_id=account_id)
     verdict = result.get("verdict") or {}
     if (
         str(verdict.get("status") or "") != "rejected"
@@ -587,7 +623,9 @@ def execute_amend_with_fallback(
     fb_plan = dict(plan)
     fb_plan["target_sl"] = float(fb_sl)
     fb_plan["target_basis"] = fb_basis
-    fb_result = execute_amend(client, fb_plan, timeout_s=timeout_s)
+    fb_result = execute_amend(
+        client, fb_plan, timeout_s=timeout_s, account_id=account_id
+    )
     result["bad_stops_fallback"]["retry"] = fb_result
     result["sl_after"] = fb_result.get("sl_after")
     result["sl_verified"] = fb_result.get("sl_verified", False)
@@ -611,6 +649,10 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
     )
     parser.add_argument("--position-id", type=int, required=True,
                         help="server position id to remediate")
+    parser.add_argument(
+        "--account-id", type=int, default=None,
+        help="broker account to bind every call to (default: primary account)",
+    )
     parser.add_argument("--mode", choices=("manual", "notify", "auto"),
                         default="manual")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
@@ -636,6 +678,8 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
     args = parser.parse_args(argv)
     if not math.isfinite(args.max_ref_age_s) or args.max_ref_age_s < 0:
         parser.error("--max-ref-age-s must be a finite non-negative number")
+    if args.account_id is not None and args.account_id <= 0:
+        parser.error("--account-id must be a positive integer")
     if args.max_ref_age_s > DEFAULT_MAX_REF_AGE_S:
         logger.warning(
             "--max-ref-age-s=%s exceeds the %ss default",
@@ -659,6 +703,19 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
             )
             return 2
 
+    if args.account_id is not None:
+        try:
+            status = client.status()
+            ok, reason = account_binding_ok(status, args.account_id)
+            if not ok:
+                raise UnknownAccountError(args.account_id, reason)
+        except BrokerUnavailableError as exc:
+            print(f"BROKER DOWN: {exc}", file=sys.stderr)
+            return 3
+        except BrokerProtocolError as exc:
+            print(f"REMEDIATION REFUSED ({exc.error_code}): {exc}", file=sys.stderr)
+            return 4
+
     try:
         plan = build_plan(
             client,
@@ -668,6 +725,7 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
             timeout_s=args.timeout_s,
             max_ref_age_s=args.max_ref_age_s,
             ledger_strict=ledger_strict,
+            account_id=args.account_id,
         )
     except BrokerUnavailableError as exc:
         print(f"BROKER DOWN: {exc}", file=sys.stderr)
@@ -729,7 +787,9 @@ def run(argv: list[str] | None = None, *, out: Any = sys.stdout) -> int:
 
     # mode == auto (config gate already verified above)
     try:
-        result = execute_amend_with_fallback(client, plan, timeout_s=args.timeout_s)
+        result = execute_amend_with_fallback(
+            client, plan, timeout_s=args.timeout_s, account_id=args.account_id
+        )
     except BrokerUnavailableError as exc:
         print(f"BROKER DOWN during amend: {exc}", file=sys.stderr)
         return 3
