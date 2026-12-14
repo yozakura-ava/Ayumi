@@ -1,0 +1,8 @@
+# BQES-SH evidence — stale ladder-plan repair
+
+- Verify-first: `LadderController.restore` at `src/forex_bot/adapters/ctrader/ladder.py:860-957` reconstructs every persisted field, including stale entry/size and empty rung history. Startup re-adoption is `_register_ladder_position_live` at `src/forex_bot/adapters/ctrader/forward_test_engine.py:2815-2930`, called by `_rehydrate_startup_positions` and `_periodic_readopt_ladder_positions`; it registers from a fresh broker row only when no managed state exists. No ladder.py fix was needed: this card adds an offline repair, and allowed production path was not edited.
+- Existing-card review: local history shows b1debbd6 changed owner-target geometry, 5c521070 changed routine reconciliation evidence/logging, and db7ed445 added the read-only replay canary. None changes `restore`'s persisted-field reconstruction. No local commit matching 24baf1c7 was present.
+- Corrected actions: 310865741 keeps rungs 1+2, remaining 0.20; no next rung; far target 162.076. 310881098 keeps rung 1, remaining 0.25; next rung 2 is +3R at ask 1.07331, close 0.12 lots (floor-rounded to the 0.01 minimum lot), then SL 1.07531 / TP 1.07131. Its already-confirmed rung-1 TP amend is armed in the repaired plan.
+- Dry-run samples: exit 0, field-by-field diffs printed, no sample written.
+- Apply/replay fixture copies: backup SHA matched pre-state; `ladder_reconcile_canary.py --label corrected-B` exit 0, closes 0, amends 0, warnings 0.
+- Targeted tests: `/home/ava-agent/projects/Ayumi/.venv/bin/python -m pytest -q tests/test_repair_ladder_plans_from_broker.py` → 5 passed.
