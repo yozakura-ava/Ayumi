@@ -2656,11 +2656,16 @@ class ForwardTestEngine:
             risk_dist = abs(entry - float(sl))
             if risk_dist <= 0:
                 return tp1
+            # The wire TP is the strategy-owned target, not a ladder preset.
+            target_r = (abs(float(tp1) - entry) / risk_dist
+                        if tp1 is not None else controller.config.far_tp_r)
+            if target_r <= 0:
+                return tp1
             direction = getattr(signal, "direction", None)
             side = (getattr(direction, "value", None) or str(direction or "")).lower()
             if side not in ("long", "short"):
                 return tp1
-            far_tp = price_at_r(entry, risk_dist, side, controller.config.far_tp_r)
+            far_tp = price_at_r(entry, risk_dist, side, target_r)
             # Card 8244b118 (far-TP gate C): wire-evidence counter — this log
             # line IS the 'ladder entry TP relocated' evidence the pre-arm
             # smoke checks for current-session dispatches.
@@ -2722,9 +2727,12 @@ class ForwardTestEngine:
             risk_dist = abs(entry - float(sl))
             if risk_dist <= 0:
                 return (False, "sl_missing", None, 0)  # E3: geometry
-            far_tp = price_at_r(
-                entry, risk_dist, side, controller.config.far_tp_r
+            target_r = (
+                abs(float(signal.take_profit_1) - entry) / risk_dist
+                if signal.take_profit_1 is not None
+                else controller.config.far_tp_r
             )
+            far_tp = price_at_r(entry, risk_dist, side, target_r)
             tolerance = 0.5 * risk_dist
 
             # E1 — wire evidence (dispatch log + ledger fill row source).
@@ -2872,6 +2880,8 @@ class ForwardTestEngine:
                     symbol=getattr(signal, "symbol", None),
                     ladder_managed=ladder_managed,
                     gate_e2_clean_reads=gate_reads,
+                    target_r=(abs(float(signal.take_profit_1) - entry) / risk_dist
+                              if signal.take_profit_1 is not None else None),
                 )
             except TypeError:
                 # legacy controller register() without the symbol kwarg

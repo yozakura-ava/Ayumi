@@ -250,6 +250,8 @@ class LadderState:
     side: str
     original_volume: float
     remaining_volume: float
+    # Strategy-owned target in R; None keeps legacy config geometry.
+    target_r: float | None = None
     # Card d23d3180: broker symbol captured at registration so slice
     # closes can carry it to the relay IPC; None on old-schema restores
     # (closer falls back to one read-only positions() lookup).
@@ -334,12 +336,17 @@ def evaluate_rung(
         if idx in state.rungs_fired:
             continue
         r = unrealized_r(state.entry_price, state.risk_dist, state.side, fillable)
+        target_r = state.target_r if state.target_r is not None else config.far_tp_r
+        if rung.trigger_r > target_r + 1e-9:
+            return None  # steps beyond the strategy-owned TP are never armed
         if r < rung.trigger_r:
             return None  # rungs are ordered; lower unfired rung not reached
 
         # Effective close fraction: this rung's pct + anything merged
         # forward from earlier sub-lot slices (design §2.4 merge default).
-        effective_pct = min(1.0, rung.close_pct + state.carried_pct)
+        # At the strategy-owned target the broker TP closes the whole remainder.
+        effective_pct = (1.0 if rung.trigger_r >= target_r - 1e-9
+                         else min(1.0, rung.close_pct + state.carried_pct))
         raw = state.original_volume * effective_pct
         slice_vol = round_slice_volume(min(raw, state.remaining_volume), config.min_lot)
 
@@ -369,7 +376,7 @@ def evaluate_rung(
                 state.entry_price, state.risk_dist, state.side, rung.sl_r
             ),
             far_tp=price_at_r(
-                state.entry_price, state.risk_dist, state.side, config.far_tp_r
+                state.entry_price, state.risk_dist, state.side, target_r
             ),
         )
     return None
@@ -587,7 +594,8 @@ class LadderController:
             self._log_gate_deferred(state, "e2_placeholder_row")
             return
         far_tp = price_at_r(
-            state.entry_price, state.risk_dist, state.side, self.config.far_tp_r
+            state.entry_price, state.risk_dist, state.side,
+            state.target_r if state.target_r is not None else self.config.far_tp_r
         )
         tolerance = 0.5 * state.risk_dist
         tp_raw = row.get("take_profit")
@@ -771,7 +779,8 @@ class LadderController:
                  side: str, volume: float,
                  symbol: str | None = None,
                  ladder_managed: bool = True,
-                 gate_e2_clean_reads: int = 0) -> LadderState:
+                 gate_e2_clean_reads: int = 0,
+                 target_r: float | None = None) -> LadderState:
         side = side.lower()
         if side not in ("long", "short"):
             raise ValueError(f"side must be long/short, got {side!r}")
@@ -782,6 +791,7 @@ class LadderController:
             side=side,
             original_volume=float(volume),
             remaining_volume=float(volume),
+            target_r=float(target_r) if target_r is not None else None,
             # P0 2026-12-13: fresh registrations come from the lots-proven
             # broker feed — proven at birth.
             volume_unit="lots",
@@ -816,6 +826,7 @@ class LadderController:
                     "side": s.side,
                     "original_volume": s.original_volume,
                     "remaining_volume": s.remaining_volume,
+                    "target_r": s.target_r,
                     # P0 2026-12-13: unit provenance rides every snapshot;
                     # absent key on restore = legacy/unknown (fail-closed).
                     "volume_unit": s.volume_unit,
@@ -872,6 +883,7 @@ class LadderController:
                         side=str(snap["side"]),
                         original_volume=float(snap["original_volume"]),
                         remaining_volume=remaining,
+                        target_r=(float(snap["target_r"]) if snap.get("target_r") is not None else None),
                         # d23d3180: old-schema snapshots carry no 'symbol'
                         # key → restores None (backward compatible); the
                         # executor falls back to a positions() lookup.
