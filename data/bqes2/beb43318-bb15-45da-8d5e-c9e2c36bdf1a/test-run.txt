@@ -1,0 +1,3 @@
+Command: TEST_SCOPE_PY_PYTEST=/home/ava-agent/projects/Ayumi/.venv/bin/pytest bash scripts/run_test_scope.sh tests/test_repair_ledger_close_rows_v2.py
+Result: 2 passed in 2.95s (exit 0)
+Oracle dry-run: A supersede=10 backfill=12 result_correction=8; B supersede=22 backfill=21 result_correction=6.
