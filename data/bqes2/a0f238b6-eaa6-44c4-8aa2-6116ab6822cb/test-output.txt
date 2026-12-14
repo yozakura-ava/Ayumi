@@ -1,0 +1,4 @@
+Targeted command:
+TEST_SCOPE_PY_PYTEST=/home/ava-agent/projects/Ayumi/.venv/bin/pytest scripts/run_test_scope.sh tests/test_ladder_gone_position_not_retried.py
+
+Result: 5 passed in 2.67s

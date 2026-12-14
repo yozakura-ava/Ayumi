@@ -266,6 +266,11 @@ class LadderState:
     # from a full-coverage broker snapshot (None = currently present).
     # Persisted so absence tracking is idempotent across restarts.
     first_absent_ts: float | None = None
+    # Consecutive full-coverage absent reads.  A first absence suspends the
+    # tick drive (so a failed pending close cannot be re-sent); the second
+    # terminalizes the restored state.  This is deliberately separate from
+    # first_absent_ts: the old minutes-scale timer allowed per-tick retries.
+    absent_reconcile_reads: int = 0
     # Card 1bd53508 R1(b): rung indexes whose pending leg was cleared via
     # the age-out + unchanged-truth path. The re-sent leg for such a rung
     # is tagged re_send=True / source='age_out_verified' and may NEVER be
@@ -843,6 +848,7 @@ class LadderController:
                     # Card 1bd53508: absence tracking + re-send caps ride the
                     # snapshot so restarts are idempotent.
                     "first_absent_ts": s.first_absent_ts,
+                    "absent_reconcile_reads": s.absent_reconcile_reads,
                     "re_send_rungs": sorted(s.re_send_rungs),
                     # Card 1e954c2e: gate verdict rides the snapshot so a
                     # restart is idempotent (old snapshots default True).
@@ -910,6 +916,9 @@ class LadderController:
                             float(snap["first_absent_ts"])
                             if snap.get("first_absent_ts") is not None else None
                         ),
+                        absent_reconcile_reads=int(
+                            snap.get("absent_reconcile_reads", 0) or 0
+                        ),
                         re_send_rungs=set(
                             int(i) for i in snap.get("re_send_rungs", [])
                         ),
@@ -958,19 +967,20 @@ class LadderController:
         broker-side are dropped (their rung actions already rode the last
         persisted snapshot). Call once after the preflight reconcile.
 
-        Card 1bd53508 R1(a), council-amended: pids ABSENT from the snapshot
-        are dropped only when ``full_coverage=True`` (the caller read the
-        complete open-positions list — an absent pid is genuinely closed)
-        AND the pid has been absent past LADDER_ABSENT_DROP_BOUND_S. The
-        first-absence timestamp is persisted, so tracking is idempotent
-        across restarts. On coverage doubt the state is KEPT (fail-closed,
-        INFO log) — a partial read proves nothing about absence.
+        Card 1bd53508 R1(a), amended for post-deploy repair: pids ABSENT from
+        a full-coverage snapshot are held after the first read (the tick
+        driver is suspended) and dropped on the second consecutive read. The
+        first-absence timestamp and read count are persisted, so tracking is
+        idempotent across restarts. On coverage doubt the state is KEPT
+        (fail-closed, INFO log) — a partial read proves nothing about absence.
         """
         now = self._time_fn()
         with self._lock:
             for pid in list(self._states):
                 state = self._states[pid]
                 if pid not in live_volumes:
+                    if full_coverage:
+                        state.absent_reconcile_reads += 1
                     # Card 1bd53508 R1(a): bounded absence drop — never an
                     # immediate drop, and only under full coverage.
                     if state.first_absent_ts is None:
@@ -982,18 +992,13 @@ class LadderController:
                             "full_coverage=%s)",
                             pid, LADDER_ABSENT_DROP_BOUND_S, full_coverage,
                         )
-                    elif (
-                        full_coverage
-                        and (now - state.first_absent_ts)
-                        >= LADDER_ABSENT_DROP_BOUND_S
-                    ):
+                    elif full_coverage and state.absent_reconcile_reads >= 2:
                         self._states.pop(pid, None)
                         logger.info(
                             "ladder reconcile: %s absent from full-coverage "
-                            "snapshot for %.0fs (>= %.0fs bound) — closed "
+                            "snapshot for %d consecutive reads — closed "
                             "broker-side, state dropped",
-                            pid, now - state.first_absent_ts,
-                            LADDER_ABSENT_DROP_BOUND_S,
+                            pid, state.absent_reconcile_reads,
                         )
                     elif not full_coverage:
                         # Coverage doubt: keep state, log INFO (rate is one
@@ -1004,6 +1009,8 @@ class LadderController:
                         )
                     continue
                 live_vol = float(live_volumes.get(pid, 0.0) or 0.0)
+                state.absent_reconcile_reads = 0
+                state.first_absent_ts = None
                 if live_vol <= 0:
                     self._states.pop(pid, None)
                     logger.info(
@@ -1384,6 +1391,12 @@ class LadderController:
     def _drive_one_locked(
         self, state: LadderState, bid: float, ask: float
     ) -> LadderOrder | None:
+        # A clean full-coverage absence is a pending terminal-close verdict,
+        # not permission to keep driving a restored rung.  Hold the leg on
+        # the first read; reconcile_volumes drops it on the second (or resets
+        # this gate when the position reappears).
+        if state.absent_reconcile_reads:
+            return None
         # Card 1e954c2e (far-TP gate A): fail-closed tick enforcement — a
         # DEFERRED (not-yet-granted) position NEVER reaches the rung / SL
         # amend machinery below. The amortized E2 recheck may promote it;
