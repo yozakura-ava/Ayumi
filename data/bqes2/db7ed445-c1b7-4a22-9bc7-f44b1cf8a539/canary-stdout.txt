@@ -1,0 +1,8 @@
+== CANARY synthetic-proof code=/home/ava-agent/projects/Ayumi/wt/db7ed445-replay-deploy-step/src/forex_bot/adapters/ctrader/ladder.py
+   state=/home/ava-agent/projects/Ayumi/wt/db7ed445-replay-deploy-step/.openclaw/tmp/tmp.rWTBWuf8Zf/state.json snapshots=1 live_rows=1
+   log: INFO: ladder restore: 1 position(s) resumed
+   log: INFO: ladder reconcile: synthetic-proof-1 remaining 1.0000 → 1.0000 (broker)
+   restored=1 states_after=1 closes=0 amends=0
+   open at broker with no ladder state (left untouched by the ladder): none
+CANARY PASS — the startup replay changes nothing.
+CANARY_EXIT=0
