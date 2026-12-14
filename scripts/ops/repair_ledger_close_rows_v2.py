@@ -106,6 +106,12 @@ def repair(args):
     stats={'supersede':sum(1 for r in corrections if r.get('event')=='close_correction' and 'supersedes' in r),'backfill':sum(1 for r in corrections if r.get('row_key','').startswith('close:deal:')),'result_correction':sum(1 for r in corrections if r.get('event')=='outcome_r_correction'),'after_snapshot':len(after),'rows_before':len(rows),'rows_after':len(rows)+len(corrections)}
     print(json.dumps({'account':account,'snapshot_ms':snapshot,'counts':stats,'after snapshot, not in this repair':[{'deal_id':d.get('deal_id'),'position_id':d.get('position_id'),'executed_ms':d.get('executed_ms')} for d in after],'corrections':corrections},sort_keys=True,default=str))
     if not args.apply:return stats
+    # Applying an empty plan must be a true no-op.  In particular, do not
+    # create a backup, rewrite the sidecar, or replace the ledger merely
+    # because --apply was supplied.
+    if not corrections:
+        print('nothing to apply')
+        return stats
     active=roster_active()
     if active: raise SystemExit(f'REFUSED: roster active: {active}')
     src=Path(args.ledger); backup=src.with_suffix(src.suffix+'.bak-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')); shutil.copy2(src,backup); backup.with_suffix(backup.suffix+'.sha256').write_text(hashlib.sha256(backup.read_bytes()).hexdigest()+'  '+backup.name+'\n')
