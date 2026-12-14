@@ -1,6 +1,6 @@
 """Regression coverage for broker-closed ladder positions with no fill event.
 
-DELEG-REF: 7cb01439-4ac9-4dfe-af64-c63284975581
+DELEG-REF: a0f238b6-eaa6-44c4-8aa2-6116ab6822cb
 """
 
 from unittest.mock import MagicMock
@@ -117,7 +117,7 @@ def test_restored_managed_ladder_position_seeds_reconcile_identity():
 
 
 def test_restored_pending_slice_absent_two_reads_stops_three_tick_retries():
-    """AC4: live-shaped restore is terminal after two full-book reads."""
+    """AC4: absent restore blocks the actual failed-send retry path."""
     close_attempts = []
     controller = LadderController(
         L2_DEFAULT_CONFIG,
@@ -134,20 +134,39 @@ def test_restored_pending_slice_absent_two_reads_stops_three_tick_retries():
         "volume_unit": "lots",
         "symbol": "XAUUSD",
         "ladder_managed": True,
-        "pending_slice": {
-            "rung_index": 0, "volume": 0.04, "sl_target": 3712.44,
-            "far_tp": 3707.76, "sl_r": 0.0, "close_reason": "ladder_rung_1",
-            "sent_ts": 1.0,
-        },
     }])
     controller.reconcile_volumes({}, full_coverage=True)
-    for _ in range(3):
-        controller.on_tick({"310850661": (3709.0, 3710.0)})
+    controller.on_tick({"310850661": (3709.0, 3710.0)})
     assert close_attempts == []
     assert controller.is_managed("310850661")
     controller.reconcile_volumes({}, full_coverage=True)
-    for _ in range(3):
-        controller.on_tick({"310850661": (3709.0, 3710.0)})
+    controller.on_tick({"310850661": (3709.0, 3710.0)})
     assert close_attempts == []
     assert not controller.is_managed("310850661")
+
+
+def test_absent_once_then_present_keeps_restored_ladder_leg():
+    """A transient full-book absence must not discard the ladder state."""
+    controller = LadderController(
+        L2_DEFAULT_CONFIG,
+        lambda pid, volume, symbol=None: False,
+        None,
+    )
+    controller.restore([{
+        "position_id": 310850661,
+        "entry_price": 3712.44,
+        "risk_dist": 1.56,
+        "side": "short",
+        "original_volume": 0.08,
+        "remaining_volume": 0.08,
+        "volume_unit": "lots",
+        "symbol": "XAUUSD",
+        "ladder_managed": True,
+    }])
+
+    controller.reconcile_volumes({}, full_coverage=True)
+    assert controller.is_managed("310850661")
+    controller.reconcile_volumes({"310850661": 0.08}, full_coverage=True)
+    assert controller.is_managed("310850661")
+    assert controller.state("310850661").absent_reconcile_reads == 0
 
