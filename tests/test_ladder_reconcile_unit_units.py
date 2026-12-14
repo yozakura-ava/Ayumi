@@ -28,6 +28,7 @@ import pytest
 from forex_bot.adapters.ctrader.ladder import (
     L2_DEFAULT_CONFIG,
     LadderController,
+    price_at_r,
 )
 
 
@@ -151,6 +152,22 @@ class TestIdentityAdoption:
 
 
 class TestMarkedLotsUnchanged:
+    def test_reconcile_amend_tp_is_capped_at_stored_target(self):
+        """Lost close events must arm the strategy TP, not config far_tp_r."""
+        accessor = {"308275571": 0.5}
+        ctrl = _make_controller(accessor)
+        snap = _base_snapshot(
+            remaining=1.0, original_volume=1.0, volume_unit="lots",
+            target_r=1.0,
+        )
+        assert ctrl.restore([snap]) == 1
+        ctrl.reconcile_volumes(dict(accessor), full_coverage=True)
+        st = ctrl.state("308275571")
+        assert st is not None and st.pending_amend is not None
+        assert st.pending_amend["tp"] == pytest.approx(
+            price_at_r(1.1, .001, "long", 1.0)
+        )
+
     def test_marked_lots_external_close_still_drops(self, caplog):
         """(e) marked-lots state, genuine external close (drop matches no
         rung) ⇒ still drops as today: remaining synced to live."""
