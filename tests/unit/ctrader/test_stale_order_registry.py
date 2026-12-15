@@ -15,11 +15,10 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 import types
 from pathlib import Path
 
-import pytest
+import pytest  # noqa: F401 — reserved for fixtures in child-card extensions
 
 from forex_bot.adapters.ctrader.stale_orders import (
     REGISTRY_FILENAME,
@@ -157,6 +156,23 @@ def test_g2_failing_registry_write_does_not_propagate(tmp_path, monkeypatch):
         "forex_bot.adapters.ctrader.stale_orders._append_line", _boom
     )
     assert _record(tmp_path) is False  # placement path not disturbed
+
+
+def test_g2_write_failure_is_contained_with_warning(tmp_path, monkeypatch, caplog):
+    # Second independent G2 detector: the containment must ALSO log the
+    # one warning line. If the guard (try/except) is removed, the OSError
+    # propagates out of _record and this test errors — red.
+    def _boom(path, line):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(
+        "forex_bot.adapters.ctrader.stale_orders._append_line", _boom
+    )
+    with caplog.at_level(logging.WARNING):
+        assert _record(tmp_path) is False
+    assert any(
+        "stale-order registry record failed" in r.message for r in caplog.records
+    )
 
 
 def test_g2_engine_call_site_guard_is_warning_only(tmp_path, monkeypatch):
