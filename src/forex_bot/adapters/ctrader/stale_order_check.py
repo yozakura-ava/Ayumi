@@ -7,6 +7,7 @@ milestones add the family registry, the signal check and the hourly pass.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -186,3 +187,123 @@ def signal_check(engine: Any, record: dict) -> Optional[dict]:
     declared = {str(s).upper().replace("/", "") for s in (getattr(strategy, "symbols", None) or [])}
     symbol_matched = symbol in declared if declared else False
     return {"status": "ok", "signal": signal, "symbol_matched": symbol_matched}
+
+
+# ── The hourly pass (M4) ────────────────────────────────────────────────
+
+from pathlib import Path  # noqa: E402 — pass-layer imports
+import json  # noqa: E402
+
+from .stale_orders import REGISTRY_FILENAME, list_open_stale_records, registry_directory  # noqa: E402
+
+logger = logging.getLogger("ayumi.forward_test")
+
+CHECKS_FILENAME = "stale_order_checks.jsonl"
+
+
+def checks_path(engine: Any) -> Path:
+    return Path(registry_directory(engine)) / CHECKS_FILENAME
+
+
+def _append_row(path: Path, row: dict) -> None:
+    """One jsonl row; a failed append is one warning line and nothing else."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
+    except Exception as exc:  # noqa: BLE001 — never propagate into the engine
+        logger.warning("stale-order check row append failed: %s", exc)
+
+
+def _handle_one(engine: Any, record: dict, mode: str, now: datetime, path: Path) -> None:
+    facts = {
+        "client_order_id": str(record.get("client_order_id") or ""),
+        "placed_at": record.get("placed_at"),
+        "direction": record.get("direction"),
+        "symbol": record.get("symbol"),
+        "strategy_id": record.get("strategy_id"),
+    }
+    placed = _parse_ts(facts["placed_at"])
+    age_seconds = int((now - placed).total_seconds()) if placed is not None else None
+    check = signal_check(engine, record)
+    decision, reason = decide_stale_order(now, facts, record, check=check)
+
+    cancel_sent: Optional[bool] = None
+    if decision == "cancel" and mode == "enforce":
+        # The ONLY broker call in this module. A permission-gate refusal
+        # comes back False; an exception is contained here (row 12).
+        try:
+            ok = bool(engine._market_feed.cancel_order(facts["client_order_id"]))
+            cancel_sent = ok
+        except Exception as exc:  # noqa: BLE001 — row 12
+            cancel_sent = False
+            logger.warning(
+                "stale-order check cancel_order raised (order %s): %s",
+                facts["client_order_id"],
+                exc,
+            )
+        decision, reason = decide_stale_order(
+            now, facts, record, check=check, cancel_ok=cancel_sent
+        )
+
+    row = {
+        "ts": now.isoformat(),
+        "registry_key": record.get("registry_key"),
+        "client_order_id": facts["client_order_id"],
+        "account_id": record.get("account_id"),
+        "symbol": facts["symbol"],
+        "timeframe": record.get("timeframe"),
+        "direction": facts["direction"],
+        "strategy_id": facts["strategy_id"],
+        "age_seconds": age_seconds,
+        "decision": decision,
+        "reason": reason,
+        "mode": mode,
+        "cancel_sent": cancel_sent,
+    }
+    if reason == "check_error" and isinstance(check, dict):
+        row["error"] = str(check.get("error") or "")
+    logger.info(
+        "stale-order check: order=%s key=%s symbol=%s tf=%s dir=%s strategy=%s "
+        "age=%s decision=%s reason=%s mode=%s cancel_sent=%s",
+        row["client_order_id"],
+        row["registry_key"],
+        row["symbol"],
+        row["timeframe"],
+        row["direction"],
+        row["strategy_id"],
+        row["age_seconds"],
+        decision,
+        reason,
+        mode,
+        cancel_sent,
+    )
+    _append_row(path, row)
+
+
+def run_stale_order_pass(engine: Any, *, now: Optional[datetime] = None) -> int:
+    """One pass: read open registry records; no records → do nothing at all."""
+    mode = getattr(getattr(engine, "_config", None), "stale_order_check_mode", "dry")
+    now = now or datetime.now(timezone.utc)
+    try:
+        path = checks_path(engine)
+        records = list_open_stale_records(
+            Path(registry_directory(engine)) / REGISTRY_FILENAME
+        )
+    except Exception as exc:  # noqa: BLE001 — one warning line
+        logger.warning("stale-order check pass could not read the registry: %s", exc)
+        return 0
+    if not records:
+        return 0
+    handled = 0
+    for record in records:
+        try:
+            _handle_one(engine, record, mode, now, path)
+            handled += 1
+        except Exception as exc:  # noqa: BLE001 — one record failing never stops the pass
+            logger.warning(
+                "stale-order check record %s failed: %s",
+                record.get("registry_key"),
+                exc,
+            )
+    return handled

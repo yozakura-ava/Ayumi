@@ -1447,6 +1447,22 @@ class ForwardTestEngine:
         )
         self._health_monitor_thread.start()
 
+        # Card a41fe19f: hourly stale-order check thread — only when the
+        # flag is enabled (off: no thread at all). Daemon; never blocks or
+        # delays this start path.
+        if self._config.stale_order_check_enabled:
+            self._stop_stale_order_check.clear()
+            self._stale_order_check_thread = threading.Thread(
+                target=self._stale_order_check_loop,
+                name="forward-test-stale-order-check",
+                daemon=True,
+            )
+            self._stale_order_check_thread.start()
+            logger.info(
+                "stale-order check thread started (mode=%s)",
+                self._config.stale_order_check_mode,
+            )
+
         try:
             sig_module.signal(sig_module.SIGINT, self._on_shutdown)
             sig_module.signal(sig_module.SIGTERM, self._on_shutdown)
@@ -1636,6 +1652,13 @@ class ForwardTestEngine:
         self._stopped = True
         self._running = False
         self._stop_health_monitor.set()
+
+        # Card a41fe19f: stop the stale-order check thread (best-effort,
+        # same shape as the health monitor).
+        self._stop_stale_order_check.set()
+        if self._stale_order_check_thread is not None:
+            self._stale_order_check_thread.join(timeout=10.0)
+            self._stale_order_check_thread = None
 
         if self._health_monitor_thread is not None:
             self._health_monitor_thread.join(timeout=10.0)
@@ -6548,6 +6571,25 @@ class ForwardTestEngine:
                 PERIODIC_HEALTH_DIAGNOSTIC_INTERVAL_SEC,
             )
         return ticks
+
+    @staticmethod
+    def _seconds_to_next_hour(now: Optional[datetime] = None) -> float:
+        """Seconds until the next whole hour on the UTC clock (card a41fe19f)."""
+        now = now or datetime.now(timezone.utc)
+        elapsed = now.minute * 60 + now.second + now.microsecond / 1e6
+        return max(3600.0 - elapsed, 0.05)
+
+    def _stale_order_check_loop(self):
+        """Card a41fe19f: wait until the next whole hour (UTC), run one
+        pass, repeat. Every pass is wrapped: an exception is one warning
+        line and the loop continues — the engine is never disturbed."""
+        while not self._stop_stale_order_check.wait(self._seconds_to_next_hour()):
+            try:
+                from .stale_order_check import run_stale_order_pass
+
+                run_stale_order_pass(self)
+            except Exception as exc:  # noqa: BLE001 — a failing pass is one warning line
+                logger.warning("stale-order check pass failed: %s", exc)
 
     def _health_monitor_loop(self):
         # B5: Periodic diagnostic tracking
