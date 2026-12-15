@@ -21,11 +21,12 @@ import types
 from pathlib import Path
 
 import pytest  # noqa: F401 — reserved for fixtures in child-card extensions
+
 from forex_bot.adapters.ctrader import stale_orders as so
 from forex_bot.adapters.ctrader.stale_orders import (
     REGISTRY_FILENAME,
-    maybe_close_stale_order,
     close_stale_order,
+    maybe_close_stale_order,
     record_stale_order_for_placement,
     registry_path,
     rehydrate_stale_orders,
