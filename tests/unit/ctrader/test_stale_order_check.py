@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import types
 from datetime import datetime, timedelta, timezone
 
@@ -763,3 +764,404 @@ def test_family_map_covers_every_roster_entry():
     assert family_map["dc-htf [demo-roster]"] == "donchian_rsi_htf_grid_v7"
     assert tf_map == {"dc-htf [demo-roster]": 15}  # timeframe map keeps its old shape
     assert bar_minutes == 5
+
+
+# ── Rework R1 / F1: precedence BEFORE strategy work ─────────────────────
+
+
+def test_f1_rows_1_to_6_never_evaluate(tmp_path):
+    """Rows 1-6 are decided with ZERO strategy evaluations, in both modes."""
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, record_calls=True)
+    for mode in ("dry", "enforce"):
+        strat.calls = []
+        eng = _mk_engine(tmp_path, mode=mode)
+        eng._strategies = [strat]
+        eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+        cases = [
+            _record(registry_key="k1", placed_at="not-a-ts"),  # row 1
+            _record(registry_key="k2", placed_at=(NOW - timedelta(seconds=3599)).isoformat()),  # row 2
+            _record(registry_key="k3", client_order_id=""),  # row 3
+            _record(registry_key="k4", placed_at=(NOW - timedelta(hours=25)).isoformat()),  # row 4
+        ]
+        _, rows = _run_pass(eng, tmp_path, cases, now=NOW)
+        reasons = {r["registry_key"]: r["reason"] for r in rows}
+        assert reasons["k1"] == "age_unknown"
+        assert reasons["k2"] == "under_1h"
+        assert reasons["k3"] == "no_broker_id"
+        assert reasons["k4"] == "over_24h"
+        assert strat.calls == []  # evaluate called ZERO times for rows 1-4
+    # rows 5 and 6 (record absent) are pure decisions — no check input at all
+    assert soc.decide_stale_order(NOW, {"placed_at": (NOW - timedelta(hours=25)).isoformat()}, None) == (
+        "cancel",
+        "over_24h_unregistered",
+    )
+    assert soc.decide_stale_order(NOW, {"placed_at": (NOW - timedelta(hours=2)).isoformat()}, None) == (
+        "keep",
+        "unregistered",
+    )
+
+
+def test_f1_eligible_record_evaluates_exactly_once(tmp_path):
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, record_calls=True)
+    eng = _mk_engine(tmp_path, mode="dry")
+    eng._strategies = [strat]
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    _, rows = _run_pass(eng, tmp_path, [_record()], now=NOW)  # age 2h: eligible
+    assert rows[0]["reason"] == "signal_invalid"
+    assert len(strat.calls) == 1  # exactly one evaluate
+
+
+def test_f1_blocked_evaluate_does_not_delay_over_24h_cancel(tmp_path):
+    """A hung evaluate on an eligible record cannot stop the over-24h
+    record in the SAME pass from being decided and cancelled."""
+    deadline = threading.Event()
+    started = threading.Event()
+
+    def blocking(state):
+        started.set()
+        deadline.wait(timeout=30)  # "blocks forever" from the pass's view
+        return None
+
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, record_calls=True)
+    strat.evaluate = blocking
+    feed = _RecordingFeed(cancel_result=True)
+    eng = _mk_engine(tmp_path, mode="enforce", feed=feed)
+    eng._strategies = [strat]
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    eligible = _record(registry_key="k-eligible")
+    over24 = _record(registry_key="k-over24", client_order_id="oid-24",
+                     placed_at=(NOW - timedelta(hours=25)).isoformat())
+    _write_registry(tmp_path, [eligible, over24])
+    checks = tmp_path / "state" / soc.CHECKS_FILENAME
+    result = {}
+
+    def run():
+        result["handled"] = soc.run_stale_order_pass(eng, now=NOW)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    # poll: the over-24h row appears WHILE the eligible record is stuck in evaluate
+    over_row = None
+    for _ in range(100):
+        if checks.exists():
+            for line in checks.read_text().splitlines():
+                row = json.loads(line)
+                if row["registry_key"] == "k-over24":
+                    over_row = row
+        if over_row is not None and feed._cancel_calls:
+            break
+        time.sleep(0.05)
+    assert started.is_set()  # the blocking evaluate is (still) running
+    assert over_row is not None and over_row["reason"] == "over_24h"
+    assert over_row["decision"] == "cancel" and over_row["cancel_sent"] is True
+    assert feed._cancel_calls == ["oid-24"]
+    assert t.is_alive()  # the pass itself is still stuck on the hung evaluate
+    deadline.set()
+    t.join(timeout=35)
+
+
+# ── Rework R1 / F2: bar-cache lock + generation identity ────────────────
+
+
+class _RecordingLock:
+    """Fake engine lock: records acquisitions and whether it is held."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self.acquisitions = 0
+        self.held = 0
+
+    def __enter__(self):
+        self._lock.acquire()
+        self.acquisitions += 1
+        self.held += 1
+        return self
+
+    def __exit__(self, *exc):
+        self.held -= 1
+        self._lock.release()
+
+
+class _LockedBars(dict):
+    """Bar store that fails if read OUTSIDE the engine lock (the copy must
+    be observed inside the critical section)."""
+
+    def __init__(self, lock, data=None):
+        super().__init__(data or {})
+        self._lock = lock
+
+    def get(self, key, default=None):
+        assert self._lock.held > 0, "bar-cache copy happened OUTSIDE the engine lock"
+        return super().get(key, default)
+
+
+_F2_PARAMS = [("M5", 5), ("M15", 15)]
+
+
+@pytest.mark.parametrize("tf,minutes", _F2_PARAMS)
+def test_f2_writer_during_evaluate_keeps(tmp_path, tf, minutes):
+    """A bar written by a writer DURING evaluate keeps; never cancels."""
+    eng = _mk_engine(tmp_path, mode="enforce")
+
+    def spy(state):
+        with eng._lock:  # any writer, under the one lock
+            eng._bar_cache_generation += 1
+        return None
+
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, record_calls=True)
+    strat.evaluate = spy
+    feed = _RecordingFeed(cancel_result=True)
+    eng._market_feed = feed
+    eng._strategies = [strat]
+    eng._bars = {f"USDJPY:{minutes}": [_bar(150.0, i + 1) for i in range(40)]}
+    _, rows = _run_pass(eng, tmp_path, [_record(timeframe=tf)], now=NOW)
+    assert rows[0]["decision"] == "keep"
+    assert rows[0]["reason"] == "bar_changed"
+    assert feed._cancel_calls == []
+
+
+@pytest.mark.parametrize("tf,minutes", _F2_PARAMS)
+def test_f2_snapshot_includes_newest_closed_bar(tmp_path, tf, minutes):
+    """A newer closed bar written BEFORE the snapshot is IN the snapshot:
+    the check can never evaluate an older set than the engine's latest."""
+    seen_lens = []
+    eng = _mk_engine(tmp_path, mode="dry")
+    key = f"USDJPY:{minutes}"
+    bars = [_bar(150.0, i + 2) for i in range(40)]
+    eng._bars = {key: bars}
+    with eng._lock:  # the writer lands before the check's snapshot
+        eng._bars[key] = bars + [_bar(999.0, 1)]
+        eng._bar_cache_generation += 1
+
+    def spy(state):
+        seen_lens.append(len(state.bars))
+        return None
+
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, record_calls=True)
+    strat.evaluate = spy
+    eng._strategies = [strat]
+    _, rows = _run_pass(eng, tmp_path, [_record(timeframe=tf)], now=NOW)
+    assert seen_lens == [41]  # evaluated the NEWEST snapshot, not an older set
+    assert rows[0]["decision"] in ("keep", "cancel")  # decision made on the NEWEST bars
+
+
+@pytest.mark.parametrize("tf,minutes", _F2_PARAMS)
+def test_f2_unknown_identity_keeps(tmp_path, tf, minutes):
+    """An unknown latest-bar identity keeps; no cancel is possible."""
+    feed = _RecordingFeed(cancel_result=True)
+    eng = _mk_engine(tmp_path, mode="enforce", feed=feed)
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, outcome=_Sig("short"))
+    eng._strategies = [strat]
+    eng._bars = {f"USDJPY:{minutes}": [_bar(150.0, i + 1) for i in range(40)]}
+    eng._bar_cache_generation = None  # identity unknown to the engine
+    _, rows = _run_pass(eng, tmp_path, [_record(timeframe=tf)], now=NOW)
+    assert rows[0]["decision"] == "keep"
+    assert rows[0]["reason"] == "bar_identity_unknown"
+    assert feed._cancel_calls == []
+
+
+@pytest.mark.parametrize("tf,minutes", _F2_PARAMS)
+def test_f2_unchanged_identity_matching_signal_keeps(tmp_path, tf, minutes):
+    eng = _mk_engine(tmp_path, mode="dry")
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, outcome=_Sig("long"))
+    eng._strategies = [strat]
+    eng._bars = {f"USDJPY:{minutes}": [_bar(150.0, i + 1) for i in range(40)]}
+    gen_before = eng._bar_cache_generation
+    _, rows = _run_pass(eng, tmp_path, [_record(timeframe=tf)], now=NOW)
+    assert rows[0]["reason"] == "signal_valid"
+    assert eng._bar_cache_generation == gen_before  # identity unchanged
+
+
+@pytest.mark.parametrize("tf,minutes", _F2_PARAMS)
+def test_f2_unchanged_identity_no_signal_cancels(tmp_path, tf, minutes):
+    feed = _RecordingFeed(cancel_result=True)
+    eng = _mk_engine(tmp_path, mode="enforce", feed=feed)
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, outcome=_Sig("short"))
+    eng._strategies = [strat]
+    eng._bars = {f"USDJPY:{minutes}": [_bar(150.0, i + 1) for i in range(40)]}
+    _, rows = _run_pass(eng, tmp_path, [_record(timeframe=tf)], now=NOW)
+    assert rows[0]["decision"] == "cancel" and rows[0]["reason"] == "signal_invalid"
+    assert rows[0]["cancel_sent"] is True
+    assert feed._cancel_calls == ["oid-1"]
+
+
+@pytest.mark.parametrize("tf,minutes", _F2_PARAMS)
+def test_f2_copy_under_lock_not_during_evaluate(tmp_path, tf, minutes):
+    """The reader acquires the engine lock around the copy AND the identity
+    recheck, and the lock is NOT held while evaluate runs."""
+    lock = _RecordingLock()
+    acquisitions_at_evaluate = []
+
+    def spy(state):
+        acquisitions_at_evaluate.append(lock.held)
+        assert lock.held == 0, "engine lock is held during evaluate"
+        return None
+
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, record_calls=True)
+    strat.evaluate = spy
+    eng = _mk_engine(tmp_path, mode="dry")
+    eng._lock = lock
+    eng._bars = _LockedBars(lock, {f"USDJPY:{minutes}": [_bar(150.0, i + 1) for i in range(40)]})
+    eng._strategies = [strat]
+    _, rows = _run_pass(eng, tmp_path, [_record(timeframe=tf)], now=NOW)
+    assert rows[0]["reason"] == "signal_invalid"
+    # one critical section for the copy, one for the identity recheck
+    assert lock.acquisitions >= 2
+    assert acquisitions_at_evaluate == [0]
+
+
+def test_f2_writer_without_lock_is_detected():
+    """Both bar-cache writers acquire the engine lock themselves: a writer
+    invoked without the caller holding the lock is recorded and detected."""
+    import importlib
+
+    fte = importlib.import_module("forex_bot.adapters.ctrader.forward_test_engine")
+    lock = _RecordingLock()
+    eng = fte.ForwardTestEngine.__new__(fte.ForwardTestEngine)
+    eng._lock = lock
+    eng._bars = {}
+    eng._bar_cache_generation = 0
+    eng._config = types.SimpleNamespace(max_bars_per_symbol=500)
+    eng._health = types.SimpleNamespace(bars_built=0, ticks_received=7)
+    eng._last_bar_built_at = 0.0
+    eng._ticks_at_last_bar_built = 0
+    eng._store_bar("USDJPY:5", _bar(150.0))
+    assert lock.acquisitions == 1  # _store_bar took the lock ITSELF
+    assert eng._bar_cache_generation == 1
+    eng.preload_bars("USDJPY", 5, [_bar(151.0, i + 1) for i in range(10)])
+    assert lock.acquisitions == 2  # preload_bars took the lock ITSELF
+    assert eng._bar_cache_generation == 2
+    assert lock.held == 0
+
+
+def test_f2_blocked_evaluate_does_not_block_bar_write():
+    """Live-loop property: a hung evaluate cannot stall a bar write."""
+    deadline = threading.Event()
+    started = threading.Event()
+
+    def blocking(state):
+        started.set()
+        deadline.wait(timeout=30)
+        return None
+
+    import importlib
+
+    fte = importlib.import_module("forex_bot.adapters.ctrader.forward_test_engine")
+    eng = fte.ForwardTestEngine.__new__(fte.ForwardTestEngine)
+    eng._lock = threading.RLock()
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    eng._bar_cache_generation = 0
+    eng._config = types.SimpleNamespace(bar_period_minutes=5, max_bars_per_symbol=500)
+    eng._health = types.SimpleNamespace(bars_built=0, ticks_received=7)
+    eng._last_bar_built_at = 0.0
+    eng._ticks_at_last_bar_built = 0
+    eng._strategies = []
+    eng._strategy_families = {}
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, record_calls=True)
+    strat.evaluate = blocking
+    eng._strategies = [strat]
+    eng._strategy_families = {LABEL: "killzone_adx_grid_v5"}
+    rec = _record()
+    result = {}
+    t = threading.Thread(target=lambda: result.update(r=soc.signal_check(eng, rec)), daemon=True)
+    t.start()
+    assert started.wait(timeout=10)  # evaluate is running (lock free)
+    # a writer accepts a new bar while evaluate is blocked:
+    eng._store_bar("USDJPY:5", _bar(151.0))
+    assert eng._bar_cache_generation == 1  # the write went through
+    deadline.set()
+    t.join(timeout=35)
+    assert result["r"]["status"] == "bar_changed"  # the check saw the write and keeps
+
+
+# ── Rework R1 / F3: independent second-line guard coverage ──────────────
+
+
+def test_g2_flag_off_reads_no_registry_and_writes_no_row(tmp_path, monkeypatch):
+    """G2 (independent observable): with the flag off there is no registry
+    read and no checks row — not merely no thread object."""
+    import importlib
+
+    fte = importlib.import_module("forex_bot.adapters.ctrader.forward_test_engine")
+
+    class _InlineThread:
+        def __init__(self, target=None, name=None, daemon=None, **kw):
+            self.target = target
+
+        def start(self):
+            self.target()  # run synchronously: any started thread does its work
+
+    reads = {"n": 0}
+    real_list = soc.list_open_stale_records
+
+    def counting_list(path):
+        reads["n"] += 1
+        return real_list(path)
+
+    monkeypatch.setattr(soc, "list_open_stale_records", counting_list)
+    monkeypatch.setattr(fte.threading, "Thread", _InlineThread)
+    eng = fte.ForwardTestEngine.__new__(fte.ForwardTestEngine)
+    monkeypatch.setattr(type(eng), "_seconds_to_next_hour", staticmethod(lambda now=None: 0.01))
+    eng._config = types.SimpleNamespace(
+        stale_order_check_enabled=False,
+        stale_order_check_mode="dry",
+        ladder_state_path=str(tmp_path / "state" / "ladder.json"),
+    )
+    eng._stop_stale_order_check = threading.Event()
+    eng._stale_order_check_thread = None
+    _write_registry(tmp_path, [_record()])  # a record EXISTS and would be handled
+    eng._maybe_start_stale_order_check()  # flag off: must not read, must not row
+    assert reads["n"] == 0  # no registry file read
+    assert not (tmp_path / "state" / soc.CHECKS_FILENAME).exists()  # no row written
+    assert eng._stale_order_check_thread is None
+
+
+def test_g5_decoy_would_change_decision_but_check_still_cancels(tmp_path):
+    """G5 (independent observable): the forming-bar decoy WOULD flip the
+    decision to keep (it carries a matching signal), yet the decision
+    stays cancel — the decoy never influenced the outcome."""
+    feed = _RecordingFeed(cancel_result=True)
+    eng = _mk_engine(tmp_path, mode="enforce", feed=feed)
+    eng._current_bar = {"USDJPY:5": _bar(999.0)}  # decoy: signal-carrying forming bar
+
+    def decoy_signal(state):
+        if any(b.close == 999.0 for b in state.bars):
+            return _Sig("long")  # matches the record: would flip to signal_valid
+        return None
+
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14}, record_calls=True)
+    strat.evaluate = decoy_signal
+    eng._strategies = [strat]
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    _, rows = _run_pass(eng, tmp_path, [_record()], now=NOW)
+    assert rows[0]["decision"] == "cancel" and rows[0]["reason"] == "signal_invalid"
+    assert rows[0]["cancel_sent"] is True
+    assert feed._cancel_calls == ["oid-1"]
+
+
+def test_g6_next_cycle_still_runs_after_failed_cycle(tmp_path, monkeypatch):
+    """G6 (independent observable): the cycle AFTER a failed one runs and
+    produces its row — containment is observable in the loop's output."""
+    import importlib
+
+    fte = importlib.import_module("forex_bot.adapters.ctrader.forward_test_engine")
+    eng = fte.ForwardTestEngine.__new__(fte.ForwardTestEngine)
+    eng._stop_stale_order_check = threading.Event()
+    calls = {"n": 0}
+    marker = tmp_path / "second-cycle-row.txt"
+
+    def fake_pass(e, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("first cycle exploded")
+        marker.write_text("cycle-2 ran\n")
+        eng._stop_stale_order_check.set()
+        return 0
+
+    monkeypatch.setattr(soc, "run_stale_order_pass", fake_pass)
+    monkeypatch.setattr(
+        type(eng), "_seconds_to_next_hour", staticmethod(lambda now=None: 0.01)
+    )
+    eng._stale_order_check_loop()  # must not raise
+    assert calls["n"] == 2
+    assert marker.exists() and marker.read_text() == "cycle-2 ran\n"
