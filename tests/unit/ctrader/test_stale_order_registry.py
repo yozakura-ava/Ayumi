@@ -21,7 +21,6 @@ import types
 from pathlib import Path
 
 import pytest  # noqa: F401 — reserved for fixtures in child-card extensions
-
 from forex_bot.adapters.ctrader import stale_orders as so
 from forex_bot.adapters.ctrader.stale_orders import (
     REGISTRY_FILENAME,
