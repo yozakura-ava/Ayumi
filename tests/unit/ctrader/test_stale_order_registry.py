@@ -251,7 +251,7 @@ def test_g3_rehydrate_defect_returns_closed_record(tmp_path):
     result = rehydrate_stale_orders(engine, path=path)
     assert [r["client_order_id"] for r in result["open"]] == []
     unfiltered = [json.loads(line) for line in path.read_text().splitlines()
-                  if json.loads(l).get("type") != "close"]
+                  if json.loads(line).get("type") != "close"]
     assert [r["client_order_id"] for r in unfiltered] == ["done-1"]
 
 
