@@ -1116,6 +1116,21 @@ class ForwardTestEngine:
         self._build_components()
         self._wire_callbacks()
 
+        # Card 631e2c1f: rehydrate the stale-order registry on engine
+        # start. Read-only against the registry file; a truncated last
+        # line is skipped and logged; a failure never blocks start.
+        try:
+            from .stale_orders import rehydrate_stale_orders
+
+            rehydrated = rehydrate_stale_orders(self)
+            logger.info(
+                "stale-order registry rehydrated: %d open, %d closed",
+                len(rehydrated.get("open", [])),
+                len(rehydrated.get("closed", [])),
+            )
+        except Exception as exc:  # noqa: BLE001 — registry is best-effort
+            logger.warning("stale-order registry rehydrate failed: %s", exc)
+
         if self._config.clear_stuck_positions_on_start and self._paper_trader:
             cleared = self._paper_trader.clear_stuck_positions()
             logger.info("Cleared %d stuck position(s) on start", cleared)
@@ -4324,6 +4339,23 @@ class ForwardTestEngine:
 
         outcome = self._classify_live_order_outcome(order, signal, strategy_id)
 
+        # Card 631e2c1f: stale-order registry record for LIMIT placements.
+        # Runs AFTER the placement call has returned its result, inside its
+        # own try/except — a write failure is one warning line and can
+        # never change, delay or block an order.
+        try:
+            from .stale_orders import record_stale_order_for_placement
+
+            record_stale_order_for_placement(
+                self, order, signal, strategy_id, order_type
+            )
+        except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+            logger.warning(
+                "stale-order registry record failed (order %s): %s",
+                getattr(order, "order_id", ""),
+                exc,
+            )
+
         # If the order filled with inline SL/TP, no amend is needed — the
         # broker already has them. Still stash TP2/TP3 for ratcheting
         # (Task 1.5). If inline SL/TP were absent, fall through to the
@@ -5127,6 +5159,24 @@ class ForwardTestEngine:
             # position ID on order.positionId / position.positionId / deal.positionId.
             ctrader_position_id = None
             message = args[1] if len(args) > 1 else None
+            # Card 631e2c1f: stale-order registry closing record for the
+            # terminal state. Own try/except — a write failure is one
+            # warning line and can never touch the fill handling.
+            try:
+                from .stale_orders import close_stale_order
+
+                close_stale_order(
+                    self,
+                    cb_order_id or current_order_id or order_id,
+                    rv_status,
+                    message,
+                )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    cb_order_id or order_id,
+                    exc,
+                )
             if message is not None:
                 # Live IPC shape (card 79b6a92a secondary): args[1] is the
                 # broker feed's event DICT, not the proto object — its
