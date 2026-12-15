@@ -1092,13 +1092,18 @@ def test_g2_flag_off_reads_no_registry_and_writes_no_row(tmp_path, monkeypatch):
             self.target()  # run synchronously: any started thread does its work
 
     reads = {"n": 0}
-    real_list = soc.list_open_stale_records
 
-    def counting_list(path):
+    def fake_pass(e, **kw):
+        # stand-in for the real pass: it reads the registry and writes a row
         reads["n"] += 1
-        return real_list(path)
+        d = tmp_path / "state"
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / soc.CHECKS_FILENAME, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"reason": "leaked", "mode": "dry"}) + "\n")
+        e._stop_stale_order_check.set()  # bound the loop under any defect
+        return 1
 
-    monkeypatch.setattr(soc, "list_open_stale_records", counting_list)
+    monkeypatch.setattr(soc, "run_stale_order_pass", fake_pass)
     monkeypatch.setattr(fte.threading, "Thread", _InlineThread)
     eng = fte.ForwardTestEngine.__new__(fte.ForwardTestEngine)
     monkeypatch.setattr(type(eng), "_seconds_to_next_hour", staticmethod(lambda now=None: 0.01))
@@ -1111,7 +1116,7 @@ def test_g2_flag_off_reads_no_registry_and_writes_no_row(tmp_path, monkeypatch):
     eng._stale_order_check_thread = None
     _write_registry(tmp_path, [_record()])  # a record EXISTS and would be handled
     eng._maybe_start_stale_order_check()  # flag off: must not read, must not row
-    assert reads["n"] == 0  # no registry file read
+    assert reads["n"] == 0  # no registry read (no pass ran)
     assert not (tmp_path / "state" / soc.CHECKS_FILENAME).exists()  # no row written
     assert eng._stale_order_check_thread is None
 
