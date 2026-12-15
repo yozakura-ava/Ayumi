@@ -1116,6 +1116,21 @@ class ForwardTestEngine:
         self._build_components()
         self._wire_callbacks()
 
+        # Card 631e2c1f: rehydrate the stale-order registry on engine
+        # start. Read-only against the registry file; a truncated last
+        # line is skipped and logged; a failure never blocks start.
+        try:
+            from .stale_orders import rehydrate_stale_orders
+
+            rehydrated = rehydrate_stale_orders(self)
+            logger.info(
+                "stale-order registry rehydrated: %d open, %d closed",
+                len(rehydrated.get("open", [])),
+                len(rehydrated.get("closed", [])),
+            )
+        except Exception as exc:  # noqa: BLE001 — registry is best-effort
+            logger.warning("stale-order registry rehydrate failed: %s", exc)
+
         if self._config.clear_stuck_positions_on_start and self._paper_trader:
             cleared = self._paper_trader.clear_stuck_positions()
             logger.info("Cleared %d stuck position(s) on start", cleared)
@@ -4324,6 +4339,23 @@ class ForwardTestEngine:
 
         outcome = self._classify_live_order_outcome(order, signal, strategy_id)
 
+        # Card 631e2c1f: stale-order registry record for LIMIT placements.
+        # Runs AFTER the placement call has returned its result, inside its
+        # own try/except — a write failure is one warning line and can
+        # never change, delay or block an order.
+        try:
+            from .stale_orders import register_stale_order
+
+            register_stale_order(
+                self, order, signal, strategy_id, order_type, intent_id=intent_id
+            )
+        except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+            logger.warning(
+                "stale-order registry record failed (order %s): %s",
+                getattr(order, "order_id", ""),
+                exc,
+            )
+
         # If the order filled with inline SL/TP, no amend is needed — the
         # broker already has them. Still stash TP2/TP3 for ratcheting
         # (Task 1.5). If inline SL/TP were absent, fall through to the
@@ -4476,6 +4508,38 @@ class ForwardTestEngine:
                 volume_raw,
                 getattr(order, "order_id", ""),
             )
+            # Card 631e2c1f rework r1 (F3): immediate terminal verdict —
+            # close the registry record here (the late-callback seam only
+            # covers SENT/TIMEOUT). Own try/except: one warning line, and
+            # it can never alter what came before.
+            try:
+                from .stale_orders import maybe_close_stale_order
+
+                # Rework r2 (F2): close keys on the stable registry key
+                # held since placement; a missing key (no LIMIT record, or
+                # the record write failed) appends nothing — never falls
+                # back to the broker id.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk:
+                    # Rework r3 (F1): the module owns the key until the
+                    # close line is durable — the mapping is popped by the
+                    # on_durable callback after a successful append, so a
+                    # failed queued write leaves the retry reachable.
+                    maybe_close_stale_order(
+                        self,
+                        _rk,
+                        outcome.status,
+                        client_order_id=str(getattr(order, "order_id", "") or ""),
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    getattr(order, "order_id", ""),
+                    exc,
+                )
         elif outcome.status == LiveExecutionStatus.SENT:
             logger.info(
                 "Live order SENT (awaiting cTrader ack): %s %s order_id=%s",
@@ -4516,6 +4580,37 @@ class ForwardTestEngine:
                     signal.symbol,
                     _rej_signal_id,
                 )
+            # Card 631e2c1f rework r1 (F3): immediate terminal verdict —
+            # close the registry record here. Own try/except: one warning
+            # line, and it can never alter what came before.
+            try:
+                from .stale_orders import maybe_close_stale_order
+
+                # Rework r2 (F2): close keys on the stable registry key
+                # held since placement; a missing key (no LIMIT record, or
+                # the record write failed) appends nothing — never falls
+                # back to the broker id.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk:
+                    # Rework r3 (F1): the module owns the key until the
+                    # close line is durable — the mapping is popped by the
+                    # on_durable callback after a successful append, so a
+                    # failed queued write leaves the retry reachable.
+                    maybe_close_stale_order(
+                        self,
+                        _rk,
+                        outcome.status,
+                        client_order_id=str(getattr(order, "order_id", "") or ""),
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    getattr(order, "order_id", ""),
+                    exc,
+                )
         elif outcome.status == LiveExecutionStatus.TIMEOUT:
             logger.warning(
                 "Live order TIMEOUT: %s %s order_id=%s (no execution event in window)",
@@ -4539,6 +4634,37 @@ class ForwardTestEngine:
                 signal.symbol,
                 getattr(order, "order_id", ""),
             )
+            # Card 631e2c1f rework r1 (F3): NOT_CONNECTED — the order never
+            # reached the broker; close the record so child 2 does not see
+            # a false "still pending at the broker" row. Own try/except.
+            try:
+                from .stale_orders import maybe_close_stale_order
+
+                # Rework r2 (F2): close keys on the stable registry key
+                # held since placement; a missing key (no LIMIT record, or
+                # the record write failed) appends nothing — never falls
+                # back to the broker id.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk:
+                    # Rework r3 (F1): the module owns the key until the
+                    # close line is durable — the mapping is popped by the
+                    # on_durable callback after a successful append, so a
+                    # failed queued write leaves the retry reachable.
+                    maybe_close_stale_order(
+                        self,
+                        _rk,
+                        outcome.status,
+                        client_order_id=str(getattr(order, "order_id", "") or ""),
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    getattr(order, "order_id", ""),
+                    exc,
+                )
         elif outcome.status == LiveExecutionStatus.CANCELLED:
             logger.warning(
                 "Live order CANCELLED: %s %s order_id=%s",
@@ -4546,6 +4672,38 @@ class ForwardTestEngine:
                 signal.symbol,
                 getattr(order, "order_id", ""),
             )
+
+            # Card 631e2c1f rework r1 (F3): immediate terminal verdict —
+            # close the registry record here. Own try/except: one warning
+            # line, and it can never alter what came before.
+            try:
+                from .stale_orders import maybe_close_stale_order
+
+                # Rework r2 (F2): close keys on the stable registry key
+                # held since placement; a missing key (no LIMIT record, or
+                # the record write failed) appends nothing — never falls
+                # back to the broker id.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk:
+                    # Rework r3 (F1): the module owns the key until the
+                    # close line is durable — the mapping is popped by the
+                    # on_durable callback after a successful append, so a
+                    # failed queued write leaves the retry reachable.
+                    maybe_close_stale_order(
+                        self,
+                        _rk,
+                        outcome.status,
+                        client_order_id=str(getattr(order, "order_id", "") or ""),
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    getattr(order, "order_id", ""),
+                    exc,
+                )
 
         # Phase 0 signal-stats hook: record the open line for this signal.
         # CRITICAL: stats recording must NEVER crash the execution path.
@@ -5127,6 +5285,37 @@ class ForwardTestEngine:
             # position ID on order.positionId / position.positionId / deal.positionId.
             ctrader_position_id = None
             message = args[1] if len(args) > 1 else None
+            # Card 631e2c1f: stale-order registry closing record for the
+            # terminal state. Own try/except — a write failure is one
+            # warning line and can never touch the fill handling.
+            try:
+                from .stale_orders import close_stale_order
+
+                # Rework r2 (F2): close keys on the stable registry key;
+                # the broker-id fallback is kept only for this closure's
+                # own matching logic, never as the registry close key.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk:
+                    # Rework r3 (F1): durable-time pop via on_durable; a
+                    # failed queued write leaves the mapping intact.
+                    close_stale_order(
+                        self,
+                        _rk,
+                        rv_status,
+                        message,
+                        client_order_id=cb_order_id
+                        or current_order_id
+                        or order_id,
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    cb_order_id or order_id,
+                    exc,
+                )
             if message is not None:
                 # Live IPC shape (card 79b6a92a secondary): args[1] is the
                 # broker feed's event DICT, not the proto object — its
