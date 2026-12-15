@@ -851,7 +851,7 @@ def test_f1_blocked_evaluate_does_not_delay_over_24h_cancel(tmp_path):
         if over_row is not None and feed._cancel_calls:
             break
         time.sleep(0.05)
-    assert started.is_set()  # the blocking evaluate is (still) running
+    assert started.wait(timeout=10)  # the blocking evaluate is (still) running
     assert over_row is not None and over_row["reason"] == "over_24h"
     assert over_row["decision"] == "cancel" and over_row["cancel_sent"] is True
     assert feed._cancel_calls == ["oid-24"]
@@ -1146,7 +1146,15 @@ def test_g5_decoy_would_change_decision_but_check_still_cancels(tmp_path):
 
 def test_g6_next_cycle_still_runs_after_failed_cycle(tmp_path, monkeypatch):
     """G6 (independent observable): the cycle AFTER a failed one runs and
-    produces its row — containment is observable in the loop's output."""
+    produces its row — containment is observable in the loop's output.
+
+    Rework R2/F3: THIS test contains the first cycle's exception ITSELF
+    (catching at the call site), so the named test's escaped-exception
+    observable is unavailable to it: under the try/except containment
+    defect the ONLY thing that can fail here is the absent second-cycle
+    marker. With the clean implementation the loop survives cycle 1 and
+    cycle 2 writes its marker.
+    """
     import importlib
 
     fte = importlib.import_module("forex_bot.adapters.ctrader.forward_test_engine")
@@ -1167,6 +1175,364 @@ def test_g6_next_cycle_still_runs_after_failed_cycle(tmp_path, monkeypatch):
     monkeypatch.setattr(
         type(eng), "_seconds_to_next_hour", staticmethod(lambda now=None: 0.01)
     )
-    eng._stale_order_check_loop()  # must not raise
+    # Rework R2/F3: contain the first cycle's exception HERE so this test
+    # fails for its OWN reason (the missing second-cycle marker), never by
+    # sharing the named test's escaped-exception observable.
+    try:
+        eng._stale_order_check_loop()  # must not raise (clean impl)
+    except RuntimeError as first_cycle:
+        # Containment defect present: the loop died on cycle 1. Swallow it;
+        # the assertions below must now fail on the SECOND-CYCLE observable.
+        del first_cycle
     assert calls["n"] == 2
     assert marker.exists() and marker.read_text() == "cycle-2 ran\n"
+
+
+# ── Rework R2 / F1: real elapsed age, never a truncated integer ─────────
+
+
+class _CountingBars(dict):
+    """Bar cache whose ``get`` is recorded (F1: zero reads for over-24h)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.gets = 0
+
+    def get(self, key, default=None):
+        self.gets += 1
+        return super().get(key, default)
+
+
+def test_f1_fractional_ages_decide_from_real_seconds(tmp_path):
+    """F1: one age classifier on REAL seconds decides eligibility AND the
+    table. >86400.0 s (whatever the fraction) → over_24h with ZERO
+    evaluate calls and ZERO bar-cache reads; 3600.0 and 86400.0 exactly
+    stay inside the signal-check interval; 3599.999 is under_1h."""
+    cases = [
+        (3599.999, 0, "under_1h"),
+        (3600.0, 1, "signal_valid"),
+        (86399.999, 1, "signal_valid"),
+        (86400.0, 1, "signal_valid"),
+        (86400.001, 0, "over_24h"),
+        (86400.5, 0, "over_24h"),
+    ]
+    for mode in ("dry", "enforce"):
+        for seconds, expected_evals, expected_reason in cases:
+            strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14},
+                              outcome=_Sig("long"))
+            eng = _mk_engine(tmp_path, mode=mode)
+            eng._strategies = [strat]
+            bars = _CountingBars(
+                {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+            )
+            eng._bars = bars
+            rec = _record(
+                registry_key=f"k-{mode}-{seconds}",
+                client_order_id=f"oid-{mode}-{seconds}",
+                placed_at=(NOW - timedelta(seconds=seconds)).isoformat(),
+            )
+            _, rows = _run_pass(eng, tmp_path, [rec], now=NOW)
+            assert len(rows) == 1, (mode, seconds)
+            assert rows[0]["reason"] == expected_reason, (mode, seconds, rows)
+            assert len(strat.calls) == expected_evals, (mode, seconds, strat.calls)
+            assert bars.gets == (1 if expected_evals else 0), (mode, seconds, bars.gets)
+
+
+def test_f1_pass_ordering_sends_over_24h_first(tmp_path):
+    """F1 (via _is_over_24h on the same classifier): a fraction over 24 h
+    is ordered FIRST and never reaches the strategy."""
+    overdue_frac = _record(
+        registry_key="k-over", client_order_id="oid-over",
+        placed_at=(NOW - timedelta(seconds=86400.5)).isoformat(),
+    )
+    eligible = _record(
+        registry_key="k-elig", client_order_id="oid-elig",
+        placed_at=(NOW - timedelta(seconds=86400.0)).isoformat(),
+    )
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14},
+                      outcome=_Sig("long"))
+    eng = _mk_engine(tmp_path, mode="dry")
+    eng._strategies = [strat]
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    assert soc._is_over_24h(overdue_frac, NOW) is True
+    assert soc._is_over_24h(eligible, NOW) is False
+    _, rows = _run_pass(eng, tmp_path, [eligible, overdue_frac], now=NOW)
+    assert [r["registry_key"] for r in rows] == ["k-over", "k-elig"]
+    assert rows[0]["reason"] == "over_24h"
+    assert rows[1]["reason"] == "signal_valid"
+
+
+# ── Rework R2 / F2: evaluate never runs under the engine lock ───────────
+
+
+def _r2_engine(tmp_path, mode="dry", timeout=0.3, **kw):
+    """Fake engine carrying the REAL ownership tracker lock + the worker
+    timeout field, exactly what signal_check reads."""
+    from forex_bot.adapters.ctrader.forward_test_engine import _OwnedRLock
+
+    eng = _mk_engine(tmp_path, mode=mode, **kw)
+    eng._lock = _OwnedRLock()
+    eng._config.stale_order_evaluate_timeout = timeout
+    return eng
+
+
+def test_owned_rlock_records_and_clears_ownership():
+    """F2 tracker: ownership recorded on the outermost acquire, survives
+    nested acquires, cleared on the outermost release; another thread
+    never sees ownership while the first holds it."""
+    from forex_bot.adapters.ctrader.forward_test_engine import _OwnedRLock
+
+    lock = _OwnedRLock()
+    other_saw = {}
+
+    with lock:  # outermost
+        assert lock.is_owned_by_current_thread() is True
+        with lock:  # nested by the same thread
+            assert lock.is_owned_by_current_thread() is True
+        assert lock.is_owned_by_current_thread() is True  # still owned
+
+        def other():
+            other_saw["owned"] = lock.is_owned_by_current_thread()
+
+        t = threading.Thread(target=other)
+        t.start()
+        t.join(timeout=5)
+        assert other_saw["owned"] is False
+    assert lock.is_owned_by_current_thread() is False  # cleared
+    # re-acquirable and re-tracked after the outermost release
+    with lock:
+        assert lock.is_owned_by_current_thread() is True
+
+
+def test_owned_rlock_blocks_other_threads_like_an_rlock():
+    from forex_bot.adapters.ctrader.forward_test_engine import _OwnedRLock
+
+    lock = _OwnedRLock()
+    acquired = {}
+    release = threading.Event()
+    ready = threading.Event()
+
+    def blocker():
+        with lock:
+            ready.set()
+            release.wait(timeout=10)
+
+    t = threading.Thread(target=blocker, daemon=True)
+    t.start()
+    assert ready.wait(timeout=10)  # the other thread owns the lock now
+
+    def try_acquire():
+        acquired["got"] = lock.acquire(blocking=True, timeout=0.2)
+        if acquired["got"]:
+            lock.release()
+
+    t2 = threading.Thread(target=try_acquire)
+    t2.start()
+    t2.join(timeout=10)
+    assert acquired["got"] is False  # blocked while owned: RLock semantics
+    release.set()
+    t.join(timeout=10)
+
+
+def test_f2_lock_owner_gets_keep_without_evaluation(tmp_path):
+    """F2: signal_check called from INSIDE `with engine._lock:` on a test
+    thread → evaluate called ZERO times, status is the ownership keep."""
+    eng = _r2_engine(tmp_path)
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14},
+                      outcome=_Sig("long"), record_calls=True)
+    eng._strategies = [strat]
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    result = {}
+
+    def inside():
+        with eng._lock:
+            result["r"] = soc.signal_check(eng, _record())
+
+    t = threading.Thread(target=inside)
+    t.start()
+    t.join(timeout=10)
+    assert not t.is_alive()
+    assert result["r"]["status"] == "lock_owned"
+    assert strat.calls == []  # evaluate never ran for that record
+
+
+def test_f2_pass_thread_evaluates_off_lock_on_the_shared_worker(tmp_path):
+    """F2 production path: on the pass thread evaluate RUNS, the strategy
+    records is_owned_by_current_thread() == False, and it executes on the
+    ONE shared worker thread — never on the pass thread, never owned."""
+    eng = _r2_engine(tmp_path)
+    observed = {}
+
+    def recording_evaluate(state):
+        observed["owned"] = eng._lock.is_owned_by_current_thread()
+        observed["thread"] = threading.current_thread().name
+        return _Sig("long")
+
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14},
+                      record_calls=True)
+    strat.evaluate = recording_evaluate
+    eng._strategies = [strat]
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    _, rows = _run_pass(eng, tmp_path, [_record()], now=NOW)
+    assert rows[0]["reason"] == "signal_valid"
+    assert observed["owned"] is False
+    assert observed["thread"] == soc.StrategyEvaluateWorker.THREAD_NAME
+
+
+def test_f2_blocked_evaluate_cannot_block_bar_path_or_next_record(tmp_path):
+    """F2: with evaluate blocked on the worker — (a) the REAL engine
+    _store_bar completes on another thread; (b) a second record in the
+    same pass gets the irrevocable busy keep WITHOUT waiting for the
+    bound; (c) after the timeout the record is an irrevocable keep; (d) a
+    LATE result cannot commit: no row, no journal line, no state change;
+    the abandoned cell is discarded."""
+    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine, _OwnedRLock
+
+    eng = _r2_engine(tmp_path, mode="dry", timeout=0.3)
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocking_evaluate(state):
+        started.set()
+        release.wait(timeout=30)
+
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14},
+                      record_calls=True)
+    strat.evaluate = blocking_evaluate
+    eng._strategies = [strat]
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    rec1 = _record(registry_key="k-1", client_order_id="oid-1")
+    rec2 = _record(registry_key="k-2", client_order_id="oid-2")
+    handled, rows = _run_pass(eng, tmp_path, [rec1, rec2], now=NOW)
+    assert started.wait(timeout=10)  # evaluate is running on the worker
+    assert handled == 2
+    assert rows[0]["reason"] == "evaluate_timeout"  # (c) irrevocable keep
+    assert rows[1]["reason"] == "evaluate_busy"  # (b) no wait for the bound
+
+    # (a) the REAL _store_bar, on another thread, while evaluate is blocked
+    def _integrity(bar):
+        # run the REAL integrity gate (it reads only the bar)
+        ForwardTestEngine._assert_bar_integrity(object.__new__(ForwardTestEngine), bar)
+
+    writer_engine = types.SimpleNamespace(
+        _assert_bar_integrity=_integrity,
+        _lock=eng._lock,
+        _bars=eng._bars,
+        _bar_cache_generation=0,
+        _health=types.SimpleNamespace(bars_built=0, ticks_received=0),
+        _config=types.SimpleNamespace(max_bars_per_symbol=500),
+        _last_bar_built_at=0.0,
+        _ticks_at_last_bar_built=0,
+    )
+    wrote = {}
+
+    def writer():
+        ForwardTestEngine._store_bar(writer_engine, "USDJPY:5", _bar(151.0))
+        wrote["gen"] = writer_engine._bar_cache_generation
+
+    t = threading.Thread(target=writer)
+    t0 = time.monotonic()
+    t.start()
+    t.join(timeout=10)
+    assert not t.is_alive(), "_store_bar was blocked by a stuck evaluator"
+    assert time.monotonic() - t0 < 5
+    assert wrote["gen"] == 1  # the write went through
+
+    # (d) release the blocked evaluate AFTER the timeout: late result must
+    # commit nothing — no new row, no journal line, no further generation bump.
+    checks_path = tmp_path / "state" / soc.CHECKS_FILENAME
+    lines_before = len(checks_path.read_text().splitlines())
+    release.set()
+    time.sleep(0.5)  # give the worker time to produce its late result
+    assert len(checks_path.read_text().splitlines()) == lines_before == 2
+    assert len(rows) == 2  # rows captured before release stay the verdict
+    assert writer_engine._bar_cache_generation == 1  # no engine state change
+
+
+def test_f2_worker_thread_does_not_accumulate(tmp_path):
+    """F2: after three timed-out records the engine holds at most ONE live
+    worker thread — never one thread per record."""
+    eng = _r2_engine(tmp_path, timeout=0.2)
+    release = threading.Event()
+    calls = {"n": 0}
+
+    def blocking_evaluate(state):
+        calls["n"] += 1
+        release.wait(timeout=30)
+        release.clear()
+        return None
+
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14},
+                      record_calls=True)
+    strat.evaluate = blocking_evaluate
+    eng._strategies = [strat]
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    records = [
+        _record(registry_key=f"k-{i}", client_order_id=f"oid-{i}")
+        for i in range(3)
+    ]
+    first_thread = None
+    for _ in range(3):
+        _run_pass(eng, tmp_path, records, now=NOW)
+        release.set()
+        time.sleep(0.3)  # let the worker finish and release the slot
+        release.clear()
+        worker = eng._stale_evaluate_worker
+        assert worker is not None and worker.live_thread_count() == 1
+        if first_thread is None:
+            first_thread = worker._thread
+        assert worker._thread is first_thread  # the SAME one thread reused
+    assert calls["n"] == 3
+
+
+def test_f2_stop_returns_with_blocked_evaluator():
+    """F2: worker.stop() ends the worker without blocking on a hung
+    evaluator (bounded join; daemon thread)."""
+    release = threading.Event()
+    started = threading.Event()
+    worker = soc.StrategyEvaluateWorker()
+
+    def hung():
+        started.set()
+        release.wait(timeout=60)
+
+    status, _ = worker.submit(hung, timeout=10.0)
+    assert status == "timeout"  # evaluator still blocked at the bound
+    assert started.wait(timeout=10)
+    assert worker.submit(hung, timeout=0.2)[0] == "busy"  # slot still taken
+    t0 = time.monotonic()
+    worker.stop(join_timeout=0.5)
+    assert time.monotonic() - t0 < 5  # bounded even with a hung evaluator
+    release.set()
+
+
+def test_f2_stop_is_bounded_with_a_truly_blocked_evaluate(tmp_path):
+    """F2 (engine path): _stop_stale_order_check_thread returns within its
+    bound while an evaluate is still blocked on the worker."""
+    eng = _r2_engine(tmp_path, timeout=0.2)
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocking(state):
+        started.set()
+        release.wait(timeout=60)
+
+    strat = _Strategy(attrs={"breakout_lookback": 8, "adx_period": 14},
+                      record_calls=True)
+    strat.evaluate = blocking
+    eng._strategies = [strat]
+    eng._bars = {"USDJPY:5": [_bar(150.0, i + 1) for i in range(40)]}
+    _, rows = _run_pass(eng, tmp_path, [_record()], now=NOW)
+    assert rows[0]["reason"] == "evaluate_timeout"
+    assert started.wait(timeout=10)  # evaluator still blocked on the worker
+    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine
+
+    try:
+        eng._stop_stale_order_check = threading.Event()
+        eng._stale_order_check_thread = None
+        t0 = time.monotonic()
+        ForwardTestEngine._stop_stale_order_check_thread(eng)
+        assert time.monotonic() - t0 < 10  # bounded by the worker's join
+        assert eng._stale_evaluate_worker is None  # worker released
+    finally:
+        release.set()
