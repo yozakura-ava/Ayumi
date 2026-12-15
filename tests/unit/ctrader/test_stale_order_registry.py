@@ -118,7 +118,7 @@ def test_append_only_multiple_limit_placements(tmp_path):
     assert _record(tmp_path, order=_FakeOrder(order_id="cid-1")) is True
     assert _record(tmp_path, order=_FakeOrder(order_id="cid-2")) is True
     lines = (tmp_path / REGISTRY_FILENAME).read_text().splitlines()
-    assert [json.loads(l)["client_order_id"] for l in lines] == ["cid-1", "cid-2"]
+    assert [json.loads(line)["client_order_id"] for line in lines] == ["cid-1", "cid-2"]
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +197,7 @@ def test_g2_engine_call_site_guard_is_warning_only(tmp_path, monkeypatch):
             stale_orders.record_stale_order_for_placement(
                 None, None, None, "", LIMIT, path=guard_path
             )
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 — the guard under test swallows and continues
             pass  # engine call site: one warning line, path continues
     finally:
         monkeypatch.undo()
