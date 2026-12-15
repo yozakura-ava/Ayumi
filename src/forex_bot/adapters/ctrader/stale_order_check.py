@@ -94,3 +94,95 @@ def decide_stale_order(
     if base[0] == "cancel" and cancel_ok is False:
         return ("leave", "cancel_unconfirmed")  # row 12
     return base
+
+
+# ── Family minimum bars (the named danger, settled) ─────────────────────
+# Each minimum is a pure function of the strategy's OWN parameters,
+# mirroring the strategy's bar-count guard verbatim:
+#   killzone_adx_grid_v5     strategies_confluence.py:65   len < max(breakout_lookback, adx_period*2+2) + 2
+#   donchian_rsi_grid_v5     strategies_confluence.py:115  len < donchian_period + rsi_period + 3
+#   donchian_rsi_htf_grid_v7 strategies_htf.py:129-133     len < max(donchian+rsi+3, (60//tf_minutes)*(htf_ema_period+2))
+# ``evaluate`` returns None BOTH below these counts and on a genuine
+# no-signal evaluation, so the check decides ``bars_unavailable`` from
+# this explicit minimum BEFORE calling evaluate — a cold engine with
+# short bars never cancels on an untrusted None.
+
+
+def _killzone_adx_minimum(strategy: Any, tf_minutes: int) -> int:
+    return max(strategy.breakout_lookback, strategy.adx_period * 2 + 2) + 2
+
+
+def _donchian_rsi_minimum(strategy: Any, tf_minutes: int) -> int:
+    return strategy.donchian_period + strategy.rsi_period + 3
+
+
+def _donchian_rsi_htf_minimum(strategy: Any, tf_minutes: int) -> int:
+    return max(
+        strategy.donchian_period + strategy.rsi_period + 3,
+        (60 // max(1, int(tf_minutes))) * (strategy.htf_ema_period + 2),
+    )
+
+
+SUPPORTED_FAMILIES: dict[str, Any] = {
+    "killzone_adx_grid_v5": _killzone_adx_minimum,
+    "donchian_rsi_grid_v5": _donchian_rsi_minimum,
+    "donchian_rsi_htf_grid_v7": _donchian_rsi_htf_minimum,
+}
+
+
+def family_minimum(family: str, strategy: Any, tf_minutes: int) -> Optional[int]:
+    """The family's own minimum bar count, or None when unsupported."""
+    fn = SUPPORTED_FAMILIES.get(str(family or ""))
+    if fn is None:
+        return None
+    return int(fn(strategy, tf_minutes))
+
+
+def _tf_minutes_from_record(record: dict, engine: Any) -> int:
+    text = str(record.get("timeframe") or "").upper()
+    if text.startswith("M") and text[1:].isdigit():
+        return int(text[1:])
+    return int(getattr(getattr(engine, "_config", None), "bar_period_minutes", 5) or 5)
+
+
+def signal_check(engine: Any, record: dict) -> Optional[dict]:
+    """Re-run the order's own strategy entry condition on CLOSED bars.
+
+    Returns None when the strategy label is unknown to the engine or the
+    family is not one of the three supported (row 7); otherwise
+    ``{"status": ..., "signal": ..., "symbol_matched": ...}``. The forming
+    bar is never read (only ``engine._bars``); the limit price is never
+    compared.
+    """
+    label = str(record.get("strategy_id") or "")
+    strategy = None
+    for candidate in getattr(engine, "_strategies", []) or []:
+        if candidate.name == label:
+            strategy = candidate
+            break
+    families = getattr(engine, "_strategy_families", {}) or {}
+    family = families.get(label)
+    if strategy is None or family not in SUPPORTED_FAMILIES:
+        return None
+    symbol = str(record.get("symbol") or "").upper().replace("/", "")
+    tf_minutes = _tf_minutes_from_record(record, engine)
+    bars_all = (getattr(engine, "_bars", {}) or {}).get(f"{symbol}:{tf_minutes}") or []
+    bars = list(bars_all)  # snapshot of CLOSED bars only
+    try:
+        minimum = int(SUPPORTED_FAMILIES[family](strategy, tf_minutes))
+    except Exception as exc:  # noqa: BLE001 — a bad minimum is a check error, never a cancel
+        return {"status": "error", "error": str(exc), "signal": None, "symbol_matched": False}
+    if len(bars) < minimum:
+        return {"status": "bars_unavailable", "signal": None, "symbol_matched": False}
+    from backtest.types import MarketState, SessionType, determine_session
+
+    latest = bars[-1] if bars else None
+    session = determine_session(latest.time) if latest else SessionType.OUTSIDE
+    state = MarketState(bars=bars, current_session=session)
+    try:
+        signal = strategy.evaluate(state)
+    except Exception as exc:  # noqa: BLE001 — row 9: keep with check_error
+        return {"status": "error", "error": str(exc), "signal": None, "symbol_matched": False}
+    declared = {str(s).upper().replace("/", "") for s in (getattr(strategy, "symbols", None) or [])}
+    symbol_matched = symbol in declared if declared else False
+    return {"status": "ok", "signal": signal, "symbol_matched": symbol_matched}
