@@ -218,7 +218,7 @@ def test_close_records_carry_reason(tmp_path):
     assert close_stale_order(engine, "cid-other", types.SimpleNamespace(name="CANCELLED"),
                              path=path) is True
     lines = path.read_text().splitlines()
-    closes = [json.loads(l) for l in lines if json.loads(l)["type"] == "close"]
+    closes = [json.loads(line) for line in lines if json.loads(line)["type"] == "close"]
     assert [c["reason"] for c in closes] == ["filled", "cancelled"]
     assert all(c["closed_at"] for c in closes)
 
@@ -250,7 +250,7 @@ def test_g3_rehydrate_defect_returns_closed_record(tmp_path):
                       path=path)
     result = rehydrate_stale_orders(engine, path=path)
     assert [r["client_order_id"] for r in result["open"]] == []
-    unfiltered = [json.loads(l) for l in path.read_text().splitlines()
+    unfiltered = [json.loads(line) for line in path.read_text().splitlines()
                   if json.loads(l).get("type") != "close"]
     assert [r["client_order_id"] for r in unfiltered] == ["done-1"]
 
