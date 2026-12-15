@@ -88,6 +88,14 @@ def decide_stale_order(
             return ("keep", "bars_unavailable")  # row 8
         if status == "error":
             return ("keep", "check_error")  # row 9
+        if status == "bar_changed":
+            # rework F2: a bar-cache write landed during the check; the
+            # snapshot may be stale relative to the engine — never cancel.
+            return ("keep", "bar_changed")
+        if status == "bar_identity_unknown":
+            # rework F2: the engine's latest-bar identity is unknown —
+            # the equality proof cannot be made, so keep.
+            return ("keep", "bar_identity_unknown")
         signal = check.get("signal")
         symbol_matched = bool(check.get("symbol_matched"))
         direction_matches = _norm_direction(
@@ -154,6 +162,34 @@ def _tf_minutes_from_record(record: dict, engine: Any) -> int:
     return int(getattr(getattr(engine, "_config", None), "bar_period_minutes", 5) or 5)
 
 
+def _capture_bars_and_identity(engine: Any, key: str) -> tuple[list, Any]:
+    """Rework F2: an immutable copy of the closed bars for ``key`` AND the
+    engine's bar-cache generation, captured in ONE critical section under
+    the engine's lock. The lock is never held by the caller afterwards:
+    the bounded copy (at most ``max_bars_per_symbol`` bars) is the only
+    work inside it, so a slow or hung ``evaluate`` cannot stall the live
+    loop."""
+    lock = getattr(engine, "_lock", None)
+    store = getattr(engine, "_bars", {}) or {}
+    if lock is not None:
+        with lock:
+            bars = list(store.get(key) or [])
+            generation = getattr(engine, "_bar_cache_generation", None)
+    else:
+        bars = list(store.get(key) or [])
+        generation = getattr(engine, "_bar_cache_generation", None)
+    return bars, generation
+
+
+def _read_identity(engine: Any) -> Any:
+    """Re-read the engine's latest closed-bar identity under the same lock."""
+    lock = getattr(engine, "_lock", None)
+    if lock is not None:
+        with lock:
+            return getattr(engine, "_bar_cache_generation", None)
+    return getattr(engine, "_bar_cache_generation", None)
+
+
 def signal_check(engine: Any, record: dict) -> Optional[dict]:
     """Re-run the order's own strategy entry condition on CLOSED bars.
 
@@ -162,6 +198,13 @@ def signal_check(engine: Any, record: dict) -> Optional[dict]:
     ``{"status": ..., "signal": ..., "symbol_matched": ...}``. The forming
     bar is never read (only ``engine._bars``); the limit price is never
     compared.
+
+    Rework F2: the snapshot and the engine's bar-cache generation are
+    captured atomically under the engine's lock; ``evaluate`` runs with
+    the lock released; the identity is re-read under the lock afterwards.
+    An unknown identity or any accepted cache write between capture and
+    recheck yields a keep (``bar_changed`` / ``bar_identity_unknown``) —
+    a cancel requires captured == latest.
     """
     label = str(record.get("strategy_id") or "")
     strategy = None
@@ -175,8 +218,7 @@ def signal_check(engine: Any, record: dict) -> Optional[dict]:
         return None
     symbol = str(record.get("symbol") or "").upper().replace("/", "")
     tf_minutes = _tf_minutes_from_record(record, engine)
-    bars_all = (getattr(engine, "_bars", {}) or {}).get(f"{symbol}:{tf_minutes}") or []
-    bars = list(bars_all)  # snapshot of CLOSED bars only
+    bars, captured = _capture_bars_and_identity(engine, f"{symbol}:{tf_minutes}")
     try:
         minimum = int(SUPPORTED_FAMILIES[family](strategy, tf_minutes))
     except Exception as exc:  # noqa: BLE001 — a bad minimum is a check error, never a cancel
@@ -194,18 +236,43 @@ def signal_check(engine: Any, record: dict) -> Optional[dict]:
         else bt_types.SessionType.OUTSIDE
     )
     state = bt_types.MarketState(bars=bars, current_session=session)
+    declared = {str(s).upper().replace("/", "") for s in (getattr(strategy, "symbols", None) or [])}
+    symbol_matched = symbol in declared if declared else False
     try:
+        # The lock is NOT held here: a slow or hung evaluate must never
+        # stall the engine's live loop (rework F2).
         signal = strategy.evaluate(state)
     except Exception as exc:  # noqa: BLE001 — row 9: keep with check_error
         return {"status": "error", "error": str(exc), "signal": None, "symbol_matched": False}
-    declared = {str(s).upper().replace("/", "") for s in (getattr(strategy, "symbols", None) or [])}
-    symbol_matched = symbol in declared if declared else False
+    identity = _read_identity(engine)
+    if captured is None or identity is None:
+        return {
+            "status": "bar_identity_unknown",
+            "signal": None,
+            "symbol_matched": symbol_matched,
+        }
+    if identity != captured:
+        # A cache write (any writer) landed during the check: the result
+        # may have been computed on a stale snapshot — fail closed to keep.
+        return {
+            "status": "bar_changed",
+            "signal": None,
+            "symbol_matched": symbol_matched,
+        }
     return {"status": "ok", "signal": signal, "symbol_matched": symbol_matched}
 
 
 # ── The hourly pass (M4) ────────────────────────────────────────────────
 
 logger = logging.getLogger("ayumi.forward_test")
+
+
+def _is_over_24h(record: dict, now: datetime) -> bool:
+    placed = _parse_ts(record.get("placed_at"))
+    if placed is None:
+        return False
+    return (now - placed).total_seconds() > OVER_24H_SECONDS
+
 
 CHECKS_FILENAME = "stale_order_checks.jsonl"
 
@@ -234,7 +301,19 @@ def _handle_one(engine: Any, record: dict, mode: str, now: datetime, path: Path)
     }
     placed = _parse_ts(facts["placed_at"])
     age_seconds = int((now - placed).total_seconds()) if placed is not None else None
-    check = signal_check(engine, record)
+    # Rework F1: precedence BEFORE strategy work. Rows 1–6 and the
+    # over-24-hour pair are decided with NO strategy evaluation and no
+    # bar-cache read; signal_check runs only for a record with a broker
+    # id, aged 3600–86400 s inclusive. An over-24-hour cancel therefore
+    # never depends on any strategy's evaluate finishing.
+    eligible = (
+        placed is not None
+        and age_seconds is not None
+        and UNDER_1H_SECONDS <= age_seconds <= OVER_24H_SECONDS
+        and record is not None
+        and bool(str(record.get("client_order_id") or "").strip())
+    )
+    check = signal_check(engine, record) if eligible else None
     decision, reason = decide_stale_order(now, facts, record, check=check)
 
     cancel_sent: Optional[bool] = None
@@ -304,8 +383,12 @@ def run_stale_order_pass(engine: Any, *, now: Optional[datetime] = None) -> int:
         return 0
     if not records:
         return 0
+    # Rework F1: over-24-hour records go first, so a slow or hung
+    # ``evaluate`` on an eligible record can never delay their cancel.
+    overdue = [r for r in records if _is_over_24h(r, now)]
+    rest = [r for r in records if not _is_over_24h(r, now)]
     handled = 0
-    for record in records:
+    for record in overdue + rest:
         try:
             _handle_one(engine, record, mode, now, path)
             handled += 1

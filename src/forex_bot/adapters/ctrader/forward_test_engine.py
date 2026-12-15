@@ -757,6 +757,12 @@ class ForwardTestEngine:
                     )
 
         self._bars: dict[str, list[Bar]] = {}  # key = _bar_key(symbol, period_minutes)
+        # Card a41fe19f rework F2: non-repeating identity of the bar cache.
+        # Bumped under ``self._lock`` on EVERY accepted cache write (live
+        # ``_store_bar`` and ``preload_bars``); readers capture it in the
+        # same critical section as their snapshot so a stale snapshot can
+        # never produce a stale-order cancel.
+        self._bar_cache_generation = 0
         self._current_bar: dict[str, Optional[Bar]] = {}  # same key scheme
         self._paper_trader: Optional[PaperTrader] = None
         self._position_monitor: Optional[PositionMonitor] = None
@@ -3834,21 +3840,25 @@ class ForwardTestEngine:
 
     def _store_bar(self, key: str, bar: Bar):
         self._assert_bar_integrity(bar)
-        if key not in self._bars:
-            self._bars[key] = []
-        self._bars[key].append(bar)
-        self._health.bars_built += 1
-        # Card dcc7817d (3/3): Update the bars-static watchdog timestamp
-        # under the same lock the bars_built counter lives under. Paired
-        # with ``_ticks_at_last_bar_built`` this is what the health
-        # monitor uses to detect "ticks-flow-but-bars-static ≥20 min"
-        # (M15 boundary safe per Satsuki correction). The lock keeps the
-        # pair consistent against concurrent ``_on_tick`` updates.
+        # Card a41fe19f rework F2: the bar cache is guarded by ``self._lock``
+        # for EVERY writer, not only the readers. The generation bump and
+        # the bound trim share the critical section with the append.
         with self._lock:
+            if key not in self._bars:
+                self._bars[key] = []
+            self._bars[key].append(bar)
+            self._health.bars_built += 1
+            self._bar_cache_generation += 1
+            # Card dcc7817d (3/3): Update the bars-static watchdog timestamp
+            # under the same lock the bars_built counter lives under. Paired
+            # with ``_ticks_at_last_bar_built`` this is what the health
+            # monitor uses to detect "ticks-flow-but-bars-static ≥20 min"
+            # (M15 boundary safe per Satsuki correction). The lock keeps the
+            # pair consistent against concurrent ``_on_tick`` updates.
             self._last_bar_built_at = time.monotonic()
             self._ticks_at_last_bar_built = self._health.ticks_received
-        if len(self._bars[key]) > self._config.max_bars_per_symbol:
-            self._bars[key] = self._bars[key][-self._config.max_bars_per_symbol :]
+            if len(self._bars[key]) > self._config.max_bars_per_symbol:
+                self._bars[key] = self._bars[key][-self._config.max_bars_per_symbol :]
 
     def _finalize_and_store_bar(self, key: str) -> Optional[Bar]:
         finalized = self._finalize_current_bar(key)
@@ -7542,7 +7552,12 @@ class ForwardTestEngine:
     def preload_bars(self, symbol: str, period_minutes: int, bars: list[Bar]):
         """Preload historical bars for a specific symbol+timeframe."""
         key = self._bar_key(symbol, period_minutes)
-        self._bars[key] = bars[-self._config.max_bars_per_symbol :]
+        # Card a41fe19f rework F2: preload is a bar-cache writer, so it
+        # holds the same lock as the live ``_store_bar`` path and bumps
+        # the generation the stale-order check's identity recheck reads.
+        with self._lock:
+            self._bars[key] = bars[-self._config.max_bars_per_symbol :]
+            self._bar_cache_generation += 1
         logger.info("Preloaded %d bars into key '%s'", len(self._bars[key]), key)
 
     def get_bars_including_forming(self, symbol: str, period_minutes: int) -> list[Bar]:

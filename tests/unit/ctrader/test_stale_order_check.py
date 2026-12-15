@@ -119,6 +119,10 @@ class _Engine:
         self._strategies = list(strategies)
         self._strategy_families = dict(families or {})
         self._bars = dict(bars or {})
+        # Rework F2: the fakes carry the same lock + generation contract
+        # the real engine exposes to signal_check.
+        self._lock = threading.RLock()
+        self._bar_cache_generation = 0
         self._current_bar = dict(current_bar or {})
         self._market_feed = feed if feed is not None else _RecordingFeed()
 
