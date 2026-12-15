@@ -978,3 +978,7 @@ tests/unit/test_data_admission.py:ayumi-account-bare-digits:298
 .gitleaksignore:ayumi-account-bare-digits:741
 .gitleaksignore:ayumi-account-bare-digits:742
 .gitleaksignore:ayumi-account-bare-digits:743
+# Card d09be77a (run 49429415230): the explanatory comment removed from the
+# previous commit still exists in history (commit 8e062007, line 881); this
+# commit-independent entry suppresses that historical finding for all commits.
+.gitleaksignore:ayumi-account-bare-digits:881
