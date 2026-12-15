@@ -130,6 +130,36 @@ def test_no_probe_tree_no_probe_dir_raises(tmp_path):
         check_pins({}, root)
 
 
+def test_linked_worktree_root_refused(tmp_path):
+    """Rework r3: .git as a regular FILE (linked worktree) raises even with
+    probe .py present; the message names the root."""
+    root = _make_tree(tmp_path)
+    (root / ".git").write_text("gitdir: /somewhere/else/.git/worktrees/x\n", encoding="utf-8")
+    for fn in (build_report, pin_probes):
+        with pytest.raises(NoProbeTreeError) as ei:
+            fn(root)
+        assert str(root.resolve()) in str(ei.value)
+        assert "canonical checkout" in str(ei.value)
+    with pytest.raises(NoProbeTreeError) as ei:
+        check_pins({}, root)
+    assert str(root.resolve()) in str(ei.value)
+
+
+def test_git_directory_root_not_refused(tmp_path):
+    """Rework r3: a root whose .git is a DIRECTORY (canonical checkout)
+    still builds a report; no .git at all is not refused either."""
+    root = _make_tree(tmp_path)
+    (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert build_report(root)["pinned_probe_count"] == 2
+    bare = tmp_path / "exported"
+    (bare / "data" / "bqes2" / "fix-card").mkdir(parents=True)
+    (bare / "data" / "bqes2" / "fix-card" / "legacy_probe.py").write_text(
+        "delta = (lows[j] - entry) * direction\n", encoding="utf-8"
+    )
+    assert build_report(bare)["predicate_count"] == 1
+
+
 def test_lineage_never_modifies_probes(tmp_path):
     """'Never modifies' is proven: read-only fixture tree, sha before == after."""
     root = _make_tree(tmp_path)

@@ -42,6 +42,10 @@ class NoProbeTreeError(AssertionError):
     """The scanned root holds no probe script (.py) under any probe dir.
 
     An empty probe tree must never produce a report that looks clean.
+    Also raised (rework r3): when the root is a linked git worktree. The
+    untracked historical probe trees exist only in the canonical checkout;
+    a worktree can carry tracked probe scripts, so a "clean-looking" or
+    partial report from the wrong tree is reachable — the root is refused.
     """
 
 
@@ -64,9 +68,27 @@ def probe_dirs(root: Path | None = None) -> list[Path]:
     return dirs
 
 
+def _refuse_linked_worktree(base: Path) -> None:
+    """Raise NoProbeTreeError when base is a linked git worktree (r3 guard).
+
+    A linked worktree's ``.git`` is a regular FILE pointing at the main
+    checkout's gitdir; the canonical checkout has a ``.git`` DIRECTORY. A
+    root with no ``.git`` at all (test fixtures, an exported tree) is not
+    refused.
+    """
+    git = base / ".git"
+    if git.is_file():
+        raise NoProbeTreeError(
+            f"{base.resolve()} is a linked git worktree (.git is a file, "
+            "not a directory). The untracked historical probe trees exist "
+            "only in the canonical checkout; pass that checkout as root."
+        )
+
+
 def probe_files(root: Path | None = None) -> list[Path]:
     """Every file under every probe directory (sorted, deterministic)."""
     base = root if root is not None else repo_root()
+    _refuse_linked_worktree(base)  # r3: before anything is read
     dirs = probe_dirs(base)
     if not dirs:
         raise NoProbeTreeError(
