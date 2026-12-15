@@ -77,6 +77,22 @@ def test_unrebookable_sl_first_keeps_booked_and_is_counted():
     assert band["expectancy_ceiling_r"] == band["expectancy_point_r"]
 
 
+def test_partial_ceiling_is_named_in_the_note():
+    # AC5 (rework r1): with unrebookable rows the note must say the ceiling
+    # is PARTIAL and name the count; with none, the note is unchanged.
+    bad = _sl_first_row(-1.0)
+    del bad["entry_price"], bad["sl_price"], bad["tp_price"]
+    band = SC.ambiguity_band([bad, _sl_first_row(-1.0), _tp_row(1.0)])
+    assert band["n_sl_first_unrebooked"] == 1
+    assert band["n_sl_first"] == 2
+    assert band["basis_note"].startswith(
+        "ceiling PARTIAL: 1 of 2 sl_first booking(s)")
+    clean = SC.ambiguity_band([_sl_first_row(-1.0), _tp_row(1.0)])
+    assert clean["n_sl_first_unrebooked"] == 0
+    assert clean["basis_note"] == SC._CELL_EXPECTANCY_NOTE
+    assert not clean["basis_note"].startswith("ceiling PARTIAL")
+
+
 def test_explicit_target_r_override_wins():
     row = _sl_first_row(-1.0)
     row["target_r"] = 5.0

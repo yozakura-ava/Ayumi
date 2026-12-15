@@ -220,6 +220,13 @@ def ambiguity_band(rows: list[dict[str, Any]] | None) -> dict[str, Any]:
     point = sum(nets) / n
     ceiling = sum(ceiling_terms) / n
     floor = point  # sl_first bookings kept as booked (stop-first)
+    note = _CELL_EXPECTANCY_NOTE
+    if n_unrebooked:
+        # AC5 (rework r1): the ceiling is PARTIAL when any sl_first booking
+        # could not be re-booked — name the count, never imply completeness.
+        note = (f"ceiling PARTIAL: {n_unrebooked} of {n_sl_first} sl_first "
+                "booking(s) could not be re-booked target-first and keep "
+                "their booked value. " + note)
     return {
         "status": "ok",
         "n_trades": n,
@@ -231,7 +238,7 @@ def ambiguity_band(rows: list[dict[str, Any]] | None) -> dict[str, Any]:
         "band_width_r": round(ceiling - floor, 6),
         "zero_width": n_sl_first == 0,
         "verdict": "UNDECIDED" if floor < 0 < ceiling else "DECIDED",
-        "basis_note": _CELL_EXPECTANCY_NOTE,
+        "basis_note": note,
     }
 
 

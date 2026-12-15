@@ -656,8 +656,15 @@ def compose_scorecard(*, cycle_id: str, run_id: str, code_commit: str,
     findings_records = (ledger_v2.read_ledger(Path(findings_store_path))
                         if Path(findings_store_path).exists() else None)
     tft_header = None
+    tft_rows = None
     if Path(tft_dir).exists() and (Path(tft_dir) / C.TFT_HEADER_NAME).exists():
         tft_header = C.open_tft(Path(tft_dir))
+        # per-trade rows for the report-only ambiguity band (card 93b3ef3a,
+        # rework r1): the runner's card OVERWRITES the convert hook's
+        # provisional one, so it must carry the rows too or the published
+        # scorecard loses the band. Contract-invalid tables raise here
+        # (fail-loud), per the stated contract of this function.
+        tft_rows = list(C.iter_rows(Path(tft_dir)))
     cov_path = SC.default_coverage_manifest_path()
     hypotheses = run_summary.get("hypotheses")
     card = SC.build_scorecard(
@@ -666,7 +673,7 @@ def compose_scorecard(*, cycle_id: str, run_id: str, code_commit: str,
         coverage_summary=SC.load_coverage_summary(cov_path),
         coverage_manifest_ref=_repo_rel(cov_path),
         findings_records=findings_records,
-        cells_report=cells_report, tft_header=tft_header,
+        cells_report=cells_report, tft_header=tft_header, tft_rows=tft_rows,
         evaluation_reads=run_summary.get("evaluation_reads"),
         hypotheses_processed=(len(hypotheses)
                               if isinstance(hypotheses, list) else None),
