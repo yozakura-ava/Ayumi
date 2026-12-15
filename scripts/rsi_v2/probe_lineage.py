@@ -34,7 +34,7 @@ SHORT_PREDICATE = "(lows[j] - entry) * direction"
 #: Roots scanned for historical probes (relative to the repo root).
 PROBE_ROOTS = ("data/bqes2", "runs")
 
-_PROBE_DIR_RE = re.compile(r"^runs/probe-")
+_PROBE_DIR_RE = re.compile(r"^probe-")
 _HEURISTIC_SIM_RE = re.compile(r"\bexit_reason\b")
 
 
@@ -58,6 +58,7 @@ def probe_dirs(root: Path | None = None) -> list[Path]:
     runs = base / "runs"
     if runs.is_dir():
         for d in sorted(runs.iterdir()):
+            # d.name is bare ("probe-xxx"): the "runs/" prefix is the parent.
             if d.is_dir() and _PROBE_DIR_RE.match(d.name):
                 dirs.append(d)
     return dirs

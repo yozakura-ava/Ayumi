@@ -91,6 +91,19 @@ def test_cited_probe_missing_file_refused(tmp_path):
     assert "ghost.py" in str(ei.value)
 
 
+def test_runs_probe_dirs_are_enumerated(tmp_path):
+    """Regression (r2): runs/probe-* dirs are scanned (name-match, bare)."""
+    root = tmp_path / "repo"
+    runs = root / "runs" / "probe-demo"
+    runs.mkdir(parents=True)
+    (runs / "legacy.py").write_text(
+        "delta = (lows[j] - entry) * direction\n", encoding="utf-8"
+    )
+    rep = build_report(root)
+    assert rep["predicate_count"] == 1
+    assert any(p.startswith("runs/probe-demo/") for p in rep["probe_sha256"])
+
+
 def test_no_probe_tree_probe_dirs_but_no_py_raises(tmp_path):
     """Probe folders exist but hold no .py: NoProbeTreeError, root named."""
     root = tmp_path / "repo"
