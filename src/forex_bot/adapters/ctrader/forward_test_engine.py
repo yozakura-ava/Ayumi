@@ -1450,18 +1450,7 @@ class ForwardTestEngine:
         # Card a41fe19f: hourly stale-order check thread — only when the
         # flag is enabled (off: no thread at all). Daemon; never blocks or
         # delays this start path.
-        if self._config.stale_order_check_enabled:
-            self._stop_stale_order_check.clear()
-            self._stale_order_check_thread = threading.Thread(
-                target=self._stale_order_check_loop,
-                name="forward-test-stale-order-check",
-                daemon=True,
-            )
-            self._stale_order_check_thread.start()
-            logger.info(
-                "stale-order check thread started (mode=%s)",
-                self._config.stale_order_check_mode,
-            )
+        self._maybe_start_stale_order_check()
 
         try:
             sig_module.signal(sig_module.SIGINT, self._on_shutdown)
@@ -1655,10 +1644,7 @@ class ForwardTestEngine:
 
         # Card a41fe19f: stop the stale-order check thread (best-effort,
         # same shape as the health monitor).
-        self._stop_stale_order_check.set()
-        if self._stale_order_check_thread is not None:
-            self._stale_order_check_thread.join(timeout=10.0)
-            self._stale_order_check_thread = None
+        self._stop_stale_order_check_thread()
 
         if self._health_monitor_thread is not None:
             self._health_monitor_thread.join(timeout=10.0)
@@ -6571,6 +6557,30 @@ class ForwardTestEngine:
                 PERIODIC_HEALTH_DIAGNOSTIC_INTERVAL_SEC,
             )
         return ticks
+
+    def _maybe_start_stale_order_check(self):
+        """Card a41fe19f: start the daemon check thread ONLY when the flag
+        is enabled. Flag off → no thread, no file read, no log line."""
+        if not self._config.stale_order_check_enabled:
+            return
+        self._stop_stale_order_check.clear()
+        self._stale_order_check_thread = threading.Thread(
+            target=self._stale_order_check_loop,
+            name="forward-test-stale-order-check",
+            daemon=True,
+        )
+        self._stale_order_check_thread.start()
+        logger.info(
+            "stale-order check thread started (mode=%s)",
+            self._config.stale_order_check_mode,
+        )
+
+    def _stop_stale_order_check_thread(self):
+        self._stop_stale_order_check.set()
+        thread = getattr(self, "_stale_order_check_thread", None)
+        if thread is not None:
+            thread.join(timeout=10.0)
+            self._stale_order_check_thread = None
 
     @staticmethod
     def _seconds_to_next_hour(now: Optional[datetime] = None) -> float:
