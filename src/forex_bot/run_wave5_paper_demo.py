@@ -557,7 +557,6 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
     seen_names: set[str] = set()
     symbols: list[str] = []
     strategy_timeframes: dict[str, int] = {}
-    strategy_families: dict[str, str] = {}  # card a41fe19f: label -> family, EVERY entry
     # Engine whitelist (ForwardTestEngine._ALLOWED_TIMEFRAMES).
     allowed_tf = {5, 15, 60, 240}
     for entry in run:
@@ -623,19 +622,16 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
         strategies.append(_NamedStrategy(strat, label, symbols=[symbol]))
         if entry_tf_minutes != bar_minutes:
             strategy_timeframes[label] = entry_tf_minutes
-        strategy_families[label] = family  # card a41fe19f: every roster entry
+        # Card a41fe19f: carry the family on the wrapper; the LAUNCHER
+        # builds strategy_families[label] = family for EVERY entry (the
+        # builder's return shape is frozen by regression tests).
+        strategies[-1].family = family
         if symbol not in symbols:
             symbols.append(symbol)
         logger.info("staged: %s", label)
     if not strategies:
         _fatal("no roster strategies built")
-    return (
-        strategies,
-        symbols,
-        bar_minutes,
-        strategy_timeframes or None,
-        strategy_families or None,
-    )
+    return strategies, symbols, bar_minutes, strategy_timeframes or None
 
 
 # Card 6f233b97: exit-code contract (as-code mirror of the contract in both
@@ -807,14 +803,21 @@ def _run(args: argparse.Namespace) -> int:
         transport = "direct"  # legacy staged path predates the broker seam
         roster_cfg = {}
         strategy_timeframes = None
-        strategy_families = None  # card a41fe19f: no roster family map on the legacy path
+        strategy_families = {}  # card a41fe19f: no roster family map on the legacy path
     else:
         roster_cfg = _load_roster_config(args.config)
         transport = _resolve_transport(args.transport, roster_cfg)
-        strategies, symbols, bar_minutes, strategy_timeframes, strategy_families = (
+        strategies, symbols, bar_minutes, strategy_timeframes = (
             _build_strategies_roster(roster_cfg)
         )
         starting_balance = float(roster_cfg.get("starting_balance", 10_000.0))
+        # Card a41fe19f: family map for EVERY roster entry (launcher-built,
+        # same labels as strategy_timeframes; getattr keeps stubbed
+        # strategies in regression tests working).
+        strategy_families = {
+            (getattr(s, "name", None) or str(s)): str(getattr(s, "family", "") or "")
+            for s in strategies
+        }
     if not strategies:
         print("FATAL: no enabled staged candidates", flush=True)
         return 2

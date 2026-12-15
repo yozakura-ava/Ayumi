@@ -674,8 +674,10 @@ def test_family_map_covers_every_roster_entry():
              "tf": "M15", "enabled": True, "params": {"donchian_period": 26, "htf_ema_period": 80}},
         ],
     }
-    strategies, symbols, bar_minutes, tf_map, family_map = _build_strategies_roster(roster)
+    strategies, symbols, bar_minutes, tf_map = _build_strategies_roster(roster)
     labels = [s.name for s in strategies]
+    # the launcher's exact building expression (card a41fe19f)
+    family_map = {s.name: str(getattr(s, "family", "") or "") for s in strategies}
     assert set(family_map) == set(labels)  # EVERY entry, not only off-base-tf ones
     assert family_map["kz-a [demo-roster]"] == "killzone_adx_grid_v5"
     assert family_map["dc-htf [demo-roster]"] == "donchian_rsi_htf_grid_v7"
