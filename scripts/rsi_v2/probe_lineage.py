@@ -6,6 +6,11 @@ marker, files carrying the historical short-side predicate
 sha256 per historical probe file under ``data/bqes2/*/`` and
 ``runs/probe-*/`` — the cycle's spot-check artifact.
 
+Pin scope (rework r2, Finding 2): the pins and the three file lists cover
+PROBE SCRIPTS ONLY — files whose name ends in ``.py``. Live run output
+(``runs/probe-*`` churns every run) must never enter a pin or a drift check;
+only the scripts are stable lineage surfaces.
+
 Rules:
 - Historical probes are read and pinned, NEVER edited (the report is
   returned/caller-written; this module never writes into the probe trees).
@@ -33,6 +38,13 @@ _PROBE_DIR_RE = re.compile(r"^runs/probe-")
 _HEURISTIC_SIM_RE = re.compile(r"\bexit_reason\b")
 
 
+class NoProbeTreeError(AssertionError):
+    """The scanned root holds no probe script (.py) under any probe dir.
+
+    An empty probe tree must never produce a report that looks clean.
+    """
+
+
 def probe_dirs(root: Path | None = None) -> list[Path]:
     """Every historical probe directory, deterministically enumerated.
 
@@ -53,9 +65,22 @@ def probe_dirs(root: Path | None = None) -> list[Path]:
 
 def probe_files(root: Path | None = None) -> list[Path]:
     """Every file under every probe directory (sorted, deterministic)."""
+    base = root if root is not None else repo_root()
+    dirs = probe_dirs(base)
+    if not dirs:
+        raise NoProbeTreeError(
+            f"no probe directory found under {base.resolve()}; "
+            "an empty probe tree must never produce a report that looks clean"
+        )
     files: list[Path] = []
-    for d in probe_dirs(root):
-        files.extend(sorted(p for p in d.rglob("*") if p.is_file()))
+    for d in dirs:
+        files.extend(sorted(p for p in d.rglob("*.py") if p.is_file()))
+    if not files:
+        raise NoProbeTreeError(
+            f"no probe script (.py) found under the probe directories of "
+            f"{base.resolve()}; an empty probe tree must never produce a "
+            "report that looks clean"
+        )
     return files
 
 
@@ -94,6 +119,8 @@ def build_report(root: Path | None = None) -> dict:
         pins[rel] = sha256_file(f)
     return {
         "schema": "ayumi-probe-lineage-v1",
+        "scanned_root": str(base.resolve()),
+        "pin_scope": "py",
         "helper_marker": HELPER_MARKER,
         "helper_marker_count": len(marker_files),
         "helper_marker_files": marker_files,
@@ -107,7 +134,11 @@ def build_report(root: Path | None = None) -> dict:
 
 
 def pin_probes(root: Path | None = None) -> dict[str, str]:
-    """Pin every historical probe file by sha256 (relpath -> digest)."""
+    """Pin every historical probe script (.py) by sha256 (relpath -> digest).
+
+    Pin scope is ``py`` (rework r2): live run output under ``runs/probe-*``
+    is never pinned and never checked for drift.
+    """
     base = root if root is not None else repo_root()
     return {str(f.relative_to(base)): sha256_file(f) for f in probe_files(base)}
 

@@ -16,6 +16,7 @@ import pytest
 from rsi_v2 import probe_lineage
 from rsi_v2.probe_lineage import (
     CitedProbeRefusal,
+    NoProbeTreeError,
     PinDriftError,
     build_report,
     check_cited_probes,
@@ -47,7 +48,10 @@ def test_lineage_report_counts_and_pins(tmp_path):
     assert any(p.endswith("helper_probe.py") for p in rep["helper_marker_files"])
     assert rep["predicate_count"] == 1
     assert any(p.endswith("legacy_probe.py") for p in rep["predicate_files"])
-    assert rep["pinned_probe_count"] == 3
+    assert rep["pinned_probe_count"] == 2  # py-only pin scope (rework r2)
+    assert all(rel.endswith(".py") for rel in rep["probe_sha256"])
+    assert rep["pin_scope"] == "py"
+    assert rep["scanned_root"] == str(root.resolve())
     for rel, digest in rep["probe_sha256"].items():
         assert digest == hashlib.sha256((root / rel).read_bytes()).hexdigest()
 
@@ -58,11 +62,14 @@ def test_pin_identical_no_raise_one_byte_raises(tmp_path):
     pinned = pin_probes(root)
     check_pins(pinned, root)  # unchanged: no raise
 
-    victim = root / "data" / "bqes2" / "fix-card" / "notes.txt"
-    victim.write_text("no markers hereX\n", encoding="utf-8")  # one changed byte
+    victim = root / "data" / "bqes2" / "fix-card" / "legacy_probe.py"
+    victim.write_text(
+        "delta = (lows[j] - entry) * direction\nexit_reason = 'tp'\n",  # one changed byte
+        encoding="utf-8",
+    )
     with pytest.raises(PinDriftError) as ei:
         check_pins(pinned, root)
-    assert "notes.txt" in str(ei.value)
+    assert "legacy_probe.py" in str(ei.value)
 
 
 def test_cited_probe_marker_both_sides(tmp_path):
@@ -82,6 +89,32 @@ def test_cited_probe_missing_file_refused(tmp_path):
     with pytest.raises(CitedProbeRefusal) as ei:
         check_cited_probes("cites data/bqes2/fix-card/ghost.py", root)
     assert "ghost.py" in str(ei.value)
+
+
+def test_no_probe_tree_probe_dirs_but_no_py_raises(tmp_path):
+    """Probe folders exist but hold no .py: NoProbeTreeError, root named."""
+    root = tmp_path / "repo"
+    probe = root / "runs" / "probe-empty"
+    probe.mkdir(parents=True)
+    (probe / "notes.txt").write_text("not a script\n", encoding="utf-8")
+    for fn in (build_report, pin_probes):
+        with pytest.raises(NoProbeTreeError) as ei:
+            fn(root)
+        assert str(root.resolve()) in str(ei.value)
+    with pytest.raises(NoProbeTreeError):
+        check_pins({}, root)
+
+
+def test_no_probe_tree_no_probe_dir_raises(tmp_path):
+    """No probe folder at all: NoProbeTreeError, root named."""
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    for fn in (build_report, pin_probes):
+        with pytest.raises(NoProbeTreeError) as ei:
+            fn(root)
+        assert str(root.resolve()) in str(ei.value)
+    with pytest.raises(NoProbeTreeError):
+        check_pins({}, root)
 
 
 def test_lineage_never_modifies_probes(tmp_path):
