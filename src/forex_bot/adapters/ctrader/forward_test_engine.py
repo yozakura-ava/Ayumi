@@ -4508,6 +4508,22 @@ class ForwardTestEngine:
                 volume_raw,
                 getattr(order, "order_id", ""),
             )
+            # Card 631e2c1f rework r1 (F3): immediate terminal verdict —
+            # close the registry record here (the late-callback seam only
+            # covers SENT/TIMEOUT). Own try/except: one warning line, and
+            # it can never alter what came before.
+            try:
+                from .stale_orders import maybe_close_stale_order
+
+                maybe_close_stale_order(
+                    self, getattr(order, "order_id", ""), outcome.status
+                )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    getattr(order, "order_id", ""),
+                    exc,
+                )
         elif outcome.status == LiveExecutionStatus.SENT:
             logger.info(
                 "Live order SENT (awaiting cTrader ack): %s %s order_id=%s",
@@ -4548,6 +4564,21 @@ class ForwardTestEngine:
                     signal.symbol,
                     _rej_signal_id,
                 )
+            # Card 631e2c1f rework r1 (F3): immediate terminal verdict —
+            # close the registry record here. Own try/except: one warning
+            # line, and it can never alter what came before.
+            try:
+                from .stale_orders import maybe_close_stale_order
+
+                maybe_close_stale_order(
+                    self, getattr(order, "order_id", ""), outcome.status
+                )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    getattr(order, "order_id", ""),
+                    exc,
+                )
         elif outcome.status == LiveExecutionStatus.TIMEOUT:
             logger.warning(
                 "Live order TIMEOUT: %s %s order_id=%s (no execution event in window)",
@@ -4571,6 +4602,21 @@ class ForwardTestEngine:
                 signal.symbol,
                 getattr(order, "order_id", ""),
             )
+            # Card 631e2c1f rework r1 (F3): NOT_CONNECTED — the order never
+            # reached the broker; close the record so child 2 does not see
+            # a false "still pending at the broker" row. Own try/except.
+            try:
+                from .stale_orders import maybe_close_stale_order
+
+                maybe_close_stale_order(
+                    self, getattr(order, "order_id", ""), outcome.status
+                )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    getattr(order, "order_id", ""),
+                    exc,
+                )
         elif outcome.status == LiveExecutionStatus.CANCELLED:
             logger.warning(
                 "Live order CANCELLED: %s %s order_id=%s",
@@ -4578,6 +4624,22 @@ class ForwardTestEngine:
                 signal.symbol,
                 getattr(order, "order_id", ""),
             )
+
+            # Card 631e2c1f rework r1 (F3): immediate terminal verdict —
+            # close the registry record here. Own try/except: one warning
+            # line, and it can never alter what came before.
+            try:
+                from .stale_orders import maybe_close_stale_order
+
+                maybe_close_stale_order(
+                    self, getattr(order, "order_id", ""), outcome.status
+                )
+            except Exception as exc:  # noqa: BLE001 — registry write is best-effort
+                logger.warning(
+                    "stale-order registry close failed (order %s): %s",
+                    getattr(order, "order_id", ""),
+                    exc,
+                )
 
         # Phase 0 signal-stats hook: record the open line for this signal.
         # CRITICAL: stats recording must NEVER crash the execution path.

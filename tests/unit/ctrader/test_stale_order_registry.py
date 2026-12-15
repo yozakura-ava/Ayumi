@@ -37,6 +37,7 @@ class _FakeDirection:
 class _FakeConfig:
     def __init__(self, ladder_state_path=None):
         self.ladder_state_path = ladder_state_path
+        self.bar_period_minutes = 5
 
 
 class _FakeOrder:
@@ -65,6 +66,7 @@ class _FakeEngine:
     def __init__(self, ladder_state_path=None, scope="acct_test"):
         self._config = _FakeConfig(ladder_state_path)
         self._scope = scope
+        self._strategy_timeframes = {}
 
     def _account_scope_key(self):
         return self._scope
@@ -104,10 +106,10 @@ def test_limit_placement_writes_eleven_field_record(tmp_path):
     assert record["client_order_id"] == "cid-123"
     assert record["account_id"] == "acct_test"
     assert record["symbol"] == "EURUSD"
-    assert record["timeframe"] == "M15"
+    assert record["timeframe"] == "M5"  # engine base period (rework r1 F2)
     assert record["direction"] == "buy"
     assert record["strategy_id"] == "dc-rsi-1"
-    assert record["strategy_family"] == "rsi_v2"
+    assert record["strategy_family"] == "unknown"  # rework r1 F2 sentinel
     assert record["entry_level"] == 1.1000
     assert record["signal_time"] == "2026-12-15T15:00:00+00:00"
     assert record["broker_created_at"] is None
@@ -306,3 +308,127 @@ def test_r31_env_pin_and_explicit_pin_paths(tmp_path, monkeypatch):
     assert registry_path(engine) == tmp_path / "envpin" / REGISTRY_FILENAME
     pinned = _FakeEngine(ladder_state_path=str(tmp_path / "roster" / "ladder_state.json"))
     assert registry_path(pinned) == tmp_path / "roster" / REGISTRY_FILENAME
+
+
+# ---------------------------------------------------------------------------
+# Rework r1 — F1: idempotent close
+# ---------------------------------------------------------------------------
+
+def test_f1_double_close_writes_exactly_one_close_line(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    record_stale_order_for_placement(
+        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT, path=path)
+    assert close_stale_order(engine, "cid-123",
+                             types.SimpleNamespace(name="FILLED"), path=path) is True
+    assert close_stale_order(engine, "cid-123",
+                             types.SimpleNamespace(name="FILLED"), path=path) is False
+    lines = path.read_text().splitlines()
+    closes = [json.loads(line) for line in lines if json.loads(line)["type"] == "close"]
+    assert len(closes) == 1
+
+
+def test_f1_close_unknown_id_first_wins(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    assert close_stale_order(engine, "ghost-1",
+                             types.SimpleNamespace(name="CANCELLED"), path=path) is True
+    assert close_stale_order(engine, "ghost-1",
+                             types.SimpleNamespace(name="CANCELLED"), path=path) is False
+    closes = [json.loads(line) for line in path.read_text().splitlines()]
+    assert len(closes) == 1 and closes[0]["type"] == "close"
+
+
+def test_f1_unmapped_status_maps_to_unknown_and_closes(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    assert close_stale_order(engine, "cid-x",
+                             types.SimpleNamespace(name="WEIRD"), path=path) is True
+    assert close_stale_order(engine, "cid-x",
+                             types.SimpleNamespace(name="WEIRD"), path=path) is False
+    close = json.loads(path.read_text().splitlines()[-1])
+    assert close["reason"] == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Rework r1 — F2: timeframe from the engine, family sentinel
+# ---------------------------------------------------------------------------
+
+class _MappedEngine(_FakeEngine):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self._strategy_timeframes = {"dc-rsi-1": 15}
+
+
+def test_f2_timeframe_from_engine_map(tmp_path):
+    engine = _MappedEngine()
+    engine._config.bar_period_minutes = 5
+    path = tmp_path / REGISTRY_FILENAME
+    record_stale_order_for_placement(
+        engine, _FakeOrder(), _FakeSignal(), "dc-rsi-1", LIMIT, path=path)
+    rec = json.loads(path.read_text().splitlines()[0])
+    assert rec["timeframe"] == "M15"
+
+
+def test_f2_timeframe_falls_back_to_base_period(tmp_path):
+    engine = _MappedEngine()
+    engine._config.bar_period_minutes = 5
+    path = tmp_path / REGISTRY_FILENAME
+    record_stale_order_for_placement(
+        engine, _FakeOrder(), _FakeSignal(), "grid-not-in-map", LIMIT, path=path)
+    rec = json.loads(path.read_text().splitlines()[0])
+    assert rec["timeframe"] == "M5"
+
+
+def test_f2_strategy_family_sentinel_unknown(tmp_path):
+    engine = _FakeEngine()
+    path = tmp_path / REGISTRY_FILENAME
+    record_stale_order_for_placement(
+        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT, path=path)
+    rec = json.loads(path.read_text().splitlines()[0])
+    assert rec["strategy_family"] == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Rework r1 — F3: immediate terminal outcomes close their record
+# ---------------------------------------------------------------------------
+
+def test_f3_immediate_terminal_outcome_closes(tmp_path):
+    from forex_bot.adapters.ctrader.stale_orders import maybe_close_stale_order
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    record_stale_order_for_placement(
+        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT, path=path)
+    assert maybe_close_stale_order(
+        engine, "cid-123", types.SimpleNamespace(name="FILLED"), None, path=path) is True
+    assert maybe_close_stale_order(
+        engine, "cid-123", types.SimpleNamespace(name="REJECTED"), None, path=path) is False
+    result = rehydrate_stale_orders(engine, path=path)
+    assert result["open"] == [] and result["closed"] == ["cid-123"]
+
+
+def test_f3_sent_and_timeout_write_nothing(tmp_path):
+    from forex_bot.adapters.ctrader.stale_orders import maybe_close_stale_order
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    record_stale_order_for_placement(
+        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT, path=path)
+    assert maybe_close_stale_order(
+        engine, "cid-123", types.SimpleNamespace(name="SENT"), None, path=path) is False
+    assert maybe_close_stale_order(
+        engine, "cid-123", types.SimpleNamespace(name="TIMEOUT"), None, path=path) is False
+    lines = path.read_text().splitlines()
+    assert len(lines) == 1 and json.loads(lines[0])["type"] == "open"
+
+
+def test_f3_not_connected_closes_with_reason(tmp_path):
+    from forex_bot.adapters.ctrader.stale_orders import maybe_close_stale_order
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    record_stale_order_for_placement(
+        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT, path=path)
+    assert maybe_close_stale_order(
+        engine, "cid-123", types.SimpleNamespace(name="NOT_CONNECTED"), None,
+        path=path) is True
+    close = json.loads(path.read_text().splitlines()[-1])
+    assert close["reason"] == "not_connected"

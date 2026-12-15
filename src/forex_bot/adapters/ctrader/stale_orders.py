@@ -35,6 +35,10 @@ _TERMINAL_REASONS = {
     "FILLED": "filled",
     "REJECTED": "rejected",
     "CANCELLED": "cancelled",
+    # Card 631e2c1f rework r1 (F3): NOT_CONNECTED means the order never
+    # reached the broker; leaving the record open would be a false
+    # "still pending at the broker" row for child 2 — close it.
+    "NOT_CONNECTED": "not_connected",
 }
 
 
@@ -133,15 +137,34 @@ def record_stale_order_for_placement(
     price = getattr(order, "price", None)
     if price is None:
         price = getattr(signal, "entry_price", None)
+    timeframe = ""
+    # Rework r1 (F2): the record sources timeframe from the ENGINE, not the
+    # signal (the signal object carries neither field): the engine's map
+    # with the base bar period as the default (roster entries riding the
+    # base tf are ABSENT from the map).
+    minutes = None
+    tf_map = getattr(engine, "_strategy_timeframes", None)
+    name = str(strategy_id or getattr(signal, "strategy_id", "") or "")
+    if isinstance(tf_map, dict) and name:
+        minutes = tf_map.get(name)
+    if minutes is None:
+        minutes = getattr(
+            getattr(engine, "_config", None), "bar_period_minutes", None
+        )
+    if minutes:
+        timeframe = f"M{int(minutes)}"
+    # Rework r1 (F2): the engine has no family map inside this card's
+    # allowed files — write the explicit sentinel, never invent a mapping.
+    strategy_family = "unknown"
     record = {
         "type": "open",
         "client_order_id": str(getattr(order, "order_id", "") or ""),
         "account_id": _account_id(engine),
         "symbol": str(getattr(order, "symbol", "") or getattr(signal, "symbol", "") or ""),
-        "timeframe": str(getattr(signal, "timeframe", "") or ""),
+        "timeframe": timeframe,
         "direction": _direction_str(signal),
         "strategy_id": str(strategy_id or getattr(signal, "strategy_id", "") or ""),
-        "strategy_family": str(getattr(signal, "strategy_family", "") or ""),
+        "strategy_family": strategy_family,
         "entry_level": float(price) if price is not None else None,
         "placed_at": _utc_now_iso(),
         "broker_created_at": None,
@@ -175,6 +198,35 @@ def _broker_created_at(message: Any) -> Any:
     return None
 
 
+def _registry_has_close(path: Path, client_order_id: str) -> bool:
+    """True when a close line for this client id already exists.
+
+    Rework r1 (F1): idempotency probe for close_stale_order. A failed or
+    partial read returns False (never raises) so the close line goes
+    through rather than being lost.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if (
+                    isinstance(record, dict)
+                    and record.get("type") == "close"
+                    and str(record.get("client_order_id", "") or "")
+                    == str(client_order_id or "")
+                ):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def close_stale_order(
     engine: Any,
     client_order_id: str,
@@ -184,9 +236,8 @@ def close_stale_order(
     path: Any = None,
 ) -> bool:
     """Append the closing record with its reason for a terminal state."""
-    reason = _TERMINAL_REASONS.get(
-        str(getattr(status, "name", status) or "").upper()
-    ) or str(getattr(status, "value", status) or "").lower() or "unknown"
+    status_name = str(getattr(status, "name", status) or "").upper()
+    reason = _TERMINAL_REASONS.get(status_name) or "unknown"
     line = {
         "type": "close",
         "client_order_id": str(client_order_id or ""),
@@ -194,8 +245,17 @@ def close_stale_order(
         "closed_at": _utc_now_iso(),
         "broker_created_at": _broker_created_at(message),
     }
+    resolved = registry_path(engine, path=path)
+    # Rework r1 (F1): idempotent close — the first close for a client id
+    # wins; a repeat appends nothing. The read lives in its own guard,
+    # separate from the append's, and can never block the close.
     try:
-        _append_line(registry_path(engine, path=path), line)
+        if _registry_has_close(resolved, line["client_order_id"]):
+            return False
+    except Exception:  # noqa: BLE001 — failed read: let the close through
+        pass
+    try:
+        _append_line(resolved, line)
         return True
     except Exception as exc:  # noqa: BLE001 — one warning line, nothing else
         logger.warning(
@@ -204,6 +264,27 @@ def close_stale_order(
             exc,
         )
         return False
+
+
+def maybe_close_stale_order(
+    engine: Any,
+    client_order_id: str,
+    status: Any,
+    message: Any = None,
+    *,
+    path: Any = None,
+) -> bool:
+    """Close the registry record only for terminal placement outcomes.
+
+    Rework r1 (F3): the immediate verdict path calls this after the
+    outcome is known. FILLED / REJECTED / CANCELLED / NOT_CONNECTED get
+    a closing record; SENT, TIMEOUT and any unmapped status append
+    nothing (SENT/TIMEOUT close later via the late-callback seam).
+    """
+    name = str(getattr(status, "name", status) or "").upper()
+    if name not in _TERMINAL_REASONS:
+        return False
+    return close_stale_order(engine, client_order_id, status, message, path=path)
 
 
 def rehydrate_stale_orders(engine: Any = None, *, path: Any = None) -> dict:
