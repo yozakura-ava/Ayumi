@@ -594,3 +594,56 @@ def test_degraded_feed_quality_flags_scorecard_and_ledger_row(tmp_path):
         encoding="utf-8"))
     assert card2["feed_quality"]["status"] == "degraded"
     assert card2["scorecard_id"] == SC.scorecard_id(card2)
+
+
+# ---------------------------------------------------------------------------
+# ambiguity band rides the runner's card (card 93b3ef3a, rework r1)
+# ---------------------------------------------------------------------------
+def _validated_tft_row(cell: str = "fam@IS") -> dict:
+    """One contract-valid tft_trade_v1 row with an sl_first booking."""
+    from rsi_v2 import features as F
+    return {
+        "schema": C.TFT_SCHEMA,
+        "trade_id": f"{cell}/t000000", "cell_id": cell, "family": "fam",
+        "label": "baseline", "symbol": "TEST", "timeframe": "M15",
+        "window": "IS", "entry_ts": "2025-01-02T09:00:00Z",
+        "exit_ts": "2025-01-02T10:00:00Z", "entry_bar_idx": 0,
+        "exit_bar_idx": 4, "bars_held": 4, "side": 1,
+        "session_at_entry": "london",
+        "entry_price": 100.0, "sl_price": 99.0, "tp_price": 102.0,
+        "exit_reason": "sl_first", "outcome_r": -1.0,
+        "outcome_r_gross": -1.0, "cost_modeled": False,
+        "mfe_r": 0.5, "mae_r": -1.0,
+        "features": {k: None for k in F.FEATURE_KEYS},
+        "provenance": {k: "blocked" for k in F.PROVENANCE_KEYS},
+    }
+
+
+def test_compose_scorecard_carries_ambiguity_band(tmp_path):
+    """The runner's card OVERWRITES the convert hook's provisional one, so
+    compose_scorecard must pass the tft rows into build_scorecard: the
+    returned card's cells.cells_expectancy carries the band beside the
+    expectancy (floor/point/ceiling) for the cell."""
+    tft = _synth_tft(tmp_path, ["fam@IS"])
+    row = _validated_tft_row()
+    (tft / C.TFT_ROWS_NAME).write_text(json.dumps(row) + "\n",
+                                       encoding="utf-8")
+    card = CR.compose_scorecard(
+        cycle_id=CYCLE_ID, run_id=f"{CYCLE_ID}-n001", code_commit="c0ffee00",
+        ledger_path=tmp_path / "absent-ledger.jsonl",
+        findings_store_path=tmp_path / "absent-findings.jsonl",
+        v1_path=tmp_path / "absent-v1.json", tft_dir=tft,
+        cells_report={"cells_tested": 1, "qualifiers": 1},
+        run_summary={}, meta_test_records=None, cycle_number=1, now=NOW)
+    sub = card["cells"]["cells_expectancy"]
+    assert sub["status"] == "ok"
+    band_row = sub["rows"][0]
+    assert band_row["cell_id"] == "fam@IS"
+    for key in ("expectancy_floor_r", "expectancy_point_r",
+                "expectancy_ceiling_r"):
+        assert key in band_row
+    assert band_row["n_sl_first"] == 1
+    # stop-first booked -1; target-first re-books (102-100)/1 = +2
+    assert band_row["expectancy_floor_r"] == -1.0
+    assert band_row["expectancy_point_r"] == -1.0
+    assert band_row["expectancy_ceiling_r"] == 2.0

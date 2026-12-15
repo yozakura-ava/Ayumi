@@ -95,6 +95,21 @@ _CELLS_DENOMINATOR_NOTE = "all cells tested this cycle (RSI2-9 denominator)"
 _MORTALITY_NOTE = ("all attempts INCLUDING INERT and HALT rows "
                    "(B3 all-attempts semantics; Rin r1 F1 on 0be893a9)")
 
+# intrabar ambiguity band (report-only; card 93b3ef3a)
+#: When one bar touches both the stop and the target, which fired first is
+#: unknown; the production simulator books the worst case (``sl_first`` at the
+#: stop price). The band reports how firm the booked expectancy is under the
+#: two admissible resolutions. REPORT ONLY: nothing that reads a verdict may
+#: change behaviour because of the band.
+_CELL_EXPECTANCY_NOTE = (
+    "intrabar ambiguity band (card 93b3ef3a): point = booked expectancy; "
+    "floor keeps every sl_first booking as booked (stop-first, the "
+    "production worst case); ceiling re-books every sl_first booking "
+    "target-first at the trade's target result (target R gross minus the "
+    "trade's booked cost in R). UNDECIDED when the verdict sign flips "
+    "inside the band (floor < 0 < ceiling; floor == 0 is not a flip). "
+    "Report only: no gate, threshold or promotion rule reads this.")
+
 
 def _iso(now: datetime | None) -> str:
     return (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -115,8 +130,143 @@ def scorecard_id(card: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # blocks
 # ---------------------------------------------------------------------------
-def _cells_block(cells_report: dict[str, Any] | None) -> dict[str, Any]:
-    """qualifiers/100 cells; denominator = all cells tested that cycle."""
+def _booked_r(row: dict[str, Any]) -> tuple[float, float | None] | None:
+    """(net, gross) booked R of one trade row (emission and TFT field names)."""
+    net = None
+    for key in ("realised_r", "outcome_r"):
+        if row.get(key) is not None:
+            net = float(row[key])
+            break
+    if net is None:
+        return None
+    gross = None
+    for key in ("realised_r_gross", "outcome_r_gross"):
+        if row.get(key) is not None:
+            gross = float(row[key])
+            break
+    return net, gross
+
+
+def _target_first_r(row: dict[str, Any], booked: tuple[float, float | None]) -> float | None:
+    """Net R the trade would have booked had the TARGET fired first.
+
+    Explicit ``target_r`` override wins; otherwise derived from the row's
+    prices (target distance over stop distance, direction-signed, gross) minus
+    the trade's own booked cost in R so the ceiling stays costed like the
+    point. None when the row carries no prices (or a zero stop distance) —
+    the caller keeps the booked value and counts it unrebooked, never guesses.
+    """
+    if row.get("target_r") is not None:
+        return float(row["target_r"])
+    entry = row.get("entry_price", row.get("entry"))
+    sl = row.get("sl_price", row.get("sl"))
+    tp = row.get("tp_price", row.get("tp"))
+    if entry is None or sl is None or tp is None:
+        return None
+    entry, sl, tp = float(entry), float(sl), float(tp)
+    side = row.get("side", row.get("direction"))
+    if side in (1, "1", "long", "buy"):
+        dirn = 1.0
+    elif side in (-1, "-1", "short", "sell"):
+        dirn = -1.0
+    else:
+        dirn = 1.0 if tp > entry else -1.0  # untagged row: infer from geometry
+    sl_dist = abs(entry - sl)
+    if sl_dist <= 0:
+        return None
+    net, gross = booked
+    cost_r = (gross - net) if gross is not None else 0.0
+    return (tp - entry) * dirn / sl_dist - cost_r
+
+
+def ambiguity_band(rows: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Pure intrabar ambiguity band over one trade set's booked results.
+
+    Point = the booked expectancy. Floor = the same trades with every
+    ``sl_first`` booking kept as booked (the stop first — the production
+    worst case, so floor equals point on consistently booked data; see the
+    card postmortem for the rule-31(b) reconciliation). Ceiling = the same
+    trades with every ``sl_first`` booking re-booked target-first at the
+    trade's target result. Zero ``sl_first`` bookings: a zero-width band
+    (floor = point = ceiling). A verdict whose sign flips between floor and
+    ceiling (floor < 0 < ceiling; floor == 0 is not a flip) is labelled
+    ``UNDECIDED``. Report only.
+    """
+    if not rows:
+        return _insufficient(
+            "no per-trade rows for this trade set — no band is computable "
+            "over an empty set")
+    nets: list[float] = []
+    ceiling_terms: list[float] = []
+    n_sl_first = 0
+    n_unrebooked = 0
+    for row in rows:
+        booked = _booked_r(row)
+        if booked is None:
+            return _insufficient(
+                f"row {row.get('trade_id', '<unnamed>')!r} carries no booked r "
+                "(realised_r/outcome_r) — refusing to guess")
+        nets.append(booked[0])
+        if row.get("exit_reason") == "sl_first":
+            n_sl_first += 1
+            target_r = _target_first_r(row, booked)
+            if target_r is None:
+                n_unrebooked += 1
+                target_r = booked[0]  # keep booked; never guess a target
+            ceiling_terms.append(target_r)
+        else:
+            ceiling_terms.append(booked[0])
+    n = len(nets)
+    point = sum(nets) / n
+    ceiling = sum(ceiling_terms) / n
+    floor = point  # sl_first bookings kept as booked (stop-first)
+    note = _CELL_EXPECTANCY_NOTE
+    if n_unrebooked:
+        # AC5 (rework r1): the ceiling is PARTIAL when any sl_first booking
+        # could not be re-booked — name the count, never imply completeness.
+        note = (f"ceiling PARTIAL: {n_unrebooked} of {n_sl_first} sl_first "
+                "booking(s) could not be re-booked target-first and keep "
+                "their booked value. " + note)
+    return {
+        "status": "ok",
+        "n_trades": n,
+        "n_sl_first": n_sl_first,
+        "n_sl_first_unrebooked": n_unrebooked,
+        "expectancy_floor_r": round(floor, 6),
+        "expectancy_point_r": round(point, 6),
+        "expectancy_ceiling_r": round(ceiling, 6),
+        "band_width_r": round(ceiling - floor, 6),
+        "zero_width": n_sl_first == 0,
+        "verdict": "UNDECIDED" if floor < 0 < ceiling else "DECIDED",
+        "basis_note": note,
+    }
+
+
+def cells_expectancy_rows(
+        tft_rows: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """One ambiguity-band row per cell_id present in the per-trade rows."""
+    by_cell: dict[str, list[dict[str, Any]]] = {}
+    for row in tft_rows or []:
+        cid = row.get("cell_id")
+        if isinstance(cid, str):
+            by_cell.setdefault(cid, []).append(row)
+    out: list[dict[str, Any]] = []
+    for cid in sorted(by_cell):
+        band = ambiguity_band(by_cell[cid])
+        entry: dict[str, Any] = {"cell_id": cid}
+        entry.update(band)
+        out.append(entry)
+    return out
+
+
+def _cells_block(cells_report: dict[str, Any] | None,
+                 tft_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """qualifiers/100 cells; denominator = all cells tested that cycle.
+
+    ``tft_rows`` (optional, card 93b3ef3a) adds ``cells_expectancy``: one
+    intrabar ambiguity-band row per cell, report-only, beside the cell
+    denominators. Absent rows leave the sub-block explicitly insufficient.
+    """
     if not isinstance(cells_report, dict) or not cells_report.get("cells_tested"):
         return {
             "status": "insufficient",
@@ -126,6 +276,7 @@ def _cells_block(cells_report: dict[str, Any] | None) -> dict[str, Any]:
             "qualifiers": None,
             "qualifiers_per_100": None,
             "denominator_note": _CELLS_DENOMINATOR_NOTE,
+            "cells_expectancy": _cells_expectancy_subblock(tft_rows),
         }
     tested = int(cells_report["cells_tested"])
     qualifiers = int(cells_report.get("qualifiers") or 0)
@@ -140,7 +291,20 @@ def _cells_block(cells_report: dict[str, Any] | None) -> dict[str, Any]:
         "qualifiers_per_100": round(qualifiers / tested * 100, 6),
         "denominator_note": _CELLS_DENOMINATOR_NOTE,
         "source": cells_report.get("source", "per-cycle cell floor report"),
+        "cells_expectancy": _cells_expectancy_subblock(tft_rows),
     }
+
+
+def _cells_expectancy_subblock(
+        tft_rows: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Per-cell intrabar ambiguity band rows, report-only (card 93b3ef3a)."""
+    rows = cells_expectancy_rows(tft_rows) if tft_rows else []
+    if not rows:
+        return _insufficient(
+            "no per-trade rows available to this scorecard — per-cell "
+            "intrabar ambiguity bands are not computable")
+    return {"status": "ok", "rows": rows,
+            "basis_note": _CELL_EXPECTANCY_NOTE}
 
 
 def _corpse_coverage_block(summary: dict[str, Any] | None,
@@ -335,6 +499,7 @@ def build_scorecard(*, cycle_id: str, run_id: str, code_commit: str,
                     findings_records: list[dict[str, Any]] | None = None,
                     cells_report: dict[str, Any] | None = None,
                     tft_header: dict[str, Any] | None = None,
+                    tft_rows: list[dict[str, Any]] | None = None,
                     evaluation_reads: int | None = None,
                     hypotheses_processed: int | None = None,
                     meta_test_records: list[dict[str, Any]] | None = None,
@@ -350,7 +515,7 @@ def build_scorecard(*, cycle_id: str, run_id: str, code_commit: str,
         "run_id": run_id,
         "code_commit": code_commit,
         "generated_at_utc": _iso(now),
-        "cells": _cells_block(cells_report),
+        "cells": _cells_block(cells_report, tft_rows),
         "corpse_coverage": _corpse_coverage_block(coverage_summary,
                                                   coverage_manifest_ref),
         "conversions": conversions,
@@ -446,8 +611,13 @@ def emit_for_cycle(*, cycle_id: str, run_id: str, code_commit: str,
     if findings_store_path is not None and Path(findings_store_path).exists():
         findings_records = ledger_v2.read_ledger(Path(findings_store_path))
     tft_header = None
+    tft_rows = None
     if tft_dir is not None and (Path(tft_dir) / C.TFT_HEADER_NAME).exists():
         tft_header = C.open_tft(Path(tft_dir))
+        # per-trade rows for the report-only ambiguity band (card 93b3ef3a);
+        # a contract-invalid table raises here, which the convert.py hook
+        # catches and warns on — the cycle itself never changes.
+        tft_rows = list(C.iter_rows(Path(tft_dir)))
     cov_ref = (Path(coverage_manifest_path)
                if coverage_manifest_path else default_coverage_manifest_path())
     summary = run_summary or {}
@@ -458,7 +628,7 @@ def emit_for_cycle(*, cycle_id: str, run_id: str, code_commit: str,
         coverage_summary=load_coverage_summary(cov_ref),
         coverage_manifest_ref=_manifest_ref(cov_ref),
         findings_records=findings_records,
-        cells_report=cells_report, tft_header=tft_header,
+        cells_report=cells_report, tft_header=tft_header, tft_rows=tft_rows,
         evaluation_reads=summary.get("evaluation_reads"),
         hypotheses_processed=(len(hypotheses)
                               if isinstance(hypotheses, list) else None),
