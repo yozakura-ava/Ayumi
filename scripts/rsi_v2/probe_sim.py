@@ -174,7 +174,7 @@ def assert_parity(df, signals, *, hand_results=None, **sim_kwargs) -> None:
         raise ParityError(
             f"trade count differs: production={len(prod)} hand={len(hand_results)}"
         )
-    for k, (p, h) in enumerate(zip(prod, hand_results)):
+    for k, (p, h) in enumerate(zip(prod, hand_results, strict=True)):
         entry = h["entry_price"]
         sl_distance = abs(entry - h["sl_price"])
         exit_price_prod = entry + (p["pnl_fraction_gross"] / risk_per_trade) * sl_distance * h["direction"]

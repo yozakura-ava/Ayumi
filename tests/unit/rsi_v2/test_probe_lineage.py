@@ -9,12 +9,10 @@ before/after a full report run over a read-only fixture tree.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import stat
 
 import pytest
-
 from rsi_v2 import probe_lineage
 from rsi_v2.probe_lineage import (
     CitedProbeRefusal,
