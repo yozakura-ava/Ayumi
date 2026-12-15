@@ -252,8 +252,13 @@ def close_stale_order(
     try:
         if _registry_has_close(resolved, line["client_order_id"]):
             return False
-    except Exception:  # noqa: BLE001 — failed read: let the close through
-        pass
+    except Exception as read_err:  # noqa: BLE001 — failed read: let the close through
+        logger.debug(
+            "stale-order registry close-probe read failed (order %s): %s — "
+            "letting the close line through",
+            line.get("client_order_id", ""),
+            read_err,
+        )
     try:
         _append_line(resolved, line)
         return True
