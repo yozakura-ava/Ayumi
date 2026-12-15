@@ -372,6 +372,30 @@ def test_loop_waits_to_whole_hour_and_set_event_skips_pass(monkeypatch):
     assert calls == []
 
 
+def test_failing_pass_is_contained(monkeypatch):
+    """G6: an exception inside a pass is one warning line, never an
+    escape into the engine's loop."""
+    from forex_bot.adapters.ctrader import forward_test_engine as fte
+
+    eng = fte.ForwardTestEngine.__new__(fte.ForwardTestEngine)
+    eng._stop_stale_order_check = threading.Event()
+    calls = {"n": 0}
+
+    def fake_pass(e, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("pass exploded")
+        eng._stop_stale_order_check.set()  # end the loop after the retry
+        return 0
+
+    monkeypatch.setattr(soc, "run_stale_order_pass", fake_pass)
+    monkeypatch.setattr(
+        type(eng), "_seconds_to_next_hour", staticmethod(lambda now=None: 0.01)
+    )
+    eng._stale_order_check_loop()  # must not raise
+    assert calls["n"] == 2
+
+
 # ── AC3: journal line + jsonl row; ledger untouched ─────────────────────
 
 
