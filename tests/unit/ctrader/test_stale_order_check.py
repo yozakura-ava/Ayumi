@@ -24,7 +24,6 @@ import logging
 import threading
 import types
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
@@ -38,11 +37,20 @@ LABEL = "cand-1 [demo-roster]"
 # ── fakes ───────────────────────────────────────────────────────────────
 
 
-def _bar(close, minutes_ago=1):
-    from backtest.types import Bar
+class _Bar:
+    """Bar stand-in (duck-typed): avoids importing the backtest package."""
 
-    t = NOW - timedelta(minutes=minutes_ago)
-    return Bar(time=t, open=close, high=close + 1, low=close - 1, close=close, volume=1.0)
+    def __init__(self, close, minutes_ago=1):
+        self.time = NOW - timedelta(minutes=minutes_ago)
+        self.open = close
+        self.high = close + 1
+        self.low = close - 1
+        self.close = close
+        self.volume = 1.0
+
+
+def _bar(close, minutes_ago=1):
+    return _Bar(close, minutes_ago)
 
 
 class _Sig:
@@ -154,7 +162,7 @@ def _run_pass(engine, tmp_path, records, truncate_last=False, now=NOW):
     handled = soc.run_stale_order_pass(engine, now=NOW)
     rows = []
     if checks.exists():
-        rows = [json.loads(l) for l in checks.read_text().splitlines() if l.strip()]
+        rows = [json.loads(line) for line in checks.read_text().splitlines() if line.strip()]
     return handled, rows
 
 
@@ -211,15 +219,14 @@ def test_row4_over_24h(tmp_path):
 
 
 def test_row5_over_24h_unregistered():
-    for mode in ("dry", "enforce"):
-        d = ("cancel", "over_24h_unregistered")
-        assert soc.decide_stale_order(NOW, {"placed_at": (NOW - timedelta(hours=25)).isoformat()}, None) == d
+    # record absent is unreachable through the registry pass; pure level
+    facts = {"placed_at": (NOW - timedelta(hours=25)).isoformat()}
+    assert soc.decide_stale_order(NOW, facts, None) == ("cancel", "over_24h_unregistered")
 
 
 def test_row6_unregistered():
-    for mode in ("dry", "enforce"):
-        d = soc.decide_stale_order(NOW, {"placed_at": (NOW - timedelta(hours=2)).isoformat()}, None)
-        assert d == ("keep", "unregistered")
+    facts = {"placed_at": (NOW - timedelta(hours=2)).isoformat()}
+    assert soc.decide_stale_order(NOW, facts, None) == ("keep", "unregistered")
 
 
 def test_row7_strategy_unsupported(tmp_path):
@@ -303,7 +310,7 @@ def test_fresh_order_left_alone(tmp_path):
 
 
 class _ThreadRecorder:
-    instances = []
+    instances: list = []
 
     def __init__(self, target=None, name=None, daemon=None, **kw):
         self.target = target
@@ -317,8 +324,9 @@ class _ThreadRecorder:
 
 
 def test_flag_off_starts_no_thread(tmp_path, monkeypatch):
-    from forex_bot.adapters.ctrader import forward_test_engine as fte
+    import importlib
 
+    fte = importlib.import_module("forex_bot.adapters.ctrader.forward_test_engine")
     eng = fte.ForwardTestEngine.__new__(fte.ForwardTestEngine)
     eng._config = types.SimpleNamespace(stale_order_check_enabled=False, stale_order_check_mode="dry")
     eng._stop_stale_order_check = threading.Event()
@@ -331,8 +339,9 @@ def test_flag_off_starts_no_thread(tmp_path, monkeypatch):
 
 
 def test_flag_on_starts_daemon_thread(tmp_path, monkeypatch):
-    from forex_bot.adapters.ctrader import forward_test_engine as fte
+    import importlib
 
+    fte = importlib.import_module("forex_bot.adapters.ctrader.forward_test_engine")
     eng = fte.ForwardTestEngine.__new__(fte.ForwardTestEngine)
     eng._config = types.SimpleNamespace(stale_order_check_enabled=True, stale_order_check_mode="enforce")
     eng._stop_stale_order_check = threading.Event()
@@ -358,7 +367,9 @@ def test_flag_on_starts_daemon_thread(tmp_path, monkeypatch):
 
 
 def test_loop_waits_to_whole_hour_and_set_event_skips_pass(monkeypatch):
-    from forex_bot.adapters.ctrader import forward_test_engine as fte
+    import importlib
+
+    fte = importlib.import_module("forex_bot.adapters.ctrader.forward_test_engine")
 
     assert fte.ForwardTestEngine._seconds_to_next_hour(datetime(2026, 12, 15, 12, 0, 0)) == 3600
     assert fte.ForwardTestEngine._seconds_to_next_hour(datetime(2026, 12, 15, 12, 59, 59, 500000)) == 0.5
@@ -375,8 +386,9 @@ def test_loop_waits_to_whole_hour_and_set_event_skips_pass(monkeypatch):
 def test_failing_pass_is_contained(monkeypatch):
     """G6: an exception inside a pass is one warning line, never an
     escape into the engine's loop."""
-    from forex_bot.adapters.ctrader import forward_test_engine as fte
+    import importlib
 
+    fte = importlib.import_module("forex_bot.adapters.ctrader.forward_test_engine")
     eng = fte.ForwardTestEngine.__new__(fte.ForwardTestEngine)
     eng._stop_stale_order_check = threading.Event()
     calls = {"n": 0}
@@ -466,17 +478,24 @@ def _family_fixtures(tmp_path, family, attrs, symbol, tf, min_bars):
     return eng, wrapper, min_bars
 
 
+def _imp(path):
+    import importlib
+
+    return importlib.import_module(path)
+
+
 def _real_strategy(family, symbol, attrs):
-    from forex_bot.factory.templates.strategies_v2 import V2Config
+    v2 = _imp("forex_bot.factory.templates.strategies_v2")
+    V2Config = v2.V2Config
 
     if family == "killzone_adx_grid_v5":
-        from forex_bot.factory.templates.strategies_confluence import KillzoneAdxConfluenceStrategy
-        return KillzoneAdxConfluenceStrategy(V2Config(symbol=symbol), **attrs)
+        mod = _imp("forex_bot.factory.templates.strategies_confluence")
+        return mod.KillzoneAdxConfluenceStrategy(V2Config(symbol=symbol), **attrs)
     if family == "donchian_rsi_grid_v5":
-        from forex_bot.factory.templates.strategies_confluence import DonchianRsiRegimeStrategy
-        return DonchianRsiRegimeStrategy(V2Config(symbol=symbol), **attrs)
-    from forex_bot.factory.templates.strategies_htf import DonchianRsiHtfAlignedStrategy
-    return DonchianRsiHtfAlignedStrategy(V2Config(symbol=symbol), **attrs)
+        mod = _imp("forex_bot.factory.templates.strategies_confluence")
+        return mod.DonchianRsiRegimeStrategy(V2Config(symbol=symbol), **attrs)
+    mod = _imp("forex_bot.factory.templates.strategies_htf")
+    return mod.DonchianRsiHtfAlignedStrategy(V2Config(symbol=symbol), **attrs)
 
 
 @pytest.mark.parametrize(
@@ -515,16 +534,19 @@ def test_named_danger_minimum_is_a_real_evaluation(tmp_path, family, attrs, symb
 
 
 def test_minimum_values_derived_from_params():
-    from forex_bot.factory.templates.strategies_v2 import V2Config
-    from forex_bot.factory.templates.strategies_confluence import (
-        DonchianRsiRegimeStrategy,
-        KillzoneAdxConfluenceStrategy,
-    )
-    from forex_bot.factory.templates.strategies_htf import DonchianRsiHtfAlignedStrategy
+    conf = _imp("forex_bot.factory.templates.strategies_confluence")
+    KillzoneAdxConfluenceStrategy = conf.KillzoneAdxConfluenceStrategy
+    DonchianRsiRegimeStrategy = conf.DonchianRsiRegimeStrategy
+    DonchianRsiHtfAlignedStrategy = _imp(
+        "forex_bot.factory.templates.strategies_htf"
+    ).DonchianRsiHtfAlignedStrategy
+    V2Config = _imp("forex_bot.factory.templates.strategies_v2").V2Config
 
     kz = KillzoneAdxConfluenceStrategy(V2Config(symbol="USDJPY"), adx_threshold=22.0)
     dc = DonchianRsiRegimeStrategy(V2Config(symbol="EURUSD"), donchian_period=24)
-    htf = DonchianRsiHtfAlignedStrategy(V2Config(symbol="XAUUSD"), donchian_period=26, htf_ema_period=80)
+    htf = DonchianRsiHtfAlignedStrategy(
+        V2Config(symbol="XAUUSD"), donchian_period=26, htf_ema_period=80
+    )
     assert soc.family_minimum("killzone_adx_grid_v5", kz, 5) == 32
     assert soc.family_minimum("donchian_rsi_grid_v5", dc, 5) == 41
     assert soc.family_minimum("donchian_rsi_htf_grid_v7", htf, 15) == 328
@@ -537,12 +559,32 @@ def test_minimum_values_derived_from_params():
 @pytest.mark.parametrize(
     "family,attrs,symbol,tf,dirn,expect",
     [
-        ("killzone_adx_grid_v5", {"breakout_lookback": 8, "adx_period": 14}, "USDJPY", "M5", "long", "signal_valid"),
-        ("killzone_adx_grid_v5", {"breakout_lookback": 8, "adx_period": 14}, "USDJPY", "M5", "short", "signal_invalid"),
-        ("donchian_rsi_grid_v5", {"donchian_period": 24, "rsi_period": 14}, "EURUSD", "M5", "long", "signal_valid"),
-        ("donchian_rsi_grid_v5", {"donchian_period": 24, "rsi_period": 14}, "EURUSD", "M5", "short", "signal_invalid"),
-        ("donchian_rsi_htf_grid_v7", {"donchian_period": 26, "rsi_period": 14, "htf_ema_period": 80}, "XAUUSD", "M15", "long", "signal_valid"),
-        ("donchian_rsi_htf_grid_v7", {"donchian_period": 26, "rsi_period": 14, "htf_ema_period": 80}, "XAUUSD", "M15", "short", "signal_invalid"),
+        (
+            "killzone_adx_grid_v5", {"breakout_lookback": 8, "adx_period": 14},
+            "USDJPY", "M5", "long", "signal_valid",
+        ),
+        (
+            "killzone_adx_grid_v5", {"breakout_lookback": 8, "adx_period": 14},
+            "USDJPY", "M5", "short", "signal_invalid",
+        ),
+        (
+            "donchian_rsi_grid_v5", {"donchian_period": 24, "rsi_period": 14},
+            "EURUSD", "M5", "long", "signal_valid",
+        ),
+        (
+            "donchian_rsi_grid_v5", {"donchian_period": 24, "rsi_period": 14},
+            "EURUSD", "M5", "short", "signal_invalid",
+        ),
+        (
+            "donchian_rsi_htf_grid_v7",
+            {"donchian_period": 26, "rsi_period": 14, "htf_ema_period": 80},
+            "XAUUSD", "M15", "long", "signal_valid",
+        ),
+        (
+            "donchian_rsi_htf_grid_v7",
+            {"donchian_period": 26, "rsi_period": 14, "htf_ema_period": 80},
+            "XAUUSD", "M15", "short", "signal_invalid",
+        ),
     ],
 )
 def test_signal_positive_negative_per_family(tmp_path, family, attrs, symbol, tf, dirn, expect):
@@ -656,7 +698,9 @@ def test_only_cancel_order_on_the_feed(tmp_path):
 
 @pytest.mark.parametrize("bad_mode", ["enforce ", "EXEC", "off"])
 def test_enabled_bad_mode_raises(bad_mode):
-    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestConfig
+    ForwardTestConfig = _imp(
+        "forex_bot.adapters.ctrader.forward_test_engine"
+    ).ForwardTestConfig
 
     with pytest.raises(ValueError):
         ForwardTestConfig(
@@ -667,7 +711,9 @@ def test_enabled_bad_mode_raises(bad_mode):
 
 
 def test_disabled_bad_mode_does_not_raise():
-    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestConfig
+    ForwardTestConfig = _imp(
+        "forex_bot.adapters.ctrader.forward_test_engine"
+    ).ForwardTestConfig
 
     cfg = ForwardTestConfig(symbol="USDJPY", stale_order_check_enabled=False,
                             stale_order_check_mode="nonsense")
@@ -675,7 +721,9 @@ def test_disabled_bad_mode_does_not_raise():
 
 
 def test_yaml_shape_reaches_both_engine_fields():
-    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestConfig
+    ForwardTestConfig = _imp(
+        "forex_bot.adapters.ctrader.forward_test_engine"
+    ).ForwardTestConfig
 
     roster_cfg = {"stale_order_check": {"enabled": True, "mode": "dry"}}
     # the launcher's exact reading expression
@@ -687,7 +735,11 @@ def test_yaml_shape_reaches_both_engine_fields():
 
 
 def test_family_map_covers_every_roster_entry():
-    from forex_bot.run_wave5_paper_demo import _build_strategies_roster
+    import importlib
+
+    _build_strategies_roster = importlib.import_module(
+        "forex_bot.run_wave5_paper_demo"
+    )._build_strategies_roster
 
     roster = {
         "bar_period_minutes": 5,

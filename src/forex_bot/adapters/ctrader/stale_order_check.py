@@ -7,9 +7,14 @@ milestones add the family registry, the signal check and the hourly pass.
 
 from __future__ import annotations
 
+import importlib
+import json
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
+
+from .stale_orders import REGISTRY_FILENAME, list_open_stale_records, registry_directory
 
 UNDER_1H_SECONDS = 3600
 OVER_24H_SECONDS = 86400
@@ -85,10 +90,13 @@ def decide_stale_order(
             return ("keep", "check_error")  # row 9
         signal = check.get("signal")
         symbol_matched = bool(check.get("symbol_matched"))
+        direction_matches = _norm_direction(
+            getattr(signal, "direction", None)
+        ) == _norm_direction(facts.get("direction"))
         if (
             signal is not None
             and symbol_matched
-            and _norm_direction(getattr(signal, "direction", None)) == _norm_direction(facts.get("direction"))
+            and direction_matches
         ):
             return ("keep", "signal_valid")  # row 10
         base = ("cancel", "signal_invalid")  # row 11
@@ -100,9 +108,9 @@ def decide_stale_order(
 # ── Family minimum bars (the named danger, settled) ─────────────────────
 # Each minimum is a pure function of the strategy's OWN parameters,
 # mirroring the strategy's bar-count guard verbatim:
-#   killzone_adx_grid_v5     strategies_confluence.py:65   len < max(breakout_lookback, adx_period*2+2) + 2
+#   killzone_adx_grid_v5     strategies_confluence.py:65  len < max(breakout_lookback, adx_period*2+2) + 2
 #   donchian_rsi_grid_v5     strategies_confluence.py:115  len < donchian_period + rsi_period + 3
-#   donchian_rsi_htf_grid_v7 strategies_htf.py:129-133     len < max(donchian+rsi+3, (60//tf_minutes)*(htf_ema_period+2))
+#   donchian_rsi_htf_grid_v7  strategies_htf.py:129-133  len < max(donchian+rsi+3, (60//tf)*(htf_ema+2))
 # ``evaluate`` returns None BOTH below these counts and on a genuine
 # no-signal evaluation, so the check decides ``bars_unavailable`` from
 # this explicit minimum BEFORE calling evaluate — a cold engine with
@@ -175,11 +183,17 @@ def signal_check(engine: Any, record: dict) -> Optional[dict]:
         return {"status": "error", "error": str(exc), "signal": None, "symbol_matched": False}
     if len(bars) < minimum:
         return {"status": "bars_unavailable", "signal": None, "symbol_matched": False}
-    from backtest.types import MarketState, SessionType, determine_session
+    # importlib keeps this module light (no pandas-weighted backtest
+    # package chain at engine-thread import time).
+    bt_types = importlib.import_module("backtest.types")
 
     latest = bars[-1] if bars else None
-    session = determine_session(latest.time) if latest else SessionType.OUTSIDE
-    state = MarketState(bars=bars, current_session=session)
+    session = (
+        bt_types.determine_session(latest.time)
+        if latest
+        else bt_types.SessionType.OUTSIDE
+    )
+    state = bt_types.MarketState(bars=bars, current_session=session)
     try:
         signal = strategy.evaluate(state)
     except Exception as exc:  # noqa: BLE001 — row 9: keep with check_error
@@ -190,11 +204,6 @@ def signal_check(engine: Any, record: dict) -> Optional[dict]:
 
 
 # ── The hourly pass (M4) ────────────────────────────────────────────────
-
-from pathlib import Path  # noqa: E402 — pass-layer imports
-import json  # noqa: E402
-
-from .stale_orders import REGISTRY_FILENAME, list_open_stale_records, registry_directory  # noqa: E402
 
 logger = logging.getLogger("ayumi.forward_test")
 
