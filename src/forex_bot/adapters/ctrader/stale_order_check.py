@@ -3,6 +3,19 @@
 The table (spec section 5 + the added ``no_broker_id`` row), in precedence
 order, as a pure function: no I/O, no broker call, no mode. Later
 milestones add the family registry, the signal check and the hourly pass.
+
+Rework R2 — recorded trade-offs (documented, NOT fixed in this card):
+1. The bar-cache generation used for the identity recheck is ENGINE-WIDE
+   (one integer for every symbol/timeframe). A write for an UNRELATED
+   symbol or timeframe during a check turns that check's result into a
+   keep (``bar_changed``), and continuous unrelated writes can delay a
+   cancel indefinitely. This is safe by construction — it can never cause
+   a false cancel — but it is a liveness trade-off.
+2. A bar written AFTER the identity recheck and BEFORE the cancel call is
+   a remaining narrow race the recheck protocol cannot close (the capture
+   and the cancel are not atomic). It can only delay a cancel decision
+   made on a marginally stale snapshot; the recorded decision still
+   requires captured == latest at recheck time.
 """
 
 from __future__ import annotations
@@ -10,16 +23,52 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import queue
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional, Tuple
 
 from .stale_orders import REGISTRY_FILENAME, list_open_stale_records, registry_directory
 
 UNDER_1H_SECONDS = 3600
 OVER_24H_SECONDS = 86400
 
+# Rework R2/F2: bounded wait for the shared evaluate worker. Default
+# 30.0 s: the slowest roster strategy is the HTF family at about 328
+# closed bars, whose ``evaluate`` is pure-python indicator arithmetic
+# measured in milliseconds; 30 s is ~2 orders of magnitude of headroom
+# while bounding how long a hung evaluator delays ONE record (never the
+# engine lock — see StrategyEvaluateWorker).
+DEFAULT_EVALUATE_TIMEOUT_S = 30.0
+
 VALID_MODES = ("dry", "enforce")
+
+# Age classes returned by classify_age — the ONE classifier for elapsed
+# time (rework R2/F1: nothing else in this module compares ages).
+AGE_UNKNOWN = "age_unknown"
+AGE_UNDER_1H = "under_1h"
+AGE_SIGNAL_CHECK = "signal_check"
+AGE_OVER_24H = "over_24h"
+
+
+def classify_age(now: datetime, placed: Optional[datetime]) -> str:
+    """Rework R2/F1: classify the REAL (fractional) elapsed seconds.
+
+    The single source of age truth: the eligibility gate, the decision
+    table and the pass-ordering helper all read this class; no code path
+    compares a truncated integer. Strictly greater than 86400.0 seconds
+    is over-24h whatever the fraction; 3600.0 and 86400.0 exactly are
+    inside the signal-check interval (inclusive lower / inclusive upper).
+    """
+    if placed is None:
+        return AGE_UNKNOWN
+    age = (now - placed).total_seconds()
+    if age < UNDER_1H_SECONDS:
+        return AGE_UNDER_1H
+    if age > OVER_24H_SECONDS:
+        return AGE_OVER_24H
+    return AGE_SIGNAL_CHECK
 
 
 def _parse_ts(value: Any) -> Optional[datetime]:
@@ -68,12 +117,12 @@ def decide_stale_order(
     placed = _parse_ts(facts.get("placed_at"))
     if placed is None:
         return ("keep", "age_unknown")  # row 1
-    age = (now - placed).total_seconds()
-    if age < UNDER_1H_SECONDS:
-        return ("keep", "under_1h")  # row 2 (under 3600 s)
+    age_class = classify_age(now, placed)  # rework R2/F1: the ONE classifier
+    if age_class == AGE_UNDER_1H:
+        return ("keep", "under_1h")  # row 2 (under 3600 s, real seconds)
     if record is not None and not str(record.get("client_order_id") or "").strip():
         return ("keep", "no_broker_id")  # row 3 (added): no broker id → never cancellable
-    if age > OVER_24H_SECONDS:
+    if age_class == AGE_OVER_24H:
         if record is not None:
             base = ("cancel", "over_24h")  # row 4
         else:
@@ -96,6 +145,18 @@ def decide_stale_order(
             # rework F2: the engine's latest-bar identity is unknown —
             # the equality proof cannot be made, so keep.
             return ("keep", "bar_identity_unknown")
+        if status == "lock_owned":
+            # rework R2/F2: the caller PROVABLY owns the engine lock;
+            # evaluate was never run (it would hold the lock) — keep.
+            return ("keep", "lock_owner")
+        if status == "evaluate_timeout":
+            # rework R2/F2: the shared worker's bounded wait expired —
+            # IRREVOCABLE keep; no late result can change this row.
+            return ("keep", "evaluate_timeout")
+        if status == "evaluate_busy":
+            # rework R2/F2: the single worker is busy/stuck on another
+            # record — the same irrevocable keep, without waiting.
+            return ("keep", "evaluate_busy")
         signal = check.get("signal")
         symbol_matched = bool(check.get("symbol_matched"))
         direction_matches = _norm_direction(
@@ -162,6 +223,173 @@ def _tf_minutes_from_record(record: dict, engine: Any) -> int:
     return int(getattr(getattr(engine, "_config", None), "bar_period_minutes", 5) or 5)
 
 
+# ── Rework R2/F2: the ONE shared engine-owned evaluate worker ─────────────
+
+
+class _EvaluateCell:
+    """One submitted job's output cell. After a timeout the checker marks
+    the cell abandoned and never reads it again: a late result lands in a
+    cell nobody reads and is discarded (it can commit no row, no journal
+    line and no engine state)."""
+
+    __slots__ = ("result", "error", "done", "picked", "abandoned")
+
+    def __init__(self):
+        self.result = None
+        self.error = None
+        self.done = threading.Event()
+        self.picked = threading.Event()
+        self.abandoned = False
+
+
+class StrategyEvaluateWorker:
+    """ONE shared daemon worker, owned by the engine, slot of one.
+
+    Rework R2/F2 (the mechanism Rin named, after two alternatives were
+    rejected as unsound): ``strategy.evaluate`` must NEVER run on a thread
+    that owns the engine lock. A per-record thread cannot be stopped on
+    timeout (hung evaluators would accumulate), and a bare RLock has no
+    public ownership query, so ownership detection by ``acquire(False)``
+    is impossible. This worker is the fix: at most ONE live thread for
+    the engine's whole lifetime, at most one active task at a time.
+
+    The worker never touches the engine, the lock or the registry: it
+    receives a plain callable (closing over the bounded bar copy and a
+    bt_types.MarketState — plain data) and returns plain data.
+    """
+
+    THREAD_NAME = "forward-test-stale-eval-worker"
+    _IDLE_POLL_S = 0.25
+
+    def __init__(self) -> None:
+        self._queue: "queue.Queue[Tuple[_EvaluateCell, Callable[[], Any]]]" = queue.Queue(maxsize=1)
+        self._submit_lock = threading.Lock()
+        self._inflight = False
+        self._thread: Optional[threading.Thread] = None
+        self._stop_event = threading.Event()
+
+    def submit(self, fn: Callable[[], Any], timeout: float) -> Tuple[str, Any]:
+        """Run ``fn`` on the worker, wait up to ``timeout`` seconds.
+
+        Returns ("ok", result) | ("error", exception) | ("timeout", None)
+        | ("busy", None). "busy" means the slot is already taken — the
+        caller keeps without waiting. After "timeout" the cell is marked
+        abandoned: nothing that arrives later may commit anything.
+        """
+        with self._submit_lock:
+            if self._inflight:
+                return ("busy", None)
+            self._inflight = True
+        cell = _EvaluateCell()
+        try:
+            self._queue.put_nowait((cell, fn))
+        except queue.Full:  # unreachable under _inflight, kept fail-safe
+            with self._submit_lock:
+                self._inflight = False
+            return ("busy", None)
+        self._ensure_thread()
+        # The bounded wait covers EVALUATION, not pickup: wait for the
+        # worker to take the job first, then wait for the result.
+        if not cell.picked.wait(timeout):
+            cell.abandoned = True  # a late write lands here and is discarded
+            return ("timeout", None)
+        if not cell.done.wait(timeout):
+            cell.abandoned = True  # a late write lands here and is discarded
+            return ("timeout", None)
+        if cell.error is not None:
+            return ("error", cell.error)
+        return ("ok", cell.result)
+
+    def _ensure_thread(self) -> None:
+        with self._submit_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._thread = threading.Thread(
+                target=self._run,
+                name=self.THREAD_NAME,
+                daemon=True,
+            )
+            self._thread.start()
+
+    def _release_slot(self, cell: _EvaluateCell) -> None:
+        cell.done.set()
+        with self._submit_lock:
+            self._inflight = False
+
+    def _run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                cell, fn = self._queue.get(timeout=self._IDLE_POLL_S)
+            except queue.Empty:
+                continue
+            cell.picked.set()
+            if cell.abandoned:
+                # timed out before pickup: never evaluate, never commit
+                self._release_slot(cell)
+                continue
+            try:
+                cell.result = fn()
+            except BaseException as exc:  # noqa: BLE001 — row 9 semantics, contained
+                cell.error = exc
+            self._release_slot(cell)
+
+    def stop(self, join_timeout: float = 2.0) -> None:
+        """End the worker WITHOUT blocking on a hung evaluator: bounded
+        join, and the thread is a daemon, so a stuck ``evaluate`` cannot
+        hold stop() open."""
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(join_timeout)
+
+    def live_thread_count(self) -> int:
+        thread = self._thread
+        return 1 if thread is not None and thread.is_alive() else 0
+
+
+def _worker_for(engine: Any) -> StrategyEvaluateWorker:
+    """The engine's single worker, created lazily ONLY when the stale-order
+    check is enabled (the only caller of this path is an enabled pass)."""
+    worker = getattr(engine, "_stale_evaluate_worker", None)
+    if worker is None:
+        worker = StrategyEvaluateWorker()
+        engine._stale_evaluate_worker = worker
+    return worker
+
+
+def _lock_owned_by_current_thread(engine: Any) -> bool:
+    """True only when the engine's lock PROVES the current thread owns it.
+    A plain RLock (no ownership query) answers False — conservatively:
+    evaluation proceeds on the shared worker instead."""
+    lock = getattr(engine, "_lock", None)
+    query = getattr(lock, "is_owned_by_current_thread", None)
+    return bool(query()) if callable(query) else False
+
+
+def _evaluate_on_worker(engine: Any, strategy: Any, state: Any) -> dict:
+    """Submit ONE evaluate to the shared worker with a bounded wait."""
+    config = getattr(engine, "_config", None)
+    timeout = float(
+        getattr(config, "stale_order_evaluate_timeout", DEFAULT_EVALUATE_TIMEOUT_S)
+        or DEFAULT_EVALUATE_TIMEOUT_S
+    )
+    status, payload = _worker_for(engine).submit(
+        lambda: strategy.evaluate(state), timeout=timeout
+    )
+    if status == "busy":
+        return {"status": "evaluate_busy", "signal": None, "symbol_matched": False}
+    if status == "timeout":
+        return {"status": "evaluate_timeout", "signal": None, "symbol_matched": False}
+    if status == "error":
+        return {
+            "status": "error",
+            "error": str(payload),
+            "signal": None,
+            "symbol_matched": False,
+        }
+    return {"status": "ok", "signal": payload, "symbol_matched": None}
+
+
 def _capture_bars_and_identity(engine: Any, key: str) -> tuple[list, Any]:
     """Rework F2: an immutable copy of the closed bars for ``key`` AND the
     engine's bar-cache generation, captured in ONE critical section under
@@ -199,12 +427,11 @@ def signal_check(engine: Any, record: dict) -> Optional[dict]:
     bar is never read (only ``engine._bars``); the limit price is never
     compared.
 
-    Rework F2: the snapshot and the engine's bar-cache generation are
-    captured atomically under the engine's lock; ``evaluate`` runs with
-    the lock released; the identity is re-read under the lock afterwards.
-    An unknown identity or any accepted cache write between capture and
-    recheck yields a keep (``bar_changed`` / ``bar_identity_unknown``) —
-    a cancel requires captured == latest.
+    Rework R2/F2: a caller that PROVABLY owns the engine lock gets a keep
+    with its own reason (``lock_owned``) and ``evaluate`` is never run;
+    otherwise ``evaluate`` is submitted to the ONE shared engine-owned
+    daemon worker (slot of one) with a bounded wait. The lock is never
+    held during evaluation by anyone, whoever calls the check.
     """
     label = str(record.get("strategy_id") or "")
     strategy = None
@@ -216,6 +443,11 @@ def signal_check(engine: Any, record: dict) -> Optional[dict]:
     family = families.get(label)
     if strategy is None or family not in SUPPORTED_FAMILIES:
         return None
+    # Rework R2/F2: proven lock ownership → keep WITHOUT evaluation, before
+    # any bar-cache read. evaluate would otherwise run re-entrantly under
+    # the caller's lock and stall every other lock user.
+    if _lock_owned_by_current_thread(engine):
+        return {"status": "lock_owned", "signal": None, "symbol_matched": False}
     symbol = str(record.get("symbol") or "").upper().replace("/", "")
     tf_minutes = _tf_minutes_from_record(record, engine)
     bars, captured = _capture_bars_and_identity(engine, f"{symbol}:{tf_minutes}")
@@ -238,12 +470,15 @@ def signal_check(engine: Any, record: dict) -> Optional[dict]:
     state = bt_types.MarketState(bars=bars, current_session=session)
     declared = {str(s).upper().replace("/", "") for s in (getattr(strategy, "symbols", None) or [])}
     symbol_matched = symbol in declared if declared else False
-    try:
-        # The lock is NOT held here: a slow or hung evaluate must never
-        # stall the engine's live loop (rework F2).
-        signal = strategy.evaluate(state)
-    except Exception as exc:  # noqa: BLE001 — row 9: keep with check_error
-        return {"status": "error", "error": str(exc), "signal": None, "symbol_matched": False}
+    # Rework R2/F2: evaluate runs on the ONE shared daemon worker owned by
+    # the engine — never on this thread, never under the engine lock. A
+    # slow or hung evaluator delays at most THIS record for the bounded
+    # wait; the lock stays free for the live bar writer the whole time.
+    check = _evaluate_on_worker(engine, strategy, state)
+    if check["status"] != "ok":
+        check["symbol_matched"] = symbol_matched
+        return check
+    signal = check["signal"]
     identity = _read_identity(engine)
     if captured is None or identity is None:
         return {
@@ -268,10 +503,10 @@ logger = logging.getLogger("ayumi.forward_test")
 
 
 def _is_over_24h(record: dict, now: datetime) -> bool:
+    # Rework R2/F1: the pass-ordering helper reads the SAME age classifier
+    # as everything else — a fraction over 24 h is handled first.
     placed = _parse_ts(record.get("placed_at"))
-    if placed is None:
-        return False
-    return (now - placed).total_seconds() > OVER_24H_SECONDS
+    return classify_age(now, placed) == AGE_OVER_24H
 
 
 CHECKS_FILENAME = "stale_order_checks.jsonl"
@@ -300,16 +535,17 @@ def _handle_one(engine: Any, record: dict, mode: str, now: datetime, path: Path)
         "strategy_id": record.get("strategy_id"),
     }
     placed = _parse_ts(facts["placed_at"])
+    age_class = classify_age(now, placed)  # rework R2/F1: the ONE classifier
+    # The integer below is a journal FIELD ONLY — it never decides (R2/F1).
     age_seconds = int((now - placed).total_seconds()) if placed is not None else None
     # Rework F1: precedence BEFORE strategy work. Rows 1–6 and the
     # over-24-hour pair are decided with NO strategy evaluation and no
     # bar-cache read; signal_check runs only for a record with a broker
-    # id, aged 3600–86400 s inclusive. An over-24-hour cancel therefore
-    # never depends on any strategy's evaluate finishing.
+    # id, aged 3600–86400 s inclusive (real, untruncated seconds). An
+    # over-24-hour cancel therefore never depends on any strategy's
+    # evaluate finishing.
     eligible = (
-        placed is not None
-        and age_seconds is not None
-        and UNDER_1H_SECONDS <= age_seconds <= OVER_24H_SECONDS
+        age_class == AGE_SIGNAL_CHECK
         and record is not None
         and bool(str(record.get("client_order_id") or "").strip())
     )
