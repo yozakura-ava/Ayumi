@@ -4521,7 +4521,7 @@ class ForwardTestEngine:
                 # back to the broker id.
                 _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
                 if _rk and maybe_close_stale_order(self, _rk, outcome.status):
-                    self._stale_order_keys.pop(id(order), None)
+                    getattr(self, "_stale_order_keys", {}).pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -4580,7 +4580,7 @@ class ForwardTestEngine:
                 # back to the broker id.
                 _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
                 if _rk and maybe_close_stale_order(self, _rk, outcome.status):
-                    self._stale_order_keys.pop(id(order), None)
+                    getattr(self, "_stale_order_keys", {}).pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -4622,7 +4622,7 @@ class ForwardTestEngine:
                 # back to the broker id.
                 _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
                 if _rk and maybe_close_stale_order(self, _rk, outcome.status):
-                    self._stale_order_keys.pop(id(order), None)
+                    getattr(self, "_stale_order_keys", {}).pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -4649,7 +4649,7 @@ class ForwardTestEngine:
                 # back to the broker id.
                 _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
                 if _rk and maybe_close_stale_order(self, _rk, outcome.status):
-                    self._stale_order_keys.pop(id(order), None)
+                    getattr(self, "_stale_order_keys", {}).pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -5257,7 +5257,7 @@ class ForwardTestEngine:
                         or current_order_id
                         or order_id,
                     ):
-                        self._stale_order_keys.pop(id(order), None)
+                        getattr(self, "_stale_order_keys", {}).pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
