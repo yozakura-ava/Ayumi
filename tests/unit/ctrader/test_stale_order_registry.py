@@ -1,0 +1,292 @@
+"""Unit tests for the stale-order registry (card 631e2c1f).
+
+Fakes only — never touches a broker, an account, or the live engine.
+Covers:
+- M1: one eleven-field record per LIMIT placement; MARKET writes nothing (G1).
+- Binding rule: a failing registry write cannot break the placement path (G2).
+- M2: closing records with reason; rehydrate returns only still-open
+  records (G3); truncated last line skipped + logged, never raises.
+- Rule 31 boundaries: falsy-zero entry_price (engine treats it as
+  MARKET at forward_test_engine.py:4251), missing registry file,
+  truncated last line, empty account scope fallback path.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from forex_bot.adapters.ctrader.stale_orders import (
+    REGISTRY_FILENAME,
+    close_stale_order,
+    record_stale_order_for_placement,
+    registry_path,
+    rehydrate_stale_orders,
+)
+
+
+class _FakeDirection:
+    def __init__(self, value: str):
+        self.value = value
+
+
+class _FakeConfig:
+    def __init__(self, ladder_state_path=None):
+        self.ladder_state_path = ladder_state_path
+
+
+class _FakeOrder:
+    def __init__(self, order_id="cid-123", symbol="EURUSD", price=1.1000,
+                 order_type_name="LIMIT"):
+        self.order_id = order_id
+        self.symbol = symbol
+        self.price = price
+        self.order_type = types.SimpleNamespace(name=order_type_name)
+
+
+class _FakeSignal:
+    def __init__(self, entry_price=1.1000):
+        self.symbol = "EURUSD"
+        self.direction = _FakeDirection("buy")
+        self.entry_price = entry_price
+        self.stop_loss = 1.0900
+        self.take_profit_1 = 1.1200
+        self.timeframe = "M15"
+        self.strategy_family = "rsi_v2"
+        self.strategy_id = "dc-rsi-1"
+        self.timestamp = "2026-12-15T15:00:00+00:00"
+
+
+class _FakeEngine:
+    def __init__(self, ladder_state_path=None, scope="acct_test"):
+        self._config = _FakeConfig(ladder_state_path)
+        self._scope = scope
+
+    def _account_scope_key(self):
+        return self._scope
+
+
+LIMIT = types.SimpleNamespace(name="LIMIT")
+MARKET = types.SimpleNamespace(name="MARKET")
+
+
+def _record(tmp_path, order_type=LIMIT, order=None, signal=None,
+            engine=None, strategy_id="dc-rsi-1"):
+    engine = engine or _FakeEngine()
+    order = order or _FakeOrder()
+    signal = signal or _FakeSignal()
+    return record_stale_order_for_placement(
+        engine, order, signal, strategy_id, order_type,
+        path=tmp_path / REGISTRY_FILENAME,
+    )
+
+
+# ---------------------------------------------------------------------------
+# M1 — the record
+# ---------------------------------------------------------------------------
+
+def test_limit_placement_writes_eleven_field_record(tmp_path):
+    assert _record(tmp_path) is True
+    path = tmp_path / REGISTRY_FILENAME
+    lines = path.read_text().splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    for field in (
+        "client_order_id", "account_id", "symbol", "timeframe", "direction",
+        "strategy_id", "strategy_family", "entry_level", "placed_at",
+        "broker_created_at", "signal_time",
+    ):
+        assert field in record, field
+    assert record["client_order_id"] == "cid-123"
+    assert record["account_id"] == "acct_test"
+    assert record["symbol"] == "EURUSD"
+    assert record["timeframe"] == "M15"
+    assert record["direction"] == "buy"
+    assert record["strategy_id"] == "dc-rsi-1"
+    assert record["strategy_family"] == "rsi_v2"
+    assert record["entry_level"] == 1.1000
+    assert record["signal_time"] == "2026-12-15T15:00:00+00:00"
+    assert record["broker_created_at"] is None
+    assert record["placed_at"]
+
+
+def test_append_only_multiple_limit_placements(tmp_path):
+    assert _record(tmp_path, order=_FakeOrder(order_id="cid-1")) is True
+    assert _record(tmp_path, order=_FakeOrder(order_id="cid-2")) is True
+    lines = (tmp_path / REGISTRY_FILENAME).read_text().splitlines()
+    assert [json.loads(l)["client_order_id"] for l in lines] == ["cid-1", "cid-2"]
+
+
+# ---------------------------------------------------------------------------
+# G1 — MARKET writes nothing
+# ---------------------------------------------------------------------------
+
+def test_g1_market_placement_writes_no_record(tmp_path):
+    assert _record(tmp_path, order_type=MARKET) is False
+    assert not (tmp_path / REGISTRY_FILENAME).exists()
+
+
+def test_g1_falsy_zero_entry_price_is_market_no_record(tmp_path):
+    # Rule 31: the engine treats a falsy (zero) entry_price as MARKET
+    # (forward_test_engine.py:4251: LIMIT if signal.entry_price else MARKET),
+    # so the placement path passes MARKET and the registry writes nothing.
+    signal = _FakeSignal(entry_price=0.0)
+    order = _FakeOrder(price=None, order_type_name="MARKET")
+    assert _record(tmp_path, order_type=MARKET, order=order, signal=signal) is False
+    assert not (tmp_path / REGISTRY_FILENAME).exists()
+
+
+# ---------------------------------------------------------------------------
+# G2 — the write cannot break an order
+# ---------------------------------------------------------------------------
+
+def test_g2_failing_registry_write_does_not_propagate(tmp_path, monkeypatch):
+    # Defect injection target: the try/except inside
+    # record_stale_order_for_placement. With the guard present, a raise
+    # from the file append is contained (returns False) — the placement
+    # path "still succeeds" from the caller's point of view.
+    def _boom(path, line):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(
+        "forex_bot.adapters.ctrader.stale_orders._append_line", _boom
+    )
+    assert _record(tmp_path) is False  # placement path not disturbed
+
+
+def test_g2_engine_call_site_guard_is_warning_only(tmp_path, monkeypatch):
+    # The engine's own belt-and-braces guard at the placement call site:
+    # the engine wraps the registry call in try/except + one warning
+    # line, so even a raising registry function cannot disturb the
+    # placement path. Simulated here with the same guard shape, writing
+    # only under tmp_path.
+    from forex_bot.adapters.ctrader import stale_orders
+
+    calls = []
+
+    def _explode(*a, **k):
+        calls.append(k.get("path"))
+        raise RuntimeError("registry exploded")
+
+    monkeypatch.setattr(stale_orders, "record_stale_order_for_placement", _explode)
+    guard_path = tmp_path / REGISTRY_FILENAME
+    try:
+        # Same shape as the engine call site in _execute_signal_live.
+        try:
+            stale_orders.record_stale_order_for_placement(
+                None, None, None, "", LIMIT, path=guard_path
+            )
+        except Exception:
+            pass  # engine call site: one warning line, path continues
+    finally:
+        monkeypatch.undo()
+    assert calls == [guard_path]  # the guarded call was attempted exactly once
+
+
+# ---------------------------------------------------------------------------
+# M2 — closing records + rehydrate
+# ---------------------------------------------------------------------------
+
+def test_close_records_carry_reason(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    record_stale_order_for_placement(engine, _FakeOrder(), _FakeSignal(),
+                                     "dc-rsi-1", LIMIT, path=path)
+    assert close_stale_order(engine, "cid-123", types.SimpleNamespace(name="FILLED"),
+                             path=path) is True
+    assert close_stale_order(engine, "cid-other", types.SimpleNamespace(name="CANCELLED"),
+                             path=path) is True
+    lines = path.read_text().splitlines()
+    closes = [json.loads(l) for l in lines if json.loads(l)["type"] == "close"]
+    assert [c["reason"] for c in closes] == ["filled", "cancelled"]
+    assert all(c["closed_at"] for c in closes)
+
+
+def test_g3_rehydrate_returns_only_still_open(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    record_stale_order_for_placement(
+        engine, _FakeOrder(order_id="open-1"), _FakeSignal(), "s", LIMIT, path=path)
+    record_stale_order_for_placement(
+        engine, _FakeOrder(order_id="done-1"), _FakeSignal(), "s", LIMIT, path=path)
+    close_stale_order(engine, "done-1", types.SimpleNamespace(name="REJECTED"),
+                      path=path)
+    result = rehydrate_stale_orders(engine, path=path)
+    ids = [r["client_order_id"] for r in result["open"]]
+    assert ids == ["open-1"]
+    assert result["closed"] == ["done-1"]
+
+
+def test_g3_rehydrate_defect_returns_closed_record(tmp_path):
+    # "Defect alone" red simulation: a rehydrate that does NOT filter by
+    # closing lines returns the closed record — this is the behaviour the
+    # G3 round-trip test above rejects.
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    record_stale_order_for_placement(
+        engine, _FakeOrder(order_id="done-1"), _FakeSignal(), "s", LIMIT, path=path)
+    close_stale_order(engine, "done-1", types.SimpleNamespace(name="CANCELLED"),
+                      path=path)
+    result = rehydrate_stale_orders(engine, path=path)
+    assert [r["client_order_id"] for r in result["open"]] == []
+    unfiltered = [json.loads(l) for l in path.read_text().splitlines()
+                  if json.loads(l).get("type") != "close"]
+    assert [r["client_order_id"] for r in unfiltered] == ["done-1"]
+
+
+# ---------------------------------------------------------------------------
+# Rule 31 boundaries
+# ---------------------------------------------------------------------------
+
+def test_r31_missing_registry_file_rehydrates_empty(tmp_path):
+    result = rehydrate_stale_orders(_FakeEngine(),
+                                    path=tmp_path / "absent.jsonl")
+    assert result == {"open": [], "closed": []}
+    assert not (tmp_path / "absent.jsonl").exists()  # not created
+
+
+def test_r31_truncated_last_line_skipped_and_logged(tmp_path, caplog):
+    path = tmp_path / REGISTRY_FILENAME
+    good = json.dumps({"type": "open", "client_order_id": "ok-1",
+                       "symbol": "EURUSD"})
+    path.write_text(good + "\n" + '{"type": "open", "client_order_')
+    with caplog.at_level(logging.WARNING):
+        result = rehydrate_stale_orders(_FakeEngine(), path=path)
+    assert [r["client_order_id"] for r in result["open"]] == ["ok-1"]
+    assert any("skipping unreadable" in r.message for r in caplog.records)
+
+
+def test_r31_truncated_line_never_raises(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    path.write_text("not json at all\n")
+    result = rehydrate_stale_orders(_FakeEngine(), path=path)
+    assert result == {"open": [], "closed": []}
+
+
+def test_r31_empty_account_scope_falls_back_to_shared_dir(tmp_path, monkeypatch):
+    # Empty scope (the _ladder_state_path fallback): no explicit pin, no
+    # env pin, no scope → data/rsi_v2/live/<filename> relative to cwd.
+    monkeypatch.delenv("RSI_V2_LIVE_ARTIFACTS_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    engine = _FakeEngine(scope=None)
+    assert registry_path(engine) == Path("data") / "rsi_v2" / "live" / REGISTRY_FILENAME
+    # The relative fallback path resolves against the engine's working
+    # directory (chdir'd to tmp_path) — verify without touching the repo:
+    record_stale_order_for_placement(
+        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT,
+        path=tmp_path / "data" / "rsi_v2" / "live" / REGISTRY_FILENAME,
+    )
+    assert (tmp_path / "data" / "rsi_v2" / "live" / REGISTRY_FILENAME).exists()
+
+
+def test_r31_env_pin_and_explicit_pin_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("RSI_V2_LIVE_ARTIFACTS_DIR", str(tmp_path / "envpin"))
+    engine = _FakeEngine(scope=None)
+    assert registry_path(engine) == tmp_path / "envpin" / REGISTRY_FILENAME
+    pinned = _FakeEngine(ladder_state_path=str(tmp_path / "roster" / "ladder_state.json"))
+    assert registry_path(pinned) == tmp_path / "roster" / REGISTRY_FILENAME
