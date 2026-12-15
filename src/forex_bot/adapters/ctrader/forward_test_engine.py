@@ -4344,10 +4344,10 @@ class ForwardTestEngine:
         # own try/except — a write failure is one warning line and can
         # never change, delay or block an order.
         try:
-            from .stale_orders import record_stale_order_for_placement
+            from .stale_orders import register_stale_order
 
-            record_stale_order_for_placement(
-                self, order, signal, strategy_id, order_type
+            register_stale_order(
+                self, order, signal, strategy_id, order_type, intent_id=intent_id
             )
         except Exception as exc:  # noqa: BLE001 — registry write is best-effort
             logger.warning(
@@ -4515,9 +4515,13 @@ class ForwardTestEngine:
             try:
                 from .stale_orders import maybe_close_stale_order
 
-                maybe_close_stale_order(
-                    self, getattr(order, "order_id", ""), outcome.status
-                )
+                # Rework r2 (F2): close keys on the stable registry key
+                # held since placement; a missing key (no LIMIT record, or
+                # the record write failed) appends nothing — never falls
+                # back to the broker id.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk and maybe_close_stale_order(self, _rk, outcome.status):
+                    self._stale_order_keys.pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -4570,9 +4574,13 @@ class ForwardTestEngine:
             try:
                 from .stale_orders import maybe_close_stale_order
 
-                maybe_close_stale_order(
-                    self, getattr(order, "order_id", ""), outcome.status
-                )
+                # Rework r2 (F2): close keys on the stable registry key
+                # held since placement; a missing key (no LIMIT record, or
+                # the record write failed) appends nothing — never falls
+                # back to the broker id.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk and maybe_close_stale_order(self, _rk, outcome.status):
+                    self._stale_order_keys.pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -4608,9 +4616,13 @@ class ForwardTestEngine:
             try:
                 from .stale_orders import maybe_close_stale_order
 
-                maybe_close_stale_order(
-                    self, getattr(order, "order_id", ""), outcome.status
-                )
+                # Rework r2 (F2): close keys on the stable registry key
+                # held since placement; a missing key (no LIMIT record, or
+                # the record write failed) appends nothing — never falls
+                # back to the broker id.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk and maybe_close_stale_order(self, _rk, outcome.status):
+                    self._stale_order_keys.pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -4631,9 +4643,13 @@ class ForwardTestEngine:
             try:
                 from .stale_orders import maybe_close_stale_order
 
-                maybe_close_stale_order(
-                    self, getattr(order, "order_id", ""), outcome.status
-                )
+                # Rework r2 (F2): close keys on the stable registry key
+                # held since placement; a missing key (no LIMIT record, or
+                # the record write failed) appends nothing — never falls
+                # back to the broker id.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk and maybe_close_stale_order(self, _rk, outcome.status):
+                    self._stale_order_keys.pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -5227,12 +5243,21 @@ class ForwardTestEngine:
             try:
                 from .stale_orders import close_stale_order
 
-                close_stale_order(
-                    self,
-                    cb_order_id or current_order_id or order_id,
-                    rv_status,
-                    message,
-                )
+                # Rework r2 (F2): close keys on the stable registry key;
+                # the broker-id fallback is kept only for this closure's
+                # own matching logic, never as the registry close key.
+                _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
+                if _rk:
+                    if close_stale_order(
+                        self,
+                        _rk,
+                        rv_status,
+                        message,
+                        client_order_id=cb_order_id
+                        or current_order_id
+                        or order_id,
+                    ):
+                        self._stale_order_keys.pop(id(order), None)
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",

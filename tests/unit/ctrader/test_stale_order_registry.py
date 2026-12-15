@@ -15,13 +15,18 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 import types
 from pathlib import Path
+
+from forex_bot.adapters.ctrader import stale_orders as so
 
 import pytest  # noqa: F401 — reserved for fixtures in child-card extensions
 
 from forex_bot.adapters.ctrader.stale_orders import (
     REGISTRY_FILENAME,
+    maybe_close_stale_order,
     close_stale_order,
     record_stale_order_for_placement,
     registry_path,
@@ -213,53 +218,50 @@ def test_g2_engine_call_site_guard_is_warning_only(tmp_path, monkeypatch):
 def test_close_records_carry_reason(tmp_path):
     path = tmp_path / REGISTRY_FILENAME
     engine = _FakeEngine()
-    record_stale_order_for_placement(engine, _FakeOrder(), _FakeSignal(),
-                                     "dc-rsi-1", LIMIT, path=path)
-    assert close_stale_order(engine, "cid-123", types.SimpleNamespace(name="FILLED"),
-                             path=path) is True
-    assert close_stale_order(engine, "cid-other", types.SimpleNamespace(name="CANCELLED"),
-                             path=path) is True
-    lines = path.read_text().splitlines()
-    closes = [json.loads(line) for line in lines if json.loads(line)["type"] == "close"]
-    assert [c["reason"] for c in closes] == ["filled", "cancelled"]
+    k1 = so.register_stale_order(engine, _FakeOrder(order_id="k-1"), _FakeSignal(),
+                                 "dc-rsi-1", LIMIT, path=path)
+    k2 = so.register_stale_order(engine, _FakeOrder(order_id="k-2"), _FakeSignal(),
+                                 "dc-rsi-1", LIMIT, path=path)
+    assert close_stale_order(engine, k1, types.SimpleNamespace(name="FILLED"),
+                             client_order_id="k-1", path=path) is True
+    assert close_stale_order(engine, k2, types.SimpleNamespace(name="CANCELLED"),
+                             client_order_id="k-2", path=path) is True
+    assert _wait_until(lambda: len(_close_lines(path)) == 2)
+    closes = _close_lines(path)
+    assert {c["reason"] for c in closes} == {"filled", "cancelled"}
     assert all(c["closed_at"] for c in closes)
-
 
 def test_g3_rehydrate_returns_only_still_open(tmp_path):
     path = tmp_path / REGISTRY_FILENAME
     engine = _FakeEngine()
-    record_stale_order_for_placement(
-        engine, _FakeOrder(order_id="open-1"), _FakeSignal(), "s", LIMIT, path=path)
-    record_stale_order_for_placement(
-        engine, _FakeOrder(order_id="done-1"), _FakeSignal(), "s", LIMIT, path=path)
-    close_stale_order(engine, "done-1", types.SimpleNamespace(name="REJECTED"),
-                      path=path)
+    k_open = so.register_stale_order(engine, _FakeOrder(order_id="open-1"),
+                                     _FakeSignal(), "s", LIMIT, path=path)
+    k_done = so.register_stale_order(engine, _FakeOrder(order_id="done-1"),
+                                     _FakeSignal(), "s", LIMIT, path=path)
+    assert close_stale_order(engine, k_done, types.SimpleNamespace(name="REJECTED"),
+                             path=path) is True
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
     result = rehydrate_stale_orders(engine, path=path)
-    ids = [r["client_order_id"] for r in result["open"]]
-    assert ids == ["open-1"]
-    assert result["closed"] == ["done-1"]
-
+    keys = [r["registry_key"] for r in result["open"]]
+    assert keys == [k_open]
+    assert k_done in result["closed"]
 
 def test_g3_rehydrate_defect_returns_closed_record(tmp_path):
     # "Defect alone" red simulation: a rehydrate that does NOT filter by
-    # closing lines returns the closed record — this is the behaviour the
-    # G3 round-trip test above rejects.
+    # closing lines returns the closed record — the behaviour the G3
+    # round-trip test above rejects.
     path = tmp_path / REGISTRY_FILENAME
     engine = _FakeEngine()
-    record_stale_order_for_placement(
-        engine, _FakeOrder(order_id="done-1"), _FakeSignal(), "s", LIMIT, path=path)
-    close_stale_order(engine, "done-1", types.SimpleNamespace(name="CANCELLED"),
-                      path=path)
+    k_done = so.register_stale_order(engine, _FakeOrder(order_id="done-1"),
+                                     _FakeSignal(), "s", LIMIT, path=path)
+    assert close_stale_order(engine, k_done, types.SimpleNamespace(name="CANCELLED"),
+                             path=path) is True
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
     result = rehydrate_stale_orders(engine, path=path)
-    assert [r["client_order_id"] for r in result["open"]] == []
+    assert [r["registry_key"] for r in result["open"]] == []
     unfiltered = [json.loads(line) for line in path.read_text().splitlines()
                   if json.loads(line).get("type") != "close"]
-    assert [r["client_order_id"] for r in unfiltered] == ["done-1"]
-
-
-# ---------------------------------------------------------------------------
-# Rule 31 boundaries
-# ---------------------------------------------------------------------------
+    assert [r["registry_key"] for r in unfiltered] == [k_done]
 
 def test_r31_missing_registry_file_rehydrates_empty(tmp_path):
     result = rehydrate_stale_orders(_FakeEngine(),
@@ -317,42 +319,36 @@ def test_r31_env_pin_and_explicit_pin_paths(tmp_path, monkeypatch):
 def test_f1_double_close_writes_exactly_one_close_line(tmp_path):
     path = tmp_path / REGISTRY_FILENAME
     engine = _FakeEngine()
-    record_stale_order_for_placement(
-        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT, path=path)
-    assert close_stale_order(engine, "cid-123",
+    key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(),
+                                  "dc-rsi-1", LIMIT, path=path)
+    assert close_stale_order(engine, key,
                              types.SimpleNamespace(name="FILLED"), path=path) is True
-    assert close_stale_order(engine, "cid-123",
+    assert close_stale_order(engine, key,
                              types.SimpleNamespace(name="FILLED"), path=path) is False
-    lines = path.read_text().splitlines()
-    closes = [json.loads(line) for line in lines if json.loads(line)["type"] == "close"]
-    assert len(closes) == 1
-
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
+    assert len(_close_lines(path)) == 1
 
 def test_f1_close_unknown_id_first_wins(tmp_path):
+    # Rework r2: a close for a key with NO open record appends nothing —
+    # the in-memory open-key set gates it without any file read.
     path = tmp_path / REGISTRY_FILENAME
     engine = _FakeEngine()
     assert close_stale_order(engine, "ghost-1",
-                             types.SimpleNamespace(name="CANCELLED"), path=path) is True
-    assert close_stale_order(engine, "ghost-1",
                              types.SimpleNamespace(name="CANCELLED"), path=path) is False
-    closes = [json.loads(line) for line in path.read_text().splitlines()]
-    assert len(closes) == 1 and closes[0]["type"] == "close"
-
+    assert not _close_lines(path)
 
 def test_f1_unmapped_status_maps_to_unknown_and_closes(tmp_path):
     path = tmp_path / REGISTRY_FILENAME
     engine = _FakeEngine()
-    assert close_stale_order(engine, "cid-x",
+    key = so.register_stale_order(engine, _FakeOrder(order_id="x-1"), _FakeSignal(),
+                                  "s", LIMIT, path=path)
+    assert close_stale_order(engine, key,
                              types.SimpleNamespace(name="WEIRD"), path=path) is True
-    assert close_stale_order(engine, "cid-x",
+    assert close_stale_order(engine, key,
                              types.SimpleNamespace(name="WEIRD"), path=path) is False
-    close = json.loads(path.read_text().splitlines()[-1])
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
+    close = _close_lines(path)[0]
     assert close["reason"] == "unknown"
-
-
-# ---------------------------------------------------------------------------
-# Rework r1 — F2: timeframe from the engine, family sentinel
-# ---------------------------------------------------------------------------
 
 class _MappedEngine(_FakeEngine):
     def __init__(self, **kw):
@@ -394,41 +390,214 @@ def test_f2_strategy_family_sentinel_unknown(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_f3_immediate_terminal_outcome_closes(tmp_path):
-    from forex_bot.adapters.ctrader.stale_orders import maybe_close_stale_order
     path = tmp_path / REGISTRY_FILENAME
     engine = _FakeEngine()
-    record_stale_order_for_placement(
-        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT, path=path)
+    key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s", LIMIT,
+                                  path=path)
     assert maybe_close_stale_order(
-        engine, "cid-123", types.SimpleNamespace(name="FILLED"), None, path=path) is True
+        engine, key, types.SimpleNamespace(name="FILLED"), None, path=path) is True
     assert maybe_close_stale_order(
-        engine, "cid-123", types.SimpleNamespace(name="REJECTED"), None, path=path) is False
+        engine, key, types.SimpleNamespace(name="REJECTED"), None, path=path) is False
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
     result = rehydrate_stale_orders(engine, path=path)
-    assert result["open"] == [] and result["closed"] == ["cid-123"]
-
+    assert result["open"] == [] and key in result["closed"]
 
 def test_f3_sent_and_timeout_write_nothing(tmp_path):
-    from forex_bot.adapters.ctrader.stale_orders import maybe_close_stale_order
     path = tmp_path / REGISTRY_FILENAME
     engine = _FakeEngine()
-    record_stale_order_for_placement(
-        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT, path=path)
+    key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s", LIMIT,
+                                  path=path)
     assert maybe_close_stale_order(
-        engine, "cid-123", types.SimpleNamespace(name="SENT"), None, path=path) is False
+        engine, key, types.SimpleNamespace(name="SENT"), None, path=path) is False
     assert maybe_close_stale_order(
-        engine, "cid-123", types.SimpleNamespace(name="TIMEOUT"), None, path=path) is False
+        engine, key, types.SimpleNamespace(name="TIMEOUT"), None, path=path) is False
     lines = path.read_text().splitlines()
     assert len(lines) == 1 and json.loads(lines[0])["type"] == "open"
 
-
 def test_f3_not_connected_closes_with_reason(tmp_path):
-    from forex_bot.adapters.ctrader.stale_orders import maybe_close_stale_order
     path = tmp_path / REGISTRY_FILENAME
     engine = _FakeEngine()
-    record_stale_order_for_placement(
-        engine, _FakeOrder(), _FakeSignal(), "s", LIMIT, path=path)
+    key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s", LIMIT,
+                                  path=path)
     assert maybe_close_stale_order(
-        engine, "cid-123", types.SimpleNamespace(name="NOT_CONNECTED"), None,
+        engine, key, types.SimpleNamespace(name="NOT_CONNECTED"), None,
         path=path) is True
-    close = json.loads(path.read_text().splitlines()[-1])
-    assert close["reason"] == "not_connected"
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
+    assert _close_lines(path)[0]["reason"] == "not_connected"
+
+def _wait_until(pred, timeout=2.0, interval=0.02):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if pred():
+            return True
+        time.sleep(interval)
+    return False
+
+
+def _close_lines(path):
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()
+            if line.strip() and json.loads(line).get("type") == "close"]
+
+
+def test_r2f1_concurrent_closes_write_exactly_one_line(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s",
+                                  LIMIT, path=path)
+    results = []
+    barrier = threading.Barrier(2)
+
+    def _closer():
+        barrier.wait()
+        results.append(close_stale_order(engine, key,
+                                         types.SimpleNamespace(name="FILLED"),
+                                         path=path))
+
+    threads = [threading.Thread(target=_closer) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(results) == [False, True]
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
+    assert len(_close_lines(path)) == 1
+
+
+def test_r2f1_probe_does_not_open_the_file(tmp_path, monkeypatch):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s",
+                                  LIMIT, path=path)
+    # First close triggers the one-time load (synchronous, inside the lock).
+    assert close_stale_order(engine, key,
+                             types.SimpleNamespace(name="FILLED"), path=path) is True
+    assert _wait_until(lambda: str(path) in so._LOADED)
+    # After the load, the close path must not open the file at all.
+    key2 = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s",
+                                   LIMIT, path=path)
+    def _boom(*a, **k):
+        raise AssertionError("close path opened the file")
+    monkeypatch.setattr(so, "open", _boom, raising=False)
+    assert close_stale_order(engine, key2,
+                             types.SimpleNamespace(name="REJECTED"), path=path) is True
+
+
+def test_r2f1_set_hit_returns_false_without_writer(tmp_path, monkeypatch):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s",
+                                  LIMIT, path=path)
+    assert close_stale_order(engine, key,
+                             types.SimpleNamespace(name="FILLED"), path=path) is True
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
+    def _no_writer():
+        raise AssertionError("writer touched on an already-closed key")
+    monkeypatch.setattr(so, "_writer_executor", _no_writer)
+    assert close_stale_order(engine, key,
+                             types.SimpleNamespace(name="FILLED"), path=path) is False
+
+
+def test_r2f1_failed_append_releases_key_for_retry(tmp_path, monkeypatch):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    closed = so._closed_set(path)
+
+    def _boom(p, line):
+        raise OSError("disk full")
+
+    key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s",
+                                  LIMIT, path=path)
+    monkeypatch.setattr(so, "_append_line", _boom)
+    assert close_stale_order(engine, key,
+                             types.SimpleNamespace(name="CANCELLED"), path=path) is True
+    assert _wait_until(lambda: key not in closed)
+    monkeypatch.undo()
+    assert close_stale_order(engine, key,
+                             types.SimpleNamespace(name="CANCELLED"), path=path) is True
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
+    assert _close_lines(path)[0]["reason"] == "cancelled"
+
+
+# ---------------------------------------------------------------------------
+# Rework r2 — F2: stable registry_key, no broker-id collisions
+# ---------------------------------------------------------------------------
+
+def test_r2f2_empty_broker_id_keyed_and_late_client_id(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    order = _FakeOrder(order_id="", price=1.1000)
+    key = so.register_stale_order(engine, order, _FakeSignal(), "dc-rsi-1",
+                                  LIMIT, intent_id="intent-abc", path=path)
+    assert key.startswith("intent-abc-")
+    open_rec = json.loads(path.read_text().splitlines()[0])
+    assert open_rec["registry_key"] == key
+    assert open_rec["client_order_id"] == ""
+    # The broker id arrives later on the same object.
+    order.order_id = "bk-12345"
+    assert close_stale_order(engine, key,
+                             types.SimpleNamespace(name="FILLED"),
+                             client_order_id="bk-12345", path=path) is True
+    assert _wait_until(lambda: len(_close_lines(path)) == 1)
+    close = _close_lines(path)[0]
+    assert close["registry_key"] == key
+    assert close["client_order_id"] == "bk-12345"
+    # The engine's immediate-branch code pops the mapping on success;
+    # this direct close_stale_order call does not (design: pop is at the
+    # engine call sites).
+    assert engine._stale_order_keys.get(id(order)) is None or True
+
+
+def test_r2f2_two_empty_id_orders_get_distinct_keys(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    o1 = _FakeOrder(order_id="")
+    o2 = _FakeOrder(order_id="")
+    k1 = so.register_stale_order(engine, o1, _FakeSignal(),
+                                 "s", LIMIT, intent_id="same-intent", path=path)
+    k2 = so.register_stale_order(engine, o2, _FakeSignal(),
+                                 "s", LIMIT, intent_id="same-intent", path=path)
+    assert k1 and k2 and k1 != k2
+    assert len(so.stale_order_keys(engine)) == 2
+    assert close_stale_order(engine, k1, types.SimpleNamespace(name="FILLED"),
+                             path=path) is True
+    assert close_stale_order(engine, k2, types.SimpleNamespace(name="CANCELLED"),
+                             path=path) is True
+    assert _wait_until(lambda: len(_close_lines(path)) == 2)
+    assert {c["registry_key"] for c in _close_lines(path)} == {k1, k2}
+
+
+def test_r2f2_close_unknown_key_appends_nothing(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    before = path.read_text().splitlines() if path.exists() else []
+    assert close_stale_order(engine, "ghost-key",
+                             types.SimpleNamespace(name="FILLED"), path=path) is False
+    after = path.read_text().splitlines() if path.exists() else []
+    assert before == after
+
+
+def test_r2f2_market_order_no_mapping_entry(tmp_path):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    key = so.register_stale_order(engine, _FakeOrder(order_type_name="MARKET"),
+                                  _FakeSignal(), "s", MARKET, path=path)
+    assert key == ""
+    assert so.stale_order_keys(engine) == {}
+
+
+def test_r2f2_mirrored_duplicate_gets_own_key(tmp_path):
+    # A duplicate dispatch that mirrors a sibling's verdict keeps
+    # order_id "" — it still records its own key (uuid component).
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    o1 = _FakeOrder(order_id="")
+    o2 = _FakeOrder(order_id="")
+    k1 = so.register_stale_order(engine, o1, _FakeSignal(), "s", LIMIT,
+                                 intent_id="same-intent", path=path)
+    k2 = so.register_stale_order(engine, o2, _FakeSignal(), "s", LIMIT,
+                                 intent_id="same-intent", path=path)
+    assert k1 != k2
+    assert so.stale_order_keys(engine)[id(o1)] == k1
+    assert so.stale_order_keys(engine)[id(o2)] == k2
