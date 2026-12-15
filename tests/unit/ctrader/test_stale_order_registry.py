@@ -394,10 +394,13 @@ def test_f3_immediate_terminal_outcome_closes(tmp_path):
     key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s", LIMIT,
                                   path=path)
     assert maybe_close_stale_order(
-        engine, key, types.SimpleNamespace(name="FILLED"), None, path=path) is True
+        engine, key, types.SimpleNamespace(name="FILLED"), None,
+        client_order_id="cid-123", path=path) is True
     assert maybe_close_stale_order(
         engine, key, types.SimpleNamespace(name="REJECTED"), None, path=path) is False
     assert _wait_until(lambda: len(_close_lines(path)) == 1)
+    # Rework r3: the immediate close carries the broker order id payload.
+    assert _close_lines(path)[0]["client_order_id"] == "cid-123"
     result = rehydrate_stale_orders(engine, path=path)
     assert result["open"] == [] and key in result["closed"]
 
@@ -600,3 +603,43 @@ def test_r2f2_mirrored_duplicate_gets_own_key(tmp_path):
     assert k1 != k2
     assert so.stale_order_keys(engine)[id(o1)] == k1
     assert so.stale_order_keys(engine)[id(o2)] == k2
+
+
+# ---------------------------------------------------------------------------
+# Rework r3 — F1: the module owns the key until the line is durable
+# ---------------------------------------------------------------------------
+
+def test_r3f1_failed_append_keeps_mapping_until_durable(tmp_path, monkeypatch):
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    order = _FakeOrder()
+    key = so.register_stale_order(engine, order, _FakeSignal(), "s", LIMIT,
+                                  path=path)
+    assert key
+    mapping = so.stale_order_keys(engine)
+
+    def _boom(p, line):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(so, "_append_line", _boom)
+    pop = lambda: mapping.pop(id(order), None)  # noqa: E731 — the engine's callback
+    assert close_stale_order(engine, key,
+                             types.SimpleNamespace(name="FILLED"),
+                             on_durable=pop, path=path) is True
+    # Drain the writer: submit a no-op behind the queued job and wait.
+    so._writer_executor().submit(lambda: None).result(timeout=5)
+    # The queued append failed: mapping SURVIVES, key is back in the open set.
+    assert id(order) in mapping
+    assert key not in so._closed_set(path) and key in so._open_set(path)
+
+    # Now let the append succeed and retry the close.
+    monkeypatch.undo()
+    retry = close_stale_order(engine, key,
+                              types.SimpleNamespace(name="FILLED"),
+                              on_durable=pop, path=path)
+    assert retry is True, f"retry returned {retry!r}; open={so._open_set(path)}, closed={so._closed_set(path)}"
+    so._writer_executor().submit(lambda: None).result(timeout=5)
+    so._writer_executor().submit(lambda: None).result(timeout=5)
+    assert _wait_until(lambda: len(_close_lines(path)) == 1), path.read_text() if path.exists() else "no file"
+    assert len(_close_lines(path)) == 1
+    assert id(order) not in mapping  # popped only at durable time

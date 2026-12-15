@@ -4520,8 +4520,20 @@ class ForwardTestEngine:
                 # the record write failed) appends nothing — never falls
                 # back to the broker id.
                 _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
-                if _rk and maybe_close_stale_order(self, _rk, outcome.status):
-                    getattr(self, "_stale_order_keys", {}).pop(id(order), None)
+                if _rk:
+                    # Rework r3 (F1): the module owns the key until the
+                    # close line is durable — the mapping is popped by the
+                    # on_durable callback after a successful append, so a
+                    # failed queued write leaves the retry reachable.
+                    maybe_close_stale_order(
+                        self,
+                        _rk,
+                        outcome.status,
+                        client_order_id=str(getattr(order, "order_id", "") or ""),
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -4579,8 +4591,20 @@ class ForwardTestEngine:
                 # the record write failed) appends nothing — never falls
                 # back to the broker id.
                 _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
-                if _rk and maybe_close_stale_order(self, _rk, outcome.status):
-                    getattr(self, "_stale_order_keys", {}).pop(id(order), None)
+                if _rk:
+                    # Rework r3 (F1): the module owns the key until the
+                    # close line is durable — the mapping is popped by the
+                    # on_durable callback after a successful append, so a
+                    # failed queued write leaves the retry reachable.
+                    maybe_close_stale_order(
+                        self,
+                        _rk,
+                        outcome.status,
+                        client_order_id=str(getattr(order, "order_id", "") or ""),
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -4621,8 +4645,20 @@ class ForwardTestEngine:
                 # the record write failed) appends nothing — never falls
                 # back to the broker id.
                 _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
-                if _rk and maybe_close_stale_order(self, _rk, outcome.status):
-                    getattr(self, "_stale_order_keys", {}).pop(id(order), None)
+                if _rk:
+                    # Rework r3 (F1): the module owns the key until the
+                    # close line is durable — the mapping is popped by the
+                    # on_durable callback after a successful append, so a
+                    # failed queued write leaves the retry reachable.
+                    maybe_close_stale_order(
+                        self,
+                        _rk,
+                        outcome.status,
+                        client_order_id=str(getattr(order, "order_id", "") or ""),
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -4648,8 +4684,20 @@ class ForwardTestEngine:
                 # the record write failed) appends nothing — never falls
                 # back to the broker id.
                 _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
-                if _rk and maybe_close_stale_order(self, _rk, outcome.status):
-                    getattr(self, "_stale_order_keys", {}).pop(id(order), None)
+                if _rk:
+                    # Rework r3 (F1): the module owns the key until the
+                    # close line is durable — the mapping is popped by the
+                    # on_durable callback after a successful append, so a
+                    # failed queued write leaves the retry reachable.
+                    maybe_close_stale_order(
+                        self,
+                        _rk,
+                        outcome.status,
+                        client_order_id=str(getattr(order, "order_id", "") or ""),
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",
@@ -5248,7 +5296,9 @@ class ForwardTestEngine:
                 # own matching logic, never as the registry close key.
                 _rk = getattr(self, "_stale_order_keys", {}).get(id(order))
                 if _rk:
-                    if close_stale_order(
+                    # Rework r3 (F1): durable-time pop via on_durable; a
+                    # failed queued write leaves the mapping intact.
+                    close_stale_order(
                         self,
                         _rk,
                         rv_status,
@@ -5256,8 +5306,10 @@ class ForwardTestEngine:
                         client_order_id=cb_order_id
                         or current_order_id
                         or order_id,
-                    ):
-                        getattr(self, "_stale_order_keys", {}).pop(id(order), None)
+                        on_durable=lambda: getattr(
+                            self, "_stale_order_keys", {}
+                        ).pop(id(order), None),
+                    )
             except Exception as exc:  # noqa: BLE001 — registry write is best-effort
                 logger.warning(
                     "stale-order registry close failed (order %s): %s",

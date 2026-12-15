@@ -367,6 +367,7 @@ def close_stale_order(
     *,
     client_order_id: str = "",
     path: Any = None,
+    on_durable: Any = None,
 ) -> bool:
     """First-close-wins closing record for a terminal state.
 
@@ -430,6 +431,19 @@ def close_stale_order(
                     _open_set(resolved).add(key)  # record still open
                 finally:
                     job_lock.release()
+            return
+        # Rework r3 (F1): the module owns the key until the line is
+        # durable — the caller's cleanup runs only after a successful
+        # append, inside its own guard.
+        if on_durable is not None:
+            try:
+                on_durable()
+            except Exception as exc:  # noqa: BLE001 — one warning line
+                logger.warning(
+                    "stale-order registry on_durable callback failed (key %s): %s",
+                    key,
+                    exc,
+                )
 
     _writer_executor().submit(_write_job)
     return True
@@ -443,6 +457,7 @@ def maybe_close_stale_order(
     *,
     client_order_id: str = "",
     path: Any = None,
+    on_durable: Any = None,
 ) -> bool:
     """Close the registry record only for terminal placement outcomes.
 
@@ -457,7 +472,13 @@ def maybe_close_stale_order(
     if name not in _TERMINAL_REASONS:
         return False
     return close_stale_order(
-        engine, key, status, message, client_order_id=client_order_id, path=path
+        engine,
+        key,
+        status,
+        message,
+        client_order_id=client_order_id,
+        path=path,
+        on_durable=on_durable,
     )
 
 
