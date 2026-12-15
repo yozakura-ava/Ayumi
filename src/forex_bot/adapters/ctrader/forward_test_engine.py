@@ -297,6 +297,19 @@ class ForwardTestConfig:
     # rung override from the roster yaml. ``ladder_rungs`` is a list of
     # {trigger_r, close_pct, sl_r} dicts replacing the selected variant's
     # rungs (LadderConfig invariants re-validated fail-loud);
+    # ── Stale-order hourly check (card a41fe19f, child 2/3) ──────────────
+    # Default OFF preserves today's behavior exactly: no thread, no
+    # registry read, no log line, no jsonl row, no cancel. When enabled,
+    # ``stale_order_check_mode`` must be exactly "dry" or "enforce"
+    # (validated fail-loud below); when disabled the mode is not checked.
+    stale_order_check_enabled: bool = False
+    stale_order_check_mode: str = "dry"
+    # Roster family map: label -> family string, built for EVERY roster
+    # entry in run_wave5_paper_demo (same key shape as
+    # strategy_timeframes). Consumed by the stale-order check to resolve
+    # each record's family minimum; validated against registered strategy
+    # names in ForwardTestEngine.__init__.
+    strategy_families: Optional[dict] = None
     # ``ladder_far_tp_r`` overrides the tail TP level. Both require
     # ladder_variant to be set; ignored otherwise.
     ladder_rungs: Optional[list] = None
@@ -326,6 +339,19 @@ class ForwardTestConfig:
             self.strategy_timeframes = {}
         if self.symbols is None:
             self.symbols = [self.symbol]
+        # Card a41fe19f: fail-loud on an enabled stale-order check with a
+        # mode that is not exactly "dry" or "enforce". Disabled → not
+        # validated (the mode is inert).
+        if self.stale_order_check_enabled and self.stale_order_check_mode not in (
+            "dry",
+            "enforce",
+        ):
+            raise ValueError(
+                f"stale_order_check_enabled=true requires mode 'dry' or 'enforce', "
+                f"got {self.stale_order_check_mode!r}"
+            )
+        if self.strategy_families is None:
+            self.strategy_families = {}
 
 
 @dataclass
@@ -687,6 +713,11 @@ class ForwardTestEngine:
         # the base bars, so a map that only carries e.g. an M15 entry must
         # not starve the base-tf bar builder/evaluator.
         self._strategy_timeframes: dict[str, int] = config.strategy_timeframes or {}
+        # Card a41fe19f: roster family map (label -> family), stored beside
+        # the timeframe map and validated the same way below.
+        self._strategy_families: dict[str, str] = config.strategy_families or {}
+        self._stale_order_check_thread: Optional[threading.Thread] = None
+        self._stop_stale_order_check = threading.Event()
         self._required_timeframes: set[int] = (
             set(self._strategy_timeframes.values()) | {config.bar_period_minutes}
             if self._strategy_timeframes
@@ -713,6 +744,16 @@ class ForwardTestEngine:
                     raise ValueError(
                         f"strategy_timeframes key '{stg_name}' does not match any registered "
                         f"strategy .name property. Registered: {sorted(registered_names)}"
+                    )
+
+        # Card a41fe19f: same fail-fast for the family map.
+        if self._strategy_families:
+            registered_names_f = {s.name for s in strategies}
+            for fam_name in self._strategy_families:
+                if fam_name not in registered_names_f:
+                    raise ValueError(
+                        f"strategy_families key '{fam_name}' does not match any registered "
+                        f"strategy .name property. Registered: {sorted(registered_names_f)}"
                     )
 
         self._bars: dict[str, list[Bar]] = {}  # key = _bar_key(symbol, period_minutes)
