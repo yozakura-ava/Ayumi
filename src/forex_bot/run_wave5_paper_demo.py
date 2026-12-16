@@ -305,26 +305,24 @@ def _roster_entry_v2config(cid: str, symbol: str, params: dict | None):
 
     from forex_bot.factory.templates.strategies_v2 import V2Config
 
-    if not isinstance(params, dict):
-        params = {}
-    raw = params.get("tp_rr")
-    if raw is None:
+    if not isinstance(params, dict) or "tp_rr" not in params:
         return V2Config(symbol=symbol)
-    tp_rr = None
-    if not isinstance(raw, bool):
-        try:
-            candidate = float(raw)
-            if math.isfinite(candidate) and candidate > 0:
-                tp_rr = candidate
-        except (TypeError, ValueError):
-            tp_rr = None
-    if tp_rr is None:
+    raw = params["tp_rr"]
+    # strict type check (rework r1, Rin HIGH): present values are accepted
+    # only as non-bool int/float, finite and > 0 — no float(str) coercion,
+    # no try/except acceptance path.
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, (int, float))
+        or not math.isfinite(raw)
+        or raw <= 0
+    ):
         logger.error(
             "roster entry %s: params.tp_rr invalid value %r — SKIPPED "
             "(must be a finite number > 0)", cid, raw,
         )
         return None
-    return V2Config(symbol=symbol, tp_rr=tp_rr)
+    return V2Config(symbol=symbol, tp_rr=raw)
 
 
 def _build_strategies() -> list:

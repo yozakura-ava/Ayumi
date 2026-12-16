@@ -79,7 +79,7 @@ def test_ac1_default_tp_rr_1_0_and_target_one_stop():
         dist = abs(sig.entry_price - sig.stop_loss)
         assert dist > 0
         assert sig.take_profit_1 == pytest.approx(
-            sig.entry_price + sign * dist, abs=1e-9
+            sig.entry_price + sign * dist, abs=1e-9, rel=0
         )
 
 
@@ -94,7 +94,7 @@ def test_ac2_tp_rr_1_5_target_is_1_5x_stop():
         sig = _emit(strategies, direction)
         dist = abs(sig.entry_price - sig.stop_loss)
         assert sig.take_profit_1 == pytest.approx(
-            sig.entry_price + sign * 1.5 * dist, abs=1e-9
+            sig.entry_price + sign * 1.5 * dist, abs=1e-9, rel=0
         )
 
 
@@ -107,7 +107,10 @@ def test_ac3_tp_rr_1_5_accepted():
     assert strategies[0]._inner.config.tp_rr == 1.5
 
 
-@pytest.mark.parametrize("bad", [0, -1, "abc", float("nan")])
+@pytest.mark.parametrize(
+    "bad",
+    [0, -1, "abc", "1.5", True, None, float("nan"), float("inf")],
+)
 def test_ac3_invalid_tp_rr_skips_entry_with_log(bad, caplog):
     # a good companion entry proves skip-and-continue: the run proceeds
     # with the other entries (an all-skipped roster fails closed later,
@@ -187,5 +190,5 @@ def test_ac4_guards_removed_defect_standing_green(monkeypatch):
         sig = _emit(strategies, direction)
         dist = abs(sig.entry_price - sig.stop_loss)
         assert sig.take_profit_1 == pytest.approx(
-            sig.entry_price + sign * 1.0 * dist, abs=1e-9
+            sig.entry_price + sign * 1.0 * dist, abs=1e-9, rel=0
         )
