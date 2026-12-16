@@ -238,3 +238,19 @@ latest row among `cycle` and `anchor-rechained`; the hash-unchanged gate
 itself is UNCHANGED — a manifest changed again still blocks loudly.
 Hand-editing the ledger remains forbidden. ORCHESTRATOR-RUN: builders
 never execute rechain, and never against the live ledger.
+
+## Do not launch the runner from the schedule until card 5f62d261 merges (2026-12-16)
+
+The scheduled cycle of 2026-12-16T1241Z replayed the four OOS anchor cells
+over the ACTIVE HOLDOUT (2026-10-28..2026-12-15) instead of the recorded
+2026-04-01..2026-10-27 window: the cycle-open gate imported
+`rsi_cycle_runner_stageb` (which binds `WINDOWS` from the `RSI_*` envs at
+import) before the baseline gate pinned the anchor windows, so the pin was a
+no-op. Card 5f62d261 fixes this — the gate no longer imports the replay
+module, and the baseline gate refuses (named `AnchorWindowGuardError`, before
+any bar is replayed) unless the imported module's `WINDOWS` equal the
+manifest anchor windows for IS and OOS, both bounds. Until that card is
+merged and AC3 is observed on main, do NOT enable or launch the
+`ayumi-rsi-cycle-dispatcher-daily` schedule; a launch also re-exposes the
+holdout. The 12:55Z artifacts and ledger rows are evidence only — never used
+for selection (disposition pending Craig/Ava).

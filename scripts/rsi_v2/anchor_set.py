@@ -305,15 +305,61 @@ REQUIRED_GEOMETRY_KEYS = ("target_floor_on", "rr_floor", "stop_rule")
 _ENFORCE_LIVE_GEOMETRY = True
 
 
+def _stageb_source_geometry() -> dict[str, Any]:
+    """Read the stageb loop-geometry literals WITHOUT importing the
+    module (card 5f62d261 design (a)). ``WINDOWS`` binds from the RSI_*
+    envs at import, so a plain import inside the cycle-open gate pulled
+    ``rsi_cycle_runner_stageb`` into ``sys.modules`` under the DEFAULT
+    (holdout) windows — every later pin in the same interpreter was then
+    a silent no-op and the baseline gate replayed OOS over the active
+    holdout. The geometry constants (RR_FLOOR, TARGET_FLOOR_ON,
+    STOP_RULE_NAME) are plain module literals with no env dependence, so
+    parsing them out of the source is behavior-identical and keeps the
+    replay module out of ``sys.modules``. A missing or un-literal
+    constant fails CLOSED (AnchorSetError), never a default."""
+    import ast  # noqa: PLC0415 — deliberate lazy import (std lib)
+    stageb_path = (Path(__file__).resolve().parents[1]
+                   / "rsi_cycle_runner_stageb.py")
+    try:
+        tree = ast.parse(stageb_path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError) as exc:
+        raise AnchorSetError(
+            f"cannot read live geometry from {stageb_path}: {exc} — "
+            "failing CLOSED (card 5f62d261 design (a): the cycle-open "
+            "gate never imports the replay module)") from exc
+    wanted = ("RR_FLOOR", "TARGET_FLOOR_ON", "STOP_RULE_NAME")
+    found: dict[str, Any] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = (node.targets if isinstance(node, ast.Assign)
+                       else [node.target])
+            for target in targets:
+                if (isinstance(target, ast.Name)
+                        and target.id in wanted and target.id not in found
+                        and node.value is not None):
+                    try:
+                        found[target.id] = ast.literal_eval(node.value)
+                    except (ValueError, SyntaxError):
+                        continue  # non-literal: fail closed below
+    missing = [name for name in wanted if name not in found]
+    if missing:
+        raise AnchorSetError(
+            f"live geometry constants {missing} not resolvable as "
+            "literals in rsi_cycle_runner_stageb.py — failing CLOSED "
+            "(card 5f62d261 design (a))")
+    return found
+
+
 def live_geometry() -> dict[str, Any]:
-    """The ACTIVE loop geometry read from the live runner module at call
-    time (card 600e2823 Scope 3/4: target_floor_on, rr_floor, stop_rule).
-    Re-read on every call so the validator compares the manifest against
-    the geometry actually in force at intake, never a stale copy."""
-    import rsi_cycle_runner_stageb as stageb
-    return {"target_floor_on": bool(stageb.TARGET_FLOOR_ON),
-            "rr_floor": float(stageb.RR_FLOOR),
-            "stop_rule": str(stageb.STOP_RULE_NAME)}
+    """The ACTIVE loop geometry read from the stageb SOURCE without
+    importing the replay module (card 5f62d261 design (a): reading the
+    values at call time is preserved, but the import that made this
+    function leak ``rsi_cycle_runner_stageb`` (default holdout windows)
+    into ``sys.modules`` is gone; see ``_stageb_source_geometry``)."""
+    consts = _stageb_source_geometry()
+    return {"target_floor_on": bool(consts["TARGET_FLOOR_ON"]),
+            "rr_floor": float(consts["RR_FLOOR"]),
+            "stop_rule": str(consts["STOP_RULE_NAME"])}
 
 
 def _sha256_shape(value: Any) -> bool:
