@@ -1,0 +1,3 @@
+/home/ava-agent/projects/Ayumi/.venv/bin/python3 scripts/rsi_v2/stop_width_probe.py \
+  --families kz-adx --stop-rules a --timeframes M15 --window IS \
+  --out /tmp/stop-width-probe-ac8-3d6ed333.json --report /tmp/stop-width-probe-ac8-3d6ed333.md
