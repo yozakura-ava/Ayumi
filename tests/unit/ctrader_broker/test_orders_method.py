@@ -58,6 +58,8 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
 )
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
     ProtoOAOrder,
+    ProtoOAOrderStatus,
+    ProtoOAOrderType,
     ProtoOATradeData,
     ProtoOATrader,
 )
@@ -159,8 +161,8 @@ def _pb_limit_order(order_id: int, *, created_ms: int) -> ProtoOAOrder:
     """REAL ProtoOAOrder (P2): a resting LIMIT BUY with SL/TP and comment."""
     o = ProtoOAOrder()
     o.orderId = order_id
-    o.orderType = 2  # ORDER_TYPE_LIMIT
-    o.orderStatus = 2  # ORDER_STATUS_ACCEPTED
+    o.orderType = ProtoOAOrderType.LIMIT  # P9: generated constants, never bare numbers
+    o.orderStatus = ProtoOAOrderStatus.ORDER_STATUS_ACCEPTED
     o.limitPrice = 1.0850
     o.stopLoss = 1.0800
     o.takeProfit = 1.0990
@@ -172,13 +174,30 @@ def _pb_stop_order(order_id: int, *, created_ms: int) -> ProtoOAOrder:
     """REAL ProtoOAOrder (P2): a resting STOP SELL, no SL/TP, no comment."""
     o = ProtoOAOrder()
     o.orderId = order_id
-    o.orderType = 3  # ORDER_TYPE_STOP
-    o.orderStatus = 2
+    o.orderType = ProtoOAOrderType.STOP
+    o.orderStatus = ProtoOAOrderStatus.ORDER_STATUS_ACCEPTED
     o.stopPrice = 1.0700
     o.tradeData.CopyFrom(
         _pb_trade_data(volume=50_000, side=2, open_ms=created_ms)
     )
     return o
+
+
+def _limit_like_stub(order_id: int, *, order_type: int, order_status: int) -> SimpleNamespace:
+    """Duck-typed order with every REQUIRED field set, only the enum fields
+    deliberately invalid (P8 test seam; the generated class refuses these)."""
+    return SimpleNamespace(
+        orderId=order_id,
+        positionId=0,
+        tradeData=SimpleNamespace(symbolId=3, volume=100_000, tradeSide=1,
+                                  comment=None, openTimestamp=1_000),
+        orderType=order_type,
+        orderStatus=order_status,
+        limitPrice=0,
+        stopPrice=0,
+        stopLoss=0,
+        takeProfit=0,
+    )
 
 
 def _reconcile_reply(orders) -> ProtoOAReconcileRes:
@@ -327,6 +346,66 @@ def test_unexpected_reply_shape_raises_never_returns_empty_list() -> None:
     client = _FakeReconcileClient(reply=SimpleNamespace())  # no payloadType field
     with pytest.raises(OrdersQueryError, match="expected ProtoOAReconcileRes"):
         get_pending_orders(client, ACCT_SLOT_A, timeout=0.5)
+
+
+# ── P7/P8: enum names come from the broker's generated enums (r3c) ─────
+
+
+def test_order_type_names_come_from_generated_enum() -> None:
+    """P7: every generated ProtoOAOrderType value yields the generated name.
+    The expected value comes from the enum descriptor, never from our code."""
+    for v in ProtoOAOrderType.DESCRIPTOR.values:
+        o = _pb_limit_order(6000 + v.number, created_ms=1_000)
+        o.orderType = v.number
+        client = _FakeReconcileClient([o])
+        rows = get_pending_orders(client, ACCT_SLOT_A, timeout=1.0,
+                                  symbol_catalog={3: ("EURUSD", 100_000)})
+        assert len(rows) == 1
+        assert rows[0].order_type == v.name
+
+
+def test_order_status_names_come_from_generated_enum() -> None:
+    """P7: every generated ProtoOAOrderStatus value yields the generated
+    name with the ORDER_STATUS_ prefix removed."""
+    for v in ProtoOAOrderStatus.DESCRIPTOR.values:
+        o = _pb_limit_order(6100 + v.number, created_ms=1_000)
+        o.orderStatus = v.number
+        client = _FakeReconcileClient([o])
+        rows = get_pending_orders(client, ACCT_SLOT_A, timeout=1.0,
+                                  symbol_catalog={3: ("EURUSD", 100_000)})
+        assert len(rows) == 1
+        assert rows[0].status == v.name.removeprefix("ORDER_STATUS_")
+
+
+def test_enum_values_outside_the_generated_enums_raise() -> None:
+    """P8: an orderType or orderStatus outside the generated enum raises.
+    The generated classes refuse to hold such values (probed here via
+    ValueError), so these use duck-typed stand-ins — the same parser seam
+    an old or third-party server payload would exercise."""
+    with pytest.raises(ValueError):
+        ProtoOAOrder(orderType=99)  # the real class already refuses this
+
+    bad_type = max(v.number for v in ProtoOAOrderType.DESCRIPTOR.values) + 1
+    o = _limit_like_stub(6200, order_type=bad_type,
+                         order_status=ProtoOAOrderStatus.ORDER_STATUS_ACCEPTED)
+    # The generated ReconcileRes cannot hold the stub either; a duck-typed
+    # reconcile envelope (payloadType 2125) carries it across the seam.
+    client = _FakeReconcileClient(
+        reply=SimpleNamespace(payloadType=2125, ctidTraderAccountId=ACCT_SLOT_A,
+                              order=[o]))
+    with pytest.raises(OrdersQueryError, match="outside ProtoOAOrderType"):
+        get_pending_orders(client, ACCT_SLOT_A, timeout=1.0,
+                           symbol_catalog={3: ("EURUSD", 100_000)})
+
+    bad_status = max(v.number for v in ProtoOAOrderStatus.DESCRIPTOR.values) + 1
+    o2 = _limit_like_stub(6201, order_type=ProtoOAOrderType.LIMIT,
+                          order_status=bad_status)
+    client2 = _FakeReconcileClient(
+        reply=SimpleNamespace(payloadType=2125, ctidTraderAccountId=ACCT_SLOT_A,
+                              order=[o2]))
+    with pytest.raises(OrdersQueryError, match="outside ProtoOAOrderStatus"):
+        get_pending_orders(client2, ACCT_SLOT_A, timeout=1.0,
+                           symbol_catalog={3: ("EURUSD", 100_000)})
 
 
 # ── session_owner: dispatch('orders') payload + fail-closed (AC2) ──────────

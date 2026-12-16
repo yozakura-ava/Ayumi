@@ -414,19 +414,30 @@ def get_open_positions(
 
 # ── Public API: pending-orders path (card a87d5bc6) ────────────────────────
 
-#: ProtoOAOrderType enum names — documented Open API wire values, kept
-#: local so the module never imports the SDK at load time.
-_ORDER_TYPE_NAMES = {1: "MARKET", 2: "LIMIT", 3: "STOP", 4: "STOP_LIMIT"}
+#: Order-type/status name tables are DERIVED from the installed generated
+#: enums (card a87d5bc6 round 3c, Rin r2 HIGH): never hand-typed numbers.
+#: Built lazily on first use — the module still imports nothing on load.
+_ENUM_TABLES: tuple[dict[int, str], dict[int, str]] | None = None
 
-#: ProtoOAOrderStatus enum names — documented Open API wire values.
-_ORDER_STATUS_NAMES = {
-    1: "ERROR",
-    2: "ACCEPTED",
-    3: "FILLED",
-    4: "REJECTED",
-    5: "EXPIRED",
-    6: "CANCELLED",
-}
+
+def _enum_name_tables() -> tuple[dict[int, str], dict[int, str]]:
+    """(orderType -> generated name, orderStatus -> generated name minus
+    the ``ORDER_STATUS_`` prefix), taken from the broker library's own
+    enum descriptors so this cannot drift from the wire (P7)."""
+    global _ENUM_TABLES
+    if _ENUM_TABLES is None:
+        from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
+            ProtoOAOrderStatus,
+            ProtoOAOrderType,
+        )
+
+        type_names = {v.number: v.name for v in ProtoOAOrderType.DESCRIPTOR.values}
+        status_names = {
+            v.number: v.name.removeprefix("ORDER_STATUS_")
+            for v in ProtoOAOrderStatus.DESCRIPTOR.values
+        }
+        _ENUM_TABLES = (type_names, status_names)
+    return _ENUM_TABLES
 
 
 def get_pending_orders(
@@ -654,7 +665,20 @@ def _parse_one_order(
     side = "BUY" if side_value == _TRADE_SIDE_BUY else "SELL"
 
     order_type_raw = getattr(raw, "orderType", None)
-    order_type = _ORDER_TYPE_NAMES.get(int(order_type_raw)) if order_type_raw is not None else None
+    order_type: str | None
+    if order_type_raw is None:
+        order_type = None  # field not carried — null, never guessed
+    else:
+        type_names, _ = _enum_name_tables()
+        if int(order_type_raw) not in type_names:
+            # P8: a value outside the generated enum is an unexpected
+            # wire shape — raised, never stringified or defaulted.
+            raise OrdersQueryError(
+                "get_pending_orders: order carries orderType="
+                f"{order_type_raw!r} outside ProtoOAOrderType "
+                f"(orderId={raw_order_id}, account={ctid_trader_account_id})"
+            )
+        order_type = type_names[int(order_type_raw)]
 
     # Resting price: LIMIT/STOP_LIMIT carry limitPrice, STOP carries
     # stopPrice; cTrader encodes "unset" as 0. Take whichever is proven.
@@ -686,9 +710,18 @@ def _parse_one_order(
     )
 
     status_raw = getattr(raw, "orderStatus", None)
-    status: str | None = None
-    if status_raw is not None:
-        status = _ORDER_STATUS_NAMES.get(int(status_raw), str(status_raw))
+    status: str | None
+    if status_raw is None:
+        status = None  # field not carried — null, never guessed
+    else:
+        _, status_names = _enum_name_tables()
+        if int(status_raw) not in status_names:
+            raise OrdersQueryError(
+                "get_pending_orders: order carries orderStatus="
+                f"{status_raw!r} outside ProtoOAOrderStatus "
+                f"(orderId={raw_order_id}, account={ctid_trader_account_id})"
+            )
+        status = status_names[int(status_raw)]
 
     # P4: comment and creation time live on tradeData, NOT on the order.
     comment = getattr(td, "comment", None)
