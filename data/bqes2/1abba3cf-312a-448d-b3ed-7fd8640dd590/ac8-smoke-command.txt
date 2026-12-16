@@ -1,0 +1,1 @@
+/home/ava-agent/projects/Ayumi/.venv/bin/python scripts/rsi_v2/stop_width_probe.py --families kz-adx --stop-rules b --timeframes M15 --window IS --max-bars 4000 --out data/rsi/spot-checks/stop-width-probe-smoke-1abba3cf.json --report data/rsi/spot-checks/stop-width-probe-smoke-1abba3cf-report.md

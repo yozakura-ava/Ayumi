@@ -1,0 +1,95 @@
+{
+  "schema": "stop-width-probe-v1",
+  "generated_utc": "2026-12-16T06:52:52.745236+00:00",
+  "symbol": "XAUUSD",
+  "window": "IS",
+  "window_bounds": {
+    "lo": "2024-09-06",
+    "hi": "2026-03-31"
+  },
+  "burnt": {
+    "burnt": false,
+    "window": "IS"
+  },
+  "geometry": {
+    "stop_rules": {
+      "a": "a: clamp(1.5 * ATR14, 10, 30) pips (strategy's own emitted stop)"
+    },
+    "tp_r": 1.5,
+    "floor_met": true,
+    "target_source": "stageb.apply_loop_target -> stageb.loop_target",
+    "breakeven_note": "break-even hit rate is the GEOMETRY-implied gross rate 1/(1 + tp_r); costs are not folded in",
+    "cost_model": "none (gross pnl; deltas family-vs-baseline share the same treatment)"
+  },
+  "atr_recovery_note": "stop rule (b) uses ATR14 recovered per entry bar via stop_width_probe.atr14_at, byte-equivalent to MarketState.atr \u2014 the exact ATR14 the strategy itself used; strategies_v2 emit only the clamped stop but the raw value is recoverable from the bars",
+  "cells": {
+    "baseline-long|a|M15": {
+      "n_trades": 371,
+      "hit_rate": 0.23180592991913745,
+      "breakeven_hit_rate": 0.4,
+      "expectancy_r": -0.41778975741239893,
+      "profit_factor": 0.45422535211267606,
+      "time_stop_share": 0.0,
+      "trades_per_month": 19.77637915936953,
+      "cell": "baseline-long|a|M15",
+      "kind": "baseline-long",
+      "stop_rule": "a: clamp(1.5 * ATR14, 10, 30) pips (strategy's own emitted stop)",
+      "timeframe": "M15",
+      "verdict": "clears the 1.5R floor geometry (tp_r=1.5, stop_rule=clamp(1.5 * ATR14, 10, 30) pips)"
+    },
+    "baseline-short|a|M15": {
+      "n_trades": 371,
+      "hit_rate": 0.2560646900269542,
+      "breakeven_hit_rate": 0.4,
+      "expectancy_r": -0.35714285714285715,
+      "profit_factor": 0.5181818181818182,
+      "time_stop_share": 0.0,
+      "trades_per_month": 19.77637915936953,
+      "cell": "baseline-short|a|M15",
+      "kind": "baseline-short",
+      "stop_rule": "a: clamp(1.5 * ATR14, 10, 30) pips (strategy's own emitted stop)",
+      "timeframe": "M15",
+      "verdict": "clears the 1.5R floor geometry (tp_r=1.5, stop_rule=clamp(1.5 * ATR14, 10, 30) pips)"
+    },
+    "kz-adx|a|M15": {
+      "n_trades": 19,
+      "hit_rate": 0.10526315789473684,
+      "breakeven_hit_rate": 0.4,
+      "expectancy_r": -0.7368421052631579,
+      "profit_factor": 0.17647058823529413,
+      "time_stop_share": 0.0,
+      "trades_per_month": 1.012806479859895,
+      "cell": "kz-adx|a|M15",
+      "kind": "family",
+      "family": "kz-adx",
+      "strategy_id": "kz-adx",
+      "stop_rule": "a: clamp(1.5 * ATR14, 10, 30) pips (strategy's own emitted stop)",
+      "timeframe": "M15",
+      "verdict": "clears the 1.5R floor geometry (tp_r=1.5, stop_rule=clamp(1.5 * ATR14, 10, 30) pips)"
+    }
+  },
+  "bar_windows": {
+    "M15": {
+      "first_bar_utc": "2026-03-24T15:00:00+00:00",
+      "last_bar_utc": "2026-03-30T23:45:00+00:00",
+      "inside_window": true
+    }
+  },
+  "family_minus_baseline_deltas": {
+    "kz-adx|a|M15": {
+      "family_cell": "kz-adx|a|M15",
+      "baseline_pooled": {
+        "kind": "baseline-long+short pooled (n-weighted)",
+        "n_trades": 742,
+        "hit_rate": 0.24393530997304583,
+        "expectancy_r": -0.38746630727762804,
+        "trades_per_month": 39.55275831873906
+      },
+      "d_n_trades": -723,
+      "d_hit_rate": -0.138672152078309,
+      "d_expectancy_r": -0.3493757979855298,
+      "d_profit_factor": null,
+      "d_trades_per_month": -38.53995183887916
+    }
+  }
+}
