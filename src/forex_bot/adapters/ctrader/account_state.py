@@ -557,7 +557,7 @@ def _required_order_list(payload: Any) -> Any:
     raw_orders = payload.order
     try:
         iter(raw_orders)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError):
         raise OrdersQueryError(
             "get_pending_orders: reconcile reply 'order' field is not a list "
             f"({type(raw_orders).__name__})"
