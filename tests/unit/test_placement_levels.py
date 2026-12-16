@@ -223,8 +223,12 @@ class TestConfirmationTiming:
         support = [lv for lv in zones if lv.kind == "support_zone_bottom"]
         assert support and support[0].price == 97.8
         assert support[0].known_at == INDEX[25]  # label at 20+5
-        fib = fibonacci_levels(bars, 26)
-        assert fib and fib[0].known_at == INDEX[25]
+        fib35 = fibonacci_levels(bars, 35)
+        assert fib35 == []  # swing low @20 known, but no confirmed high+low pair yet:
+        # the first swing high (@30) confirms only at t = 36.
+        fib36 = fibonacci_levels(bars, 36)
+        # Down-swing from high 101.0@30 (known label 35) and low 97.8@20:
+        assert fib36 and fib36[0].known_at == INDEX[35]  # label at 30+5
 
 
 class TestShortAndBadInput:
