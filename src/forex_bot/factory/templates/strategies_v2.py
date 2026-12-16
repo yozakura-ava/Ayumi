@@ -29,7 +29,9 @@ clamp(1.5 × ATR14, 10, 30) pips, TP1/2/3 = 1R/2R/3R ⇒ TP1 clears the
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from typing import Any, Mapping
 
 from backtest.types import MarketState, StrategySignal, TradeDirection
 
@@ -52,6 +54,7 @@ __all__ = [
     "RsiConfirmedMomentumStrategy",
     "TrendAlignedKillzoneStrategy",
     "V2Config",
+    "resolve_tp_rr",
 ]
 
 
@@ -70,6 +73,33 @@ class V2Config:
     sl_atr_multiplier: float = 1.5
     hard_cap_sl_pips: float = 30.0
     min_sl_pips: float = 10.0
+    # Card 12e49fc7: target = tp_rr x stop distance (take_profit_1 only;
+    # take_profit_2/3 stay at 2x/3x dist).  Default 1.0 is bit-identical
+    # to the pre-card geometry.
+    tp_rr: float = 1.0
+
+
+def resolve_tp_rr(geometry: Mapping[str, Any]) -> float:
+    """Resolve the target knob from a grid geometry (card 12e49fc7).
+
+    Precedence: the geometry's ``tp_rr`` if present, else its ``tp1_rr``
+    if present, else 1.0.  A value that is not a finite number > 0 raises
+    ValueError naming the field and the value.
+    """
+    for field_name in ("tp_rr", "tp1_rr"):
+        if field_name in geometry and geometry[field_name] is not None:
+            value = geometry[field_name]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) <= 0
+            ):
+                raise ValueError(
+                    f"{field_name} must be a finite number > 0, got {value!r}"
+                )
+            return float(value)
+    return 1.0
 
 
 class V2StrategyBase:
@@ -102,11 +132,13 @@ class V2StrategyBase:
         entry = bars[-1].close
         if direction == "long":
             sl = entry - dist
-            tp1, tp2, tp3 = entry + dist, entry + 2 * dist, entry + 3 * dist
+            tp1 = entry + self.config.tp_rr * dist
+            tp2, tp3 = entry + 2 * dist, entry + 3 * dist
             td = TradeDirection.LONG
         else:
             sl = entry + dist
-            tp1, tp2, tp3 = entry - dist, entry - 2 * dist, entry - 3 * dist
+            tp1 = entry - self.config.tp_rr * dist
+            tp2, tp3 = entry - 2 * dist, entry - 3 * dist
             td = TradeDirection.SHORT
         confidence = min(0.85, 0.55 + 0.05 * min(strength, 6.0))
         return FeatureSignal(
