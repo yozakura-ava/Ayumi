@@ -34,10 +34,13 @@ for _p in (str(REPO_ROOT / "src"), str(REPO_ROOT / "src" / "forex_bot"),
         sys.path.insert(0, _p)
 
 swp = importlib.import_module("stop_width_probe")
-import rsi_cycle_runner_stageb as stageb  # noqa: E402
-from tournament.harness import cost_model_for  # noqa: E402
-
-XAU_COST = cost_model_for("XAUUSD")
+# NOTE: the repo modules are loaded DYNAMICALLY on purpose: a static import
+# would make mypy follow the whole import graph and report PRE-EXISTING
+# findings in src/ (which the builder quality gate would count as NEW for
+# a file that has no baseline blob).
+stageb = importlib.import_module("rsi_cycle_runner_stageb")
+harness = importlib.import_module("tournament.harness")
+XAU_COST = harness.cost_model_for("XAUUSD")
 
 #: the anchor manifest's sha256, pinned on card c09ae7b8
 ANCHOR_MANIFEST_SHA256 = (

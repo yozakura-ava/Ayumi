@@ -243,7 +243,7 @@ def split_signals_by_side(signals: list) -> dict:
     ``unknown`` — the probe refuses to publish a direction-matched delta for
     a cell it cannot split (no silent pooled fallback).
     """
-    out = {"long": [], "short": [], "unknown": []}
+    out: dict[str, list] = {"long": [], "short": [], "unknown": []}
     for s in signals:
         d = int(s[3])
         if d == 1:
@@ -647,8 +647,8 @@ def _deltas(families, stop_rules, timeframes, family_cells, baseline_cells,
                         matched[side]["available"] = False
                         matched[side]["reason"] = (
                             "the family emitted no trades on this side "
-                            "(one-sided family) — there is no hit rate to "
-                            "compare with the same-side baseline cell")
+                            "(one-sided or empty family) — there is no hit "
+                            "rate to compare with the same-side baseline cell")
                 out[f"{fam}|{rule}|{tf}"] = {
                     "family_cell": fm["cell"],
                     "baseline_pooled": {
