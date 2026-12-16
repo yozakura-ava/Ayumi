@@ -259,6 +259,22 @@ class TestWindowGuard:
         assert json.dumps(artifact)  # and the label is structural:
         assert artifact["burnt"]["burnt"] is True
 
+    def test_is_run_bars_lie_inside_window(self, monkeypatch):
+        """AC4 second half: the artifact records first/last bar inside
+        2024-09-06..2026-03-31 for an IS run."""
+        bars = known_outcome_bars()
+        monkeypatch.setattr(swp.stageb, "load_bars",
+                            lambda tf, lo, hi, cap: (bars, {"window": lo}))
+        monkeypatch.setattr(swp.stageb, "FAMILIES", {})
+        artifact, _md = swp.run_probe(
+            families=[], stop_rules=["b"], timeframes=["M15"],
+            window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
+            lo="2024-09-06", hi="2026-03-31", cost_model=None)
+        bw = artifact["bar_windows"]["M15"]
+        assert bw["inside_window"] is True
+        assert bw["first_bar_utc"].startswith("2024-09-06")
+        assert bw["last_bar_utc"].startswith("2024-09-06")  # fixture is early-2024+minutes
+
 
 # -- AC5: H1 path end to end on a small fixture ---------------------------------
 class TestH1Path:

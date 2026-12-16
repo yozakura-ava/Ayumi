@@ -239,16 +239,31 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
     cells: dict[str, dict] = {}
     family_cells: dict[tuple, dict] = {}
     baseline_cells: dict[tuple, dict] = {}
+    bar_windows: dict[str, dict] = {}
+    loaded: dict[str, list] = {}
+
+    def _loaded(tf: str):
+        # AC4: record the run's first/last bar and prove they lie inside
+        # the window bounds.
+        if tf not in loaded:
+            bars, _meta = stageb.load_bars(tf, lo, hi, cap)
+            loaded[tf] = bars
+            times = [b.time for b in bars]
+            wlo = datetime.strptime(lo, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            whi = datetime.strptime(hi, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            bar_windows[tf] = {
+                "first_bar_utc": min(times).isoformat() if times else None,
+                "last_bar_utc": max(times).isoformat() if times else None,
+                "inside_window": bool(times) and min(times) >= wlo and max(times) <= whi,
+            }
+        return loaded[tf]
 
     for tf in timeframes:
-        loaded = {}  # cache bars per timeframe
         for rule in stop_rules:
             # baseline cells first (cheap; no strategy walk)
             for direction, dname in ((1, "long"), (-1, "short")):
                 key = f"baseline-{dname}|{rule}|{tf}"
-                if tf not in loaded:
-                    loaded[tf] = stageb.load_bars(tf, lo, hi, cap)[0]
-                bars = loaded[tf]
+                bars = _loaded(tf)
                 sigs = baseline_signals(bars, direction, rule)
                 metrics, meta = run_probe_cell(bars, sigs, tf, window, months, cost_model)
                 metrics["cell"] = key
@@ -261,10 +276,8 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
 
             for fam in families:
                 key = f"{fam}|{rule}|{tf}"
-                if tf not in loaded:
-                    loaded[tf] = stageb.load_bars(tf, lo, hi, cap)[0]
-                bars = loaded[tf]
-                strategy_id = stageb.FAMILIES[fam]["strategy_id"]
+                bars = _loaded(tf)
+                strategy_id = fam  # stageb convention: "<family>" = baseline cell (fam/label = proposals)
                 sigs, _walk = stageb.walk_signals(strategy_id, fam, {}, bars)
                 if rule == "b":
                     sigs = rewrite_signals_stop_b(bars, sigs)
@@ -300,6 +313,7 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
             "the exact ATR14 the strategy itself used; strategies_v2 emit only "
             "the clamped stop but the raw value is recoverable from the bars"),
         "cells": cells,
+        "bar_windows": bar_windows,
         "family_minus_baseline_deltas": deltas,
     }
     return artifact, _report_md(artifact, families, stop_rules, timeframes)
