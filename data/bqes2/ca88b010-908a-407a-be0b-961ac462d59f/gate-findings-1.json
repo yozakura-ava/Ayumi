@@ -1,0 +1,19 @@
+{
+  "card_id": "ca88b010-908a-407a-be0b-961ac462d59f",
+  "created": "2026-12-16T07:15:31Z",
+  "source": "scripts/lobster/bqes_rin_review.py",
+  "clearance_artifact": null,
+  "verdict": "FAIL",
+  "counts": {
+    "total": 1,
+    "passed": 0,
+    "failed": 1
+  },
+  "findings": [
+    {
+      "status": "fail",
+      "check": "clearance-artifact-present",
+      "detail": "no Rin clearance artifact for ca88b010-908a-407a-be0b-961ac462d59f under data/build-rin-reviews or data/build-rin-reviews/consumed"
+    }
+  ]
+}

@@ -102,6 +102,12 @@ KIND_GATE = "baseline-gate-verdict"
 #: a cycle completed without its scorecard emission — LOUD failure state
 #: (Rin r1 INFO-3: cycle 3 can never be skipped silently).
 KIND_EMISSION_MISSING = "scorecard-emission-missing"
+#: chain hand-off row (card ca88b010): an authorized supersession moved the
+#: anchor manifest's hash on purpose; the anchor_set ``rechain`` action
+#: appends exactly one such row through ``append_row`` under
+#: ``ledger_append_lock``. Carries the runner schema (native row for
+#: ledger_migration.classify_line); consumes NO cycle ordinal.
+KIND_RECHAIN = "anchor-rechained"
 #: wall-clock header fields — excluded from row_id (determinism, B2/B3
 #: convention).
 ROW_CLOCK_FIELDS = ("row_id", "started_at_utc", "completed_at_utc")
@@ -222,6 +228,26 @@ def cycle_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in rows if r.get("kind") == KIND_CYCLE]
 
 
+def chain_prior_hash(rows: list[dict[str, Any]]) -> str | None:
+    """The anchor hash the next cycle-open is gated against: the hash
+    recorded by the LATEST row among kinds ``cycle`` and
+    ``anchor-rechained``, by ledger position (card ca88b010). Blocked
+    markers, gate-verdict rows, and emission rows never contribute; the
+    amendment-1 gate itself is unchanged — it still refuses any manifest
+    whose on-disk hash differs from this value."""
+    for row in reversed(rows):
+        kind = row.get("kind")
+        if kind == KIND_CYCLE:
+            found = (row.get("anchor") or {}).get("manifest_sha256")
+        elif kind == KIND_RECHAIN:
+            found = row.get("to_hash")
+        else:
+            continue
+        if found:
+            return str(found)
+    return None
+
+
 def next_cycle_number(rows: list[dict[str, Any]]) -> int:
     """The next cycle ordinal: max(existing)+1, 1 on an empty ledger.
 
@@ -246,15 +272,26 @@ def row_id(body: dict[str, Any]) -> str:
     return hashlib.sha256(blob).hexdigest()[:16]
 
 
-def append_row(path: Path, row: dict[str, Any]) -> str:
+def append_row(path: Path, row: dict[str, Any], *,
+               _locked: bool = False) -> str:
     """Append ONE row (locked read + atomic rewrite + checksum sidecar).
 
     Card f5a3f80d: the whole read-append-rewrite section — including the
     checksum sidecar write — holds the exclusive per-ledger lock so two
     concurrent writers serialize instead of silently losing a row.
+
+    ``_locked=True`` (card ca88b010): the caller ALREADY holds
+    :func:`ledger_append_lock`. This is the chain hand-off's re-entry
+    path — its conditions must be re-read and re-evaluated inside the
+    same exclusive lock that covers the append (check-then-act closed),
+    and re-acquiring flock on a second fd under the held lock would
+    deadlock. It is never an unlocked write: without the held lock the
+    default path locks exactly as before.
     """
     path = Path(path)
-    with ledger_append_lock(path):
+    guard = (contextlib.nullcontext() if _locked
+             else ledger_append_lock(path))
+    with guard:
         existing = path.read_bytes() if path.exists() else b""
         if existing and not existing.endswith(b"\n"):
             existing += b"\n"
@@ -860,12 +897,12 @@ def run_cycle(*, cycle_id: str, tft_dir: Path, backlog_dir: Path,
 
     # -- cycle-open anchor gate (fail-closed; consumes NO ordinal) --------
     # Absence-fail-closed governs the chain's birth; hash-unchanged governs
-    # its life (round-3 amendment 1): the prior hash is the one recorded on
-    # the previous executed-cycle row.
+    # its life (round-3 amendment 1): the prior hash is the one recorded by
+    # the latest row among kinds cycle and anchor-rechained (card ca88b010
+    # chain hand-off); an authorized supersession moves the chain via the
+    # orchestrator-run rechain action, never by editing the ledger.
     prior_cycles = cycle_rows(rows)
-    prior_hash = (prior_cycles[-1]["anchor"]["manifest_sha256"]
-                  if prior_cycles and prior_cycles[-1].get("anchor")
-                  else None)
+    prior_hash = chain_prior_hash(rows)
     gate = gate_fn or AS.gate_cycle_open
     try:
         _manifest, anchor_sha = gate(Path(anchor_manifest_path), prior_hash)
