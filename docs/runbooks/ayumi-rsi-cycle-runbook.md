@@ -210,3 +210,31 @@ The V2 CYCLE (§above) has a RUNNER ENTRY: `scripts/rsi_v2/cycle_runner.py` —
 
 *State row authored by the B6-1 builder session per card 217e0657's
 allowed_files (STATE UPDATE row only); owner rulings override.*
+
+---
+
+## SUPERSESSION CHAIN HAND-OFF (card ca88b010, 2026-12-16)
+
+After an AUTHORIZED supersession the manifest's hash changed on purpose, so
+the hash-unchanged gate blocks every cycle-open naming the old recorded
+hash. The ONLY path out is the orchestrator-run hand-off action:
+
+```
+.venv/bin/python scripts/rsi_v2/anchor_set.py rechain \
+  --manifest data/rsi/v2-anchor-set.json \
+  --cycle-ledger data/rsi/v2-cycle-ledger.jsonl \
+  --instruction-card <full UUID> --instruction-note <non-empty note>
+```
+
+It appends exactly ONE `anchor-rechained` row (runner row schema,
+no ordinal consumed) carrying from_hash/to_hash/instruction/provenance.
+All conditions are checked UNDER the append lock immediately before the
+append: supersession-2 manifest with full provenance; to_hash recomputed
+from the manifest on disk (any `--to-hash` on the command line is
+IGNORED); chain exactly one manifest behind; no prior hand-off for the
+same to_hash; the archive present with matching sha256. Any miss refuses
+loudly and writes nothing. At the next cycle-open the prior hash is the
+latest row among `cycle` and `anchor-rechained`; the hash-unchanged gate
+itself is UNCHANGED — a manifest changed again still blocks loudly.
+Hand-editing the ledger remains forbidden. ORCHESTRATOR-RUN: builders
+never execute rechain, and never against the live ledger.
