@@ -76,6 +76,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from forex_bot.factory.registry import FactoryRegistry
+from forex_bot.factory.spread_costs import MEASURED_XAUUSD_SPREAD_PIPS
 from forex_bot.factory.templates.bollinger_meanrev import BollingerMeanRevGridTemplate
 from forex_bot.factory.templates.bollinger_squeeze import BollingerSqueezeGridTemplate
 from forex_bot.factory.templates.killzone_trend import KillzoneTrendGridTemplate
@@ -89,8 +90,20 @@ from forex_bot.factory.templates.volatility_breakout import DonchianBreakoutGrid
 # Constants — single source of truth for the grid math
 # ---------------------------------------------------------------------------
 
-#: Measured provisional XAUUSD spread (pips) — phase 0b profile (d6748b27).
-XAUUSD_SPREAD_PIPS: float = 2.5
+#: MEASURED live XAUUSD spread profile (pips) — phase 0b profile (d6748b27).
+#:
+#: SCOPE: GEOMETRY ONLY.  This is the OBSERVED spread used to size the
+#: grid's TP1 honesty floor (4 x spread) — it is NOT a cost and must never
+#: be used as one.  The cost scope lives in
+#: ``forex_bot.factory.spread_costs`` (``XAUUSD_COST_SPREAD_PIPS`` = 3.0
+#: pips, the Liora ground rule, plus commission and slippage); the harness
+#: cost model derives from there (card c0f284b8).  The two are deliberately
+#: different scopes, and the deciding rule is the scope contract in
+#: ``forex_bot.factory.spread_costs`` (card fd64fd9e): costs come from the
+#: cost scope, geometry from the measured profile, and the cost scope is
+#: never below the measured profile.  Pinned by
+#: ``tests/forex_bot/factory/test_cost_consistency.py``.
+XAUUSD_SPREAD_PIPS: float = MEASURED_XAUUSD_SPREAD_PIPS
 
 #: Honesty floor: minimum TP1 distance in pips (4 × spread).
 MIN_TP1_PIPS: float = 4.0 * XAUUSD_SPREAD_PIPS

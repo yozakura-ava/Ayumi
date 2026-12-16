@@ -8,6 +8,38 @@ Per the spec §1 cross-cutting concerns:
 
 This module is the single source of truth for those defaults — they MUST
 NOT be inlined anywhere else in the pipeline (no magic numbers).
+
+XAUUSD scope contract (card fd64fd9e)
+-------------------------------------
+Two numbers describe the XAUUSD spread in this repo, and they are NOT
+interchangeable.  They are two SCOPES of one physical quantity, each
+defined exactly once here:
+
+* **COST SCOPE** — :data:`XAUUSD_COST_SPREAD_PIPS` (3.0 pips).  The spread
+  ASSUMED when costing a trade.  RAW SPREAD ONLY: commission
+  (:data:`COMMISSION_PER_LOT_USD`, USD per round-turn lot) and slippage
+  (:data:`PIP_SLIPPAGE`, pips, charged twice per round turn) are added on
+  top by the consumer.  This is the ONLY number allowed in a cost
+  comparison — per-trade USD, per-lot USD, per-R drag, "beats baseline".
+
+* **MEASURED-PROFILE / GEOMETRY SCOPE** —
+  :data:`MEASURED_XAUUSD_SPREAD_PIPS` (2.5 pips).  The OBSERVED live
+  XAUUSD spread profile (phase 0b, card d6748b27).  Scope: GEOMETRY
+  ONLY — e.g. the factory grid's TP1 honesty floor (4 x spread).  It is a
+  measurement, never a cost.
+
+Deciding rule (pinned by ``tests/forex_bot/factory/test_cost_consistency.py``):
+
+1. A cost number always comes from the COST SCOPE (this module).
+2. The measured profile may only enter GEOMETRY (target/stop floors).
+3. COST SPREAD >= MEASURED PROFILE ("cost-first": never price a trade
+   below the observed live spread) — see
+   :func:`cost_spread_covers_measured_profile`.
+
+Consumers: ``tournament.harness.cost_model_for`` already derives its
+spread/commission/slippage from :func:`default_spread_costs` (card
+c0f284b8), so the harness — the RSI loop's cost path — is unchanged by
+this contract.
 """
 
 from __future__ import annotations
@@ -18,6 +50,17 @@ from typing import Mapping
 # Fixed ground-rule constants (never mutate, never inline elsewhere).
 COMMISSION_PER_LOT_USD: float = 3.5
 PIP_SLIPPAGE: float = 0.2
+
+# ── XAUUSD scope contract (card fd64fd9e) ────────────────────────────────
+#: COST SCOPE — XAUUSD spread (pips) used for costing a trade.  RAW SPREAD
+#: ONLY; commission and slippage are added by the consumer.  Liora ground
+#: rule; deliberately >= the measured live profile below ("cost-first").
+XAUUSD_COST_SPREAD_PIPS: float = 3.0
+
+#: MEASURED-PROFILE / GEOMETRY SCOPE — the OBSERVED live XAUUSD spread
+#: (pips), phase-0b profile (card d6748b27).  GEOMETRY ONLY: it sizes the
+#: factory grid's TP1 honesty floor (4 x spread).  NEVER a cost input.
+MEASURED_XAUUSD_SPREAD_PIPS: float = 2.5
 
 
 @dataclass(frozen=True)
@@ -113,25 +156,44 @@ class SpreadCostTable:
         return tuple(entry.symbol.upper() for entry in self.entries)
 
 
+#: The canonical per-symbol spread table — the COST SCOPE spreads.  The
+#: XAUUSD row is the cost-scope constant above, so the number exists
+#: exactly once in the codebase.
+CANONICAL_SPREAD_PIPS: dict[str, float] = {
+    "XAUUSD": XAUUSD_COST_SPREAD_PIPS,
+    "EURUSD": 1.5,
+    "GBPUSD": 1.5,
+    "USDJPY": 1.2,
+}
+
+
+def cost_spread_covers_measured_profile() -> bool:
+    """True when the cost-scope spread is at least the measured profile.
+
+    The "cost-first" invariant of the scope contract (card fd64fd9e): the
+    spread a trade is priced with is never below the spread that was
+    actually observed on the venue.
+    """
+    return XAUUSD_COST_SPREAD_PIPS >= MEASURED_XAUUSD_SPREAD_PIPS
+
+
 def default_spread_costs() -> SpreadCostTable:
     """Return the Liora-ground-rule spread cost table.
 
     Mirrors spec §1 cross-cutting concerns verbatim — keep these numbers in
     lock-step with the spec, never duplicate them elsewhere.
     """
-    canonical: dict[str, float] = {
-        "XAUUSD": 3.0,
-        "EURUSD": 1.5,
-        "GBPUSD": 1.5,
-        "USDJPY": 1.2,
-    }
-    return SpreadCostTable.from_mapping(canonical)
+    return SpreadCostTable.from_mapping(dict(CANONICAL_SPREAD_PIPS))
 
 
 __all__ = [
+    "CANONICAL_SPREAD_PIPS",
     "COMMISSION_PER_LOT_USD",
+    "MEASURED_XAUUSD_SPREAD_PIPS",
     "PIP_SLIPPAGE",
     "SpreadCosts",
     "SpreadCostTable",
+    "XAUUSD_COST_SPREAD_PIPS",
+    "cost_spread_covers_measured_profile",
     "default_spread_costs",
 ]
