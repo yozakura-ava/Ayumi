@@ -229,15 +229,11 @@ def run_cell_v2(stageb: Any, strategy_id: str, label: str, diff: dict,
         "low": [b.low for b in bars], "close": [b.close for b in bars],
     }
 
-    tp1_r = diff.get("tp1_r")
-    if tp1_r is not None:
-        _closes = frame_cols["close"]
-        _rescaled = []
-        for _bar_idx, _sl, _tp, _dir in signals:
-            _entry = _closes[_bar_idx]
-            _sl_dist = abs(_entry - float(_sl))
-            _rescaled.append((_bar_idx, _sl, _entry + _dir * float(tp1_r) * _sl_dist, _dir))
-        signals = _rescaled
+    # Proposal-space exit geometry (card def77262): delegated to the ONE
+    # stageb helper (same site as run_cell) — floor gate + rescale + active
+    # geometry; no duplicated arithmetic here.
+    signals, loop_geometry = stageb.apply_loop_target(diff, signals,
+                                                      frame_cols["close"])
 
     class _ILoc:
         def __init__(self, v): self.v = v
@@ -301,6 +297,7 @@ def run_cell_v2(stageb: Any, strategy_id: str, label: str, diff: dict,
         },
         "walk": walk_meta,
         "htf_source": htf_citation or "run-snapshot-composite",
+        "loop_geometry": loop_geometry,
     }
     return {"cell": cell, "rows": rows, "bars": bars, "signals": signals}
 

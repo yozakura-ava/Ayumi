@@ -76,6 +76,68 @@ DEFAULT_MAX_BARS = 8000
 CYCLE_ID_DEFAULT = "rsi-stage-b-cycle-003"
 RISK_PER_TRADE = 0.005
 RR_FLOOR = 1.5  # Owner-owned config (K7); the loop NEVER tunes it
+
+# Card def77262 (owner rule 2026-12-13): the loop's DEFAULT target moves from
+# TP1 = 1R to RR_FLOOR only behind this switch. Default OFF so every replay
+# stays bit-identical to the base commit (AC3); the flip and the anchor
+# re-record are card f573b7e9, never a side effect of this merge. No env
+# var, config file or CLI flag: a module-level boolean read by both runners.
+TARGET_FLOOR_ON = False
+
+#: Name of the stop rule in force (strategies_v2: sl_pips =
+#: clamp(1.5 * ATR14, 10, 30) pips). Reported verbatim in loop_geometry.
+STOP_RULE_NAME = "clamp(1.5 * ATR14, 10, 30) pips"
+
+
+def loop_target(entry: float, stop: float, direction: int, tp_r: float) -> float:
+    """THE loop exit-geometry site (card def77262, owner rule 2026-12-13).
+
+    target = entry + direction * tp_r * abs(entry - stop). The target is
+    ATTACHED TO THE STOP (risk-scaled) and the stop is never rewritten by
+    this code path. Both run_cell and run_cell_v2 rescale through this one
+    helper; the formula lives nowhere else.
+    """
+    return entry + direction * tp_r * abs(entry - stop)
+
+
+def apply_loop_target(diff: dict, signals: list, closes: list) -> tuple[list, dict]:
+    """Apply the proposal/default loop target to ``signals`` (card def77262).
+
+    ONE shared implementation for run_cell and run_cell_v2. A proposal diff
+    naming ``tp1_r`` below RR_FLOOR is REFUSED with an error naming both the
+    offending value and the floor — refused BEFORE scoring, never scored
+    lower, never clamped up; the gate is active in BOTH switch states.
+    Default target: 1R with TARGET_FLOOR_ON False (signals pass through
+    untouched, bit-identical to the base commit), RR_FLOOR with it True.
+
+    Returns (signals, loop_geometry) where loop_geometry carries the ACTIVE
+    geometry: stop_rule, tp_r, floor_met (computed from the active target,
+    never hardcoded).
+    """
+    tp1_r = diff.get("tp1_r")
+    if tp1_r is not None:
+        tp_r = float(tp1_r)
+        if tp_r < RR_FLOOR:
+            raise ValueError(
+                f"tp1_r {tp1_r} is below the owner floor {RR_FLOOR} "
+                f"(R:R must stay at least {RR_FLOOR} x the stop distance)")
+    elif not TARGET_FLOOR_ON:
+        # DEFAULT GEOMETRY UNCHANGED (TP1 = 1R as emitted by walk_signals):
+        # pass the signals through untouched so the OFF replay is
+        # bit-identical to the base commit (AC3).
+        return signals, {"stop_rule": STOP_RULE_NAME, "tp_r": 1.0,
+                         "floor_met": False}
+    else:
+        tp_r = RR_FLOOR
+    _closes = closes
+    _rescaled = []
+    for _bar_idx, _sl, _tp, _dir in signals:
+        _entry = _closes[_bar_idx]
+        _rescaled.append((_bar_idx, _sl,
+                          loop_target(_entry, float(_sl), _dir, tp_r), _dir))
+    signals = _rescaled
+    return signals, {"stop_rule": STOP_RULE_NAME, "tp_r": tp_r,
+                     "floor_met": tp_r >= RR_FLOOR}
 RR_FLOOR_SOURCE_FILE = "docs/specs/ayumi-rsi-v1-stage-b-draft.md"
 RR_FLOOR_SOURCE_SECTION = "S5.3"
 RR_FLOOR_SOURCE = (f"{RR_FLOOR_SOURCE_FILE} {RR_FLOOR_SOURCE_SECTION} "
@@ -1179,20 +1241,13 @@ def run_cell(strategy_id: str, label: str, diff: dict, timeframe: str, window: s
         "low": [b.low for b in bars], "close": [b.close for b in bars],
     }
 
-    # Proposal-space exit geometry (Owner ruling (b) follow-up): a proposal MAY
-    # specify {"tp1_r": <float>} in its parameter diff to set the TP distance in
-    # R (risk = SL distance at the signal). DEFAULT GEOMETRY UNCHANGED (TP1 = 1R):
-    # this knob lives ONLY in the proposal evaluator, never in the live engine,
-    # strategy logic, or default exits.
-    tp1_r = diff.get("tp1_r")
-    if tp1_r is not None:
-        _closes = frame_cols["close"]
-        _rescaled = []
-        for _bar_idx, _sl, _tp, _dir in signals:
-            _entry = _closes[_bar_idx]
-            _sl_dist = abs(_entry - float(_sl))
-            _rescaled.append((_bar_idx, _sl, _entry + _dir * float(tp1_r) * _sl_dist, _dir))
-        signals = _rescaled
+    # Proposal-space exit geometry (card def77262): ONE helper shared with
+    # run_cell_v2 computes the target from the stop; a tp1_r below the owner
+    # floor RR_FLOOR is refused before scoring. DEFAULT GEOMETRY UNCHANGED
+    # (TP1 = 1R) while TARGET_FLOOR_ON is False: this knob lives ONLY in the
+    # proposal evaluator, never in the live engine, strategy logic, or
+    # default exits.
+    signals, loop_geometry = apply_loop_target(diff, signals, frame_cols["close"])
 
     class _ILoc:
         def __init__(self, v): self.v = v
@@ -1282,6 +1337,7 @@ def run_cell(strategy_id: str, label: str, diff: dict, timeframe: str, window: s
         "inert_identity": _sha(_identity_payload(bars, signals, trades)),
         "inert_identity_components": ["signals", "orders", "fills", "exits"],
         "walk": walk_meta,
+        "loop_geometry": loop_geometry,
     }
     return cell, (bars, frame_cols)
 
