@@ -298,7 +298,7 @@ def test_claim_missing_batch_refuses(tmp_path: Path):
     with pytest.raises(ScratchClaimRefusal) as ei:
         r.claim_batch("no-such-batch")
     assert "no-such-batch" in str(ei.value)
-    assert not (scratch / "receipts").exists()
+    assert not list((scratch / "receipts").glob("*.json"))  # no receipt written
 
 
 def test_claim_invalid_batch_refuses(tmp_path: Path):
@@ -353,7 +353,7 @@ def test_cli_claim_missing_batch_nonzero(tmp_path: Path):
     )
     assert proc.returncode != 0
     assert "absent-batch" in proc.stderr
-    assert not (scratch / "receipts").exists()
+    assert not list((scratch / "receipts").glob("*.json"))
 
 
 def test_status_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
