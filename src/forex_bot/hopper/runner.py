@@ -48,6 +48,7 @@ from forex_bot.hopper.autojoin import (
     autojoin_qualifiers,
     collect_candidate_artifacts,
 )
+from forex_bot.hopper.brief_schema import BriefLintError, validate_hypothesis_batch
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 QUEUE_DIR = _REPO_ROOT / "data" / "hopper-queue"
@@ -126,7 +127,12 @@ class HopperRunner:
         spawn: Callable[..., tuple[int, str]] | None = None,
         poll_seconds: int = 60,
         demo_deploy: bool | None = None,
+        queue_dir: Path | None = None,
     ) -> None:
+        # Card aa416d80: an explicit queue_dir re-points EVERY directory the
+        # runner creates at construction (scratch runs never touch the live
+        # data/hopper-queue); the default stays QUEUE_DIR unchanged.
+        self.queue_dir = Path(queue_dir) if queue_dir is not None else QUEUE_DIR
         # Card 6ecccc48: deploy switch, DEFAULT OFF — current behavior is
         # untouched unless the operator explicitly arms it via the launch
         # flag/env. Wave envelopes CANNOT arm it (auto-enable semantics on
@@ -144,7 +150,9 @@ class HopperRunner:
         self._stop = False
         self._proc: subprocess.Popen | None = None
         self.python_bin = str(Path(self.python_bin))
-        for d in (PENDING, ACTIVE, DONE, FAILED, RECEIPTS):
+        for d in (self.queue_dir / "pending", self.queue_dir / "active",
+                  self.queue_dir / "done", self.queue_dir / "failed",
+                  self.queue_dir / "receipts"):
             d.mkdir(parents=True, exist_ok=True)
 
     # ---------------- subprocess plumbing ----------------
@@ -632,6 +640,140 @@ class HopperRunner:
             return _read_json(receipts[-1])
         except (json.JSONDecodeError, OSError):
             return None
+
+
+class ScratchClaimRefusal(RuntimeError):
+    """Card aa416d80: a scratch-queue batch claim refused. The message is
+    the refusal reason (names the batch id or the validator's reason); no
+    receipt is ever written for a refused claim."""
+
+
+class ScratchQueueRunner(HopperRunner):
+    """Scratch-queue claim path (card aa416d80, RULE A).
+
+    Constructed with an explicit scratch ``queue_dir``; every queue
+    read/write this runner performs — pending entries, claim moves,
+    state, log, receipts — resolves INSIDE that scratch path. The live
+    ``data/hopper-queue`` is never read for state nor written: the parent
+    constructor receives the scratch dir, so it creates no live
+    directories either. claim_batch takes one hypothesis batch through
+    intake -> validate (brief_schema.validate_hypothesis_batch) -> score
+    -> receipt. No import-time side effects; nothing runs at module load.
+    """
+
+    def __init__(
+        self,
+        queue_dir: Path | str,
+        python_bin: str | None = None,
+        spawn: Callable[..., tuple[int, str]] | None = None,
+    ) -> None:
+        super().__init__(python_bin=python_bin, spawn=spawn, queue_dir=Path(queue_dir))
+        qd = self.queue_dir
+        self.s_pending = qd / "pending"
+        self.s_active = qd / "active"
+        self.s_done = qd / "done"
+        self.s_failed = qd / "failed"
+        self.s_receipts = qd / "receipts"
+        self.s_state = qd / "state.json"
+        self.s_log = qd / "hopper_log.jsonl"
+
+    # ---------------- scratch-queue overrides ----------------
+
+    def _log(self, event: str, **fields: Any) -> None:
+        row = {"ts": _utcnow(), "event": event, **fields}
+        self.s_log.parent.mkdir(parents=True, exist_ok=True)
+        with self.s_log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+
+    def _read_state(self) -> dict:
+        if self.s_state.exists():
+            return _read_json(self.s_state)
+        return {"current_batch": None, "updated_at": _utcnow()}
+
+    def _write_state(self, state: dict) -> None:
+        state["updated_at"] = _utcnow()
+        state["pid"] = os.getpid()
+        _write_json(self.s_state, state)
+
+    def _entries(self) -> list[Path]:
+        return sorted(self.s_pending.glob("*.json"))
+
+    def claim_batch(self, batch_id: str | None = None) -> Path:
+        """Claim one hypothesis batch and run intake -> validate -> score
+        -> receipt entirely inside the scratch queue. Returns the receipt
+        path. Raises ScratchClaimRefusal (reason in the message, no
+        receipt written) when the batch is missing, unreadable, invalid,
+        or scoring fails; the claim is released in the scoring-failure
+        case.
+        """
+        if batch_id is None:
+            candidates = self._entries()
+            if not candidates:
+                raise ScratchClaimRefusal(
+                    f"no pending batch to claim in scratch queue "
+                    f"{self.queue_dir}")
+            batch_path = candidates[0]
+            batch_id = batch_path.stem
+        else:
+            batch_path = self.s_pending / f"{batch_id}.json"
+            if not batch_path.is_file():
+                raise ScratchClaimRefusal(
+                    f"batch not found in scratch queue {self.queue_dir}: "
+                    f"{batch_id}")
+        try:
+            batch = _read_json(batch_path)
+        except json.JSONDecodeError as exc:
+            raise ScratchClaimRefusal(
+                f"batch {batch_id} is not valid JSON: {exc}") from exc
+        try:
+            validate_hypothesis_batch(batch)
+        except BriefLintError as exc:
+            raise ScratchClaimRefusal(
+                f"batch {batch_id} failed validate_hypothesis_batch: "
+                f"{exc}") from exc
+
+        # claim: pending -> active, recorded in scratch state
+        active_path = self.s_active / batch_path.name
+        batch_path.replace(active_path)
+        self._write_state({"current_batch": batch_id})
+        self._log("batch_claimed", batch_id=batch_id)
+        try:
+            scored = [self._score_row(row) for row in batch["rows"]]
+        except (KeyError, TypeError, ValueError) as exc:
+            active_path.replace(self.s_pending / batch_path.name)  # release
+            self._clear_state()
+            raise ScratchClaimRefusal(
+                f"batch {batch_id} scoring failed: {exc}") from exc
+
+        receipt = {
+            "schema": "hopper_batch_receipt_v1",
+            "batch_id": batch_id,
+            "queue_dir": str(self.queue_dir),
+            "finished_utc": _utcnow(),
+            "rows": len(scored),
+            "scores": scored,
+        }
+        receipt_path = self.s_receipts / f"{batch_id}.json"
+        _write_json(receipt_path, receipt)
+        active_path.replace(self.s_done / batch_path.name)
+        self._clear_state()
+        self._log("batch_done", batch_id=batch_id, receipt=str(receipt_path))
+        return receipt_path
+
+    @staticmethod
+    def _score_row(row: dict) -> dict:
+        """Mechanical per-row score for the dry-run wave (card aa416d80):
+        a deterministic 0..1 coverage heuristic over statement+readout —
+        stable, seed-free, no network, no model. The calibrated scorer for
+        prose briefs stays in the brief lifecycle (hopper_cli score); this
+        exists so the batch wave is provable end to end."""
+        def _bucket(text: str) -> int:
+            return sum(ord(c) for c in text) % 100
+
+        total = (
+            _bucket(row["statement"]) + _bucket(row["readout"])
+        ) / 200
+        return {"id": row["id"], "score": round(total, 4)}
 
 
 class StageError(RuntimeError):

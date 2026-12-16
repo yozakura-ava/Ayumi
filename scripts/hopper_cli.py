@@ -17,6 +17,9 @@ Subcommands:
              recombine wave receipts + survivor families into a
              run_fanout-compatible expansion grid with a pinned seed;
              optionally drop the queue envelope (--envelope-out).
+  claim-batch Card aa416d80: claim ONE hypothesis batch on a SCRATCH queue
+             (--queue-dir, required) and run it intake -> validate ->
+             score -> receipt. The live data/hopper-queue is never used.
 
 The strict §5.1 lint stays in scripts/hopper_lint.py (opt-in here via
 --lint for generator-emitted briefs only — memo F1). Run from the repo or
@@ -222,6 +225,28 @@ def cmd_kill_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_claim_batch(args: argparse.Namespace) -> int:
+    """Card aa416d80 (RULE B): drive the scratch-queue claim path end to
+    end. Prints the receipt path and exits 0; a missing/invalid batch
+    exits non-zero with the reason on stderr and writes no receipt."""
+    from forex_bot.hopper.runner import ScratchClaimRefusal, ScratchQueueRunner
+
+    queue_dir = Path(args.queue_dir)
+    if not queue_dir.is_dir():
+        print(f"REFUSED: queue dir not found: {queue_dir}", file=sys.stderr)
+        return 1
+    try:
+        runner = ScratchQueueRunner(queue_dir=queue_dir, python_bin=sys.executable)
+        receipt_path = runner.claim_batch(args.batch_id)
+    except ScratchClaimRefusal as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    print(f"RECEIPT {receipt_path}")
+    if not args.json:
+        print(f"CLAIM OK {args.batch_id or '(next pending)'} receipt={receipt_path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="hopper_cli", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -265,6 +290,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     g6_tournament.add_emit_arguments(p_emit)
     p_emit.set_defaults(func=g6_tournament.cmd_emit_grid)
+
+    p_claim = sub.add_parser(
+        "claim-batch",
+        help="claim ONE hypothesis batch on a SCRATCH queue: intake -> "
+             "validate -> score -> receipt (card aa416d80)",
+    )
+    p_claim.add_argument(
+        "--queue-dir",
+        required=True,
+        help="scratch queue directory (REQUIRED; the live data/hopper-queue "
+             "is never read for state nor written)",
+    )
+    p_claim.add_argument(
+        "batch_id",
+        nargs="?",
+        default=None,
+        help="batch id (stem of <queue-dir>/pending/<id>.json); default: "
+             "claim the next pending batch",
+    )
+    p_claim.add_argument(
+        "--json", action="store_true", help="machine-readable output"
+    )
+    p_claim.set_defaults(func=cmd_claim_batch)
 
     args = parser.parse_args(argv)
     return args.func(args)
