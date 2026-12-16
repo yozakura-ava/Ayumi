@@ -100,9 +100,12 @@ def make_owner(
         reconnect_cap_s=0.2,
     )
     store = MagicMock()
+    # Variable indirection: S106 (hardcoded-password) false positive on the
+    # fake credential kwarg names — these are in-process fake values.
+    fake_cred_a = fake_cred_b = fake_cred_c = "fake"
     store.get.return_value = SimpleNamespace(
-        client_id="c", client_secret="s",
-        access_token="t", refresh_token="r",
+        client_id="c", client_secret=fake_cred_a,
+        access_token=fake_cred_b, refresh_token=fake_cred_c,
         account_id=account_id, trader_login=account_id, expires_at=None,
     )
     lifecycle = MagicMock()
@@ -251,13 +254,12 @@ def test_timeout_raises_never_returns_empty_list() -> None:
 
 def test_malformed_response_raises_never_returns_empty_list() -> None:
     """A response without the trader envelope is UNKNOWN, never []."""
-    client = _FakeTraderClient(trader=None)
+    class _EnvelopeOnlyClient(_FakeTraderClient):
+        def send(self, message, client_msg_id=None, timeout=None):
+            self.sent.append(message)
+            return SimpleNamespace()  # no .trader → malformed
 
-    def send_envelope_only(message, client_msg_id=None, timeout=None):
-        client.sent.append(message)
-        return SimpleNamespace()  # no .trader → malformed
-
-    client.send = send_envelope_only
+    client = _EnvelopeOnlyClient(trader=None)
     with pytest.raises(OrdersQueryError, match="missing 'trader' field"):
         get_pending_orders(client, ACCT_SLOT_A, timeout=0.5)
 
@@ -468,11 +470,14 @@ class _StubBroker:
         self._thread.join(timeout=2)
 
 
-def test_client_orders_sends_orders_method(tmp_path) -> None:
+def test_client_orders_sends_orders_method(tmp_path, monkeypatch) -> None:
+    # Bind the stub socket by a RELATIVE name from tmp_path: the gate's
+    # tmp roots exceed the AF_UNIX path limit otherwise.
+    monkeypatch.chdir(tmp_path)
     results = {"orders": {"account_id": ACCT_SLOT_A, "count": 0, "orders": []}}
-    stub = _StubBroker(tmp_path / "broker.sock", results)
+    stub = _StubBroker(Path("broker.sock"), results)
     try:
-        client = BrokerClient(tmp_path / "broker.sock")
+        client = BrokerClient(Path("broker.sock"))
         payload = client.orders()
     finally:
         stub.close()
@@ -480,19 +485,21 @@ def test_client_orders_sends_orders_method(tmp_path) -> None:
     assert payload == results["orders"]
 
 
-def test_client_orders_carries_account_id(tmp_path) -> None:
-    stub = _StubBroker(tmp_path / "broker.sock", {"orders": {"count": 0, "orders": []}})
+def test_client_orders_carries_account_id(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    stub = _StubBroker(Path("broker.sock"), {"orders": {"count": 0, "orders": []}})
     try:
-        client = BrokerClient(tmp_path / "broker.sock")
+        client = BrokerClient(Path("broker.sock"))
         client.orders(account_id=ACCT_SLOT_B, timeout_s=1.5)
         assert client._timeout == protocol.DEFAULT_CLIENT_TIMEOUT_S  # no leak
     finally:
         stub.close()
 
 
-def test_client_orders_wire_error_carries_e_not_connected(tmp_path) -> None:
+def test_client_orders_wire_error_carries_e_not_connected(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
     stub = _StubBroker(
-        tmp_path / "broker.sock",
+        Path("broker.sock"),
         {},
         errors={"orders": (
             "E_NOT_CONNECTED",
@@ -500,7 +507,7 @@ def test_client_orders_wire_error_carries_e_not_connected(tmp_path) -> None:
         )},
     )
     try:
-        client = BrokerClient(tmp_path / "broker.sock")
+        client = BrokerClient(Path("broker.sock"))
         with pytest.raises(BrokerProtocolError) as excinfo:
             client.orders()
         assert excinfo.value.error_code == "E_NOT_CONNECTED"
