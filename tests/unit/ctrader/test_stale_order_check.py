@@ -1386,7 +1386,7 @@ def test_f2_blocked_evaluate_cannot_block_bar_path_or_next_record(tmp_path):
     bound; (c) after the timeout the record is an irrevocable keep; (d) a
     LATE result cannot commit: no row, no journal line, no state change;
     the abandoned cell is discarded."""
-    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine, _OwnedRLock
+    from forex_bot.adapters.ctrader.forward_test_engine import ForwardTestEngine
 
     eng = _r2_engine(tmp_path, mode="dry", timeout=0.3)
     release = threading.Event()
