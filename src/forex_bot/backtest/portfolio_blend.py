@@ -34,6 +34,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from data.news_calendar import NewsCalendarFilter
+from forex_bot.factory.spread_costs import XAUUSD_SELECTION_SPREAD_PIPS
 from quant.walk_forward import (
     AggregatedMetrics,
     WalkForwardResults,
@@ -390,17 +391,20 @@ def run_single_strategy_backtest(
     pair: str,
     initial_balance: float = 10000.0,
 ) -> BacktestMetrics:
-    # FTMO-aligned config — matches SRF-validated parameters.
-    # SRF validates at spread=0.3 for XAUUSD; the PAIR_SPREAD_PIPS table
-    # defaults to 2.5 which is far too conservative for gold and kills the
-    # strategy before it can trade. Use tighter spread that reflects actual
-    # demo account conditions.
+    # SELECTION/DEMO scope (card fd64fd9e, rework round 1): the strategy
+    # inventory is selection-stage scoring under SRF-validated demo-account
+    # conditions.  XAUUSD is priced at XAUUSD_SELECTION_SPREAD_PIPS (0.5
+    # pips) — below the measured profile ON PURPOSE, because a
+    # venue-realistic cost kills the strategies before they can be scored.
+    # Inventory results priced in this scope are NOT cost comparisons:
+    # never comparable with cost-scope (3.0) or engine-default (2.5)
+    # results; promotion to a costed verdict is the harness's job
+    # (tournament.harness.cost_model_for).
     from backtest.types import get_spread_for_pair as _gsp
 
     pair_spread = _gsp(pair)
-    # XAUUSD default in the table is 2.5 pips but actual demo spread is ~0.3-0.5
     if pair == "XAUUSD":
-        pair_spread = 0.5
+        pair_spread = XAUUSD_SELECTION_SPREAD_PIPS
 
     config = BacktestConfig(
         starting_balance=initial_balance,
@@ -1012,7 +1016,13 @@ def inventory_strategies_on_data(
 ) -> dict[str, StrategyInventoryResult]:
     config = BacktestConfig(
         starting_balance=initial_balance,
-        spread_pips=get_spread_for_pair(pair) if pair != "XAUUSD" else 0.5,
+        # XAUUSD: SELECTION/DEMO scope (card fd64fd9e) — see
+        # run_single_strategy_backtest; never a cost-comparison number.
+        spread_pips=(
+            get_spread_for_pair(pair)
+            if pair != "XAUUSD"
+            else XAUUSD_SELECTION_SPREAD_PIPS
+        ),
         commission_per_lot=3.5,
         pair=pair,
         max_open_trades=1,

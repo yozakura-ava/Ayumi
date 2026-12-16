@@ -132,6 +132,54 @@ class SimulatedTrade:
     _sl_moved_to_tp1: bool = field(default=False, repr=False)
 
 
+def _load_engine_default_xauusd_spread_pips() -> float:
+    """Derive the engines' legacy XAUUSD default from the cost-scope module.
+
+    Card fd64fd9e (rework round 1): the 2.5-pip XAUUSD row may no longer
+    be an anonymous literal — it is the ENGINE-DEFAULT scope and derives
+    from ``forex_bot.factory.spread_costs``.  The module is FILE-LOADED
+    instead of imported: ``forex_bot/factory/__init__.py`` re-exports
+    ``validation_runner``, which imports ``backtest.engine`` — importing
+    the factory package from inside this module would re-enter this
+    module half-initialized whenever ``backtest`` is imported before
+    ``forex_bot.factory`` (the same re-entrancy ``tournament.harness``
+    avoids by file-loading).  Fail-closed: no hardcoded fallback.
+    """
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "factory" / "spread_costs.py"
+    if not path.is_file():
+        raise ImportError(
+            "ENGINE-DEFAULT XAUUSD spread source unreachable: "
+            f"{path} not found (card fd64fd9e) — refusing a hardcoded "
+            "fallback."
+        )
+    spec = importlib.util.spec_from_file_location(
+        "_backtest_engine_default_spread_costs", path
+    )
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError(f"could not build import spec for {path}")
+    module = importlib.util.module_from_spec(spec)
+    # Register before exec: the module uses ``from __future__ import
+    # annotations`` + dataclasses, which resolve annotations through
+    # sys.modules during class creation.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.ENGINE_DEFAULT_XAUUSD_SPREAD_PIPS
+
+
+ENGINE_DEFAULT_XAUUSD_SPREAD_PIPS = _load_engine_default_xauusd_spread_pips()
+
+# Per-pair default spreads (pips).  The XAUUSD row is a COSTING default: it
+# derives from the ENGINE-DEFAULT scope (forex_bot.factory.spread_costs,
+# card fd64fd9e) — deliberately NOT the 3.0-pip cost scope, which is
+# reserved for cost comparisons (harness, verdict-grade).  Engine-default
+# results are comparable with each other only; migrating the row to the
+# cost scope is a tracked follow-up (it would change engine costing and
+# break the tests/strategies/test_transaction_costs.py pin, a file outside
+# that rework's authorized set).
 PAIR_SPREAD_PIPS: dict[str, float] = {
     "EURUSD": 1.5,
     "GBPUSD": 1.5,
@@ -149,7 +197,7 @@ PAIR_SPREAD_PIPS: dict[str, float] = {
     "GBPCAD": 2.5,
     "EURNZD": 2.5,
     "GBPNZD": 3.0,
-    "XAUUSD": 2.5,
+    "XAUUSD": ENGINE_DEFAULT_XAUUSD_SPREAD_PIPS,
     "XAGUSD": 3.0,
 }
 

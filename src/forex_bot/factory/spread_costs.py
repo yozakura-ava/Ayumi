@@ -22,24 +22,54 @@ defined exactly once here:
   top by the consumer.  This is the ONLY number allowed in a cost
   comparison — per-trade USD, per-lot USD, per-R drag, "beats baseline".
 
-* **MEASURED-PROFILE / GEOMETRY SCOPE** —
-  :data:`MEASURED_XAUUSD_SPREAD_PIPS` (2.5 pips).  The OBSERVED live
-  XAUUSD spread profile (phase 0b, card d6748b27).  Scope: GEOMETRY
-  ONLY — e.g. the factory grid's TP1 honesty floor (4 x spread).  It is a
+  factory grid's TP1 honesty floor (4 x spread).  It is a
   measurement, never a cost.
+
+* **ENGINE-DEFAULT SCOPE** — :data:`ENGINE_DEFAULT_XAUUSD_SPREAD_PIPS`
+  (2.5 pips).  The backtest engines' legacy per-pair default table
+  (``forex_bot.backtest.types`` / ``simple_engine``, plus the ``ml``
+  optimizers consuming ``get_spread_for_pair``).  Numerically the
+  observed live profile, but a DISTINCT scope: the research-grade
+  engines' DEFAULT COSTING profile — not geometry, not the planning
+  cost scope.  Rework round 1 (2026-12-16): named + derived, value
+  unchanged; migrating the row to the cost scope is a deliberate
+  follow-up (it would change engine costing and an out-of-card test
+  pin in ``tests/strategies/test_transaction_costs.py``).
+
+* **SELECTION / DEMO SCOPE** — :data:`XAUUSD_SELECTION_SPREAD_PIPS`
+  (0.5 pips).  The portfolio blend's strategy-INVENTORY stage only
+  (``forex_bot.backtest.portfolio_blend``): SRF-validated demo-account
+  conditions.  BELOW the measured profile ON PURPOSE — selection-stage
+  scoring must not kill candidates on venue-realistic costs before
+  they can be ranked.  Rework round 1: named + derived, value
+  unchanged.
 
 Deciding rule (pinned by ``tests/forex_bot/factory/test_cost_consistency.py``):
 
-1. A cost number always comes from the COST SCOPE (this module).
+1. A cost COMPARISON — per-trade USD, per-lot USD, per-R drag, "beats
+   baseline", verdict-grade ranking — always comes from the COST SCOPE
+   (this module).  Cost-scope consumers: the harness cost model
+   (``tournament.harness.cost_model_for``, the RSI path) and the
+   research scripts' realistic-cost runs (``scripts/run_blend_5strat.py
+   --costs``, ``scripts/lbo_cost_stress.py``).
 2. The measured profile may only enter GEOMETRY (target/stop floors).
 3. COST SPREAD >= MEASURED PROFILE ("cost-first": never price a trade
    below the observed live spread) — see
    :func:`cost_spread_covers_measured_profile`.
+4. ENGINE-DEFAULT results (2.5) and SELECTION/DEMO inventory results
+   (0.5) are separate costing scopes: comparable within themselves
+   only, never mixed into a cost-scope comparison without being
+   re-priced at the cost scope.
 
-Consumers: ``tournament.harness.cost_model_for`` already derives its
+Consumers: ``tournament.harness.cost_model_for`` derives its
 spread/commission/slippage from :func:`default_spread_costs` (card
-c0f284b8), so the harness — the RSI loop's cost path — is unchanged by
-this contract.
+c0f284b8) — the harness, the RSI loop's cost path, is unchanged by
+this contract.  The backtest engines' default tables derive their
+XAUUSD row from :data:`ENGINE_DEFAULT_XAUUSD_SPREAD_PIPS`, the
+portfolio blend's inventory derives its XAUUSD spread from
+:data:`XAUUSD_SELECTION_SPREAD_PIPS`, and the research scripts bind
+their realistic-cost runs to :data:`XAUUSD_COST_SPREAD_PIPS`
+(rework round 1 of this card, 2026-12-16).
 """
 
 from __future__ import annotations
@@ -61,6 +91,20 @@ XAUUSD_COST_SPREAD_PIPS: float = 3.0
 #: (pips), phase-0b profile (card d6748b27).  GEOMETRY ONLY: it sizes the
 #: factory grid's TP1 honesty floor (4 x spread).  NEVER a cost input.
 MEASURED_XAUUSD_SPREAD_PIPS: float = 2.5
+
+#: ENGINE-DEFAULT SCOPE — see the module docstring.  The backtest
+#: engines' legacy XAUUSD default costing profile (NOT geometry, NOT
+#: the planning cost scope; numerically the observed live profile).
+#: Defined here so the number exists exactly once and consumers derive
+#: it instead of carrying anonymous literals.
+ENGINE_DEFAULT_XAUUSD_SPREAD_PIPS: float = 2.5
+
+#: SELECTION / DEMO SCOPE — see the module docstring.  XAUUSD spread of
+#: the portfolio blend's strategy-inventory stage ONLY (SRF-validated
+#: demo-account conditions).  Below the measured profile on purpose;
+#: results priced here never enter a cost comparison or a
+#: verdict-grade ranking.
+XAUUSD_SELECTION_SPREAD_PIPS: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -189,11 +233,13 @@ def default_spread_costs() -> SpreadCostTable:
 __all__ = [
     "CANONICAL_SPREAD_PIPS",
     "COMMISSION_PER_LOT_USD",
+    "ENGINE_DEFAULT_XAUUSD_SPREAD_PIPS",
     "MEASURED_XAUUSD_SPREAD_PIPS",
     "PIP_SLIPPAGE",
     "SpreadCosts",
     "SpreadCostTable",
     "XAUUSD_COST_SPREAD_PIPS",
+    "XAUUSD_SELECTION_SPREAD_PIPS",
     "cost_spread_covers_measured_profile",
     "default_spread_costs",
 ]

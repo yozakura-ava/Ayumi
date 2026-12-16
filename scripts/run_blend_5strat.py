@@ -42,6 +42,10 @@ sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(project_root / "src" / "forex_bot"))
 
 from core.types import Bar, BarPeriod, MarketState, SessionType, TradeDirection
+from forex_bot.factory.spread_costs import (
+    COMMISSION_PER_LOT_USD,
+    XAUUSD_COST_SPREAD_PIPS,
+)
 from forex_bot.storage.duckdb_reader import open_reader
 from indicators import adx as calc_adx
 from regime.detector import Regime, RegimeConfig, RegimeDetector
@@ -585,10 +589,17 @@ def main():
 
     detector = RegimeDetector(RegimeConfig())
 
-    spread = 2.5 if args.costs else 0.0
-    comm = 3.5 if args.costs else 0.0
+    # Realistic costs = the repo COST SCOPE (forex_bot.factory.spread_costs,
+    # card fd64fd9e) — no local literals.  The value change vs the previous
+    # 2.5-pip anchor is called out on the card (rework round 1).
+    spread = XAUUSD_COST_SPREAD_PIPS if args.costs else 0.0
+    comm = COMMISSION_PER_LOT_USD if args.costs else 0.0
     if args.costs:
-        print("APPLYING REALISTIC COSTS: spread=2.5p, commission=$3.5/lot")
+        print(
+            f"APPLYING REALISTIC COSTS: spread={spread}p, "
+            f"commission=${comm}/lot [cost scope: "
+            "forex_bot.factory.spread_costs, card fd64fd9e]"
+        )
     else:
         print("NO COSTS (spread/commission/slippage all 0)")
 
