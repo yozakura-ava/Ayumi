@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-"""LBO Cost-Stress Backtest (v2 - correct commission).
+"""LBO Cost-Stress Backtest (v3 - costs bound to the repo cost scope).
 
-Validates London Breakout under realistic broker costs:
-- Spread: 2.5 pips (FTMO standard) on XAUUSD = $0.25/lot/0.1
-- Commission: $3.5/lot round turn
-- Slippage: 0.2 pips on entry + 0.2 pips on exit
+Card fd64fd9e (rework round 1): every cost number derives from
+``forex_bot.factory.spread_costs`` — no local literals.
 
-Cost model:
+- Realistic anchor = the repo COST SCOPE: XAUUSD 3.0 pips raw spread
+  (XAUUSD_COST_SPREAD_PIPS) + $3.5/lot round-turn commission
+  (COMMISSION_PER_LOT_USD) + 0.2 pips slippage charged twice per round
+  turn (PIP_SLIPPAGE).  The former "2.5 pips (FTMO standard)" anchor
+  was the MEASURED live profile — geometry scope, never a cost.  The
+  value change (2.5 -> 3.0) is called out on the card; this script's
+  outputs are study reports, not the r2 RSI artifact (harness-side,
+  untouched).
+- Stress variants deliberately exceed the cost scope (5 pips, 1 pip
+  slippage, combos); their labels are scenario names, not cost claims.
+
+Cost model (per 0.1 lot at the cost scope):
 - Each round turn (entry+exit) costs: spread + commission + 2x slippage
-- Per 0.1 lot trade: spread $0.025 + commission $0.35 + slippage $0.02 = ~$0.40
+- spread $0.030 + commission $0.35 + slippage $0.004 = ~$0.38
 - This is ~0.8% of risk ($50), so it's material
 """
 
@@ -28,6 +37,11 @@ sys.path.insert(0, str(project_root / "src" / "forex_bot"))
 
 import duckdb
 from core.types import Bar, BarPeriod, MarketState, SessionType
+from forex_bot.factory.spread_costs import (
+    COMMISSION_PER_LOT_USD,
+    PIP_SLIPPAGE,
+    XAUUSD_COST_SPREAD_PIPS,
+)
 from strategies.london_breakout_retest import (
     LondonBreakoutConfig,
     LondonBreakoutRetestStrategy,
@@ -213,22 +227,37 @@ print("# LBO Cost-Stress Test — XAUUSD M15 (71k bars, 4.5 years)")
 print(f"# Date: {time.strftime('%Y-%m-%dT%H:%M:%S%z')}")
 print()
 
-# Per-trade cost examples for reference
+# Per-trade cost examples for reference (all from the repo cost scope)
 example_qty = 0.1
+_ref_cost = per_trade_cost(
+    example_qty, XAUUSD_COST_SPREAD_PIPS, COMMISSION_PER_LOT_USD, PIP_SLIPPAGE
+)
 print(f"## Cost reference (qty={example_qty} lot on XAUUSD):")
-print(f"  Spread: 2.5 pips × 0.10 × 0.1 = ${2.5 * example_qty * 0.10:.2f}")
-print(f"  Commission: $3.5 × 0.1 = ${3.5 * example_qty:.2f}")
-print(f"  Slippage: 2 × 0.2 pips × 0.10 × 0.1 = ${2 * 0.2 * example_qty * 0.10:.2f}")
-print(f"  Total per round turn: ${per_trade_cost(example_qty, 2.5, 3.5, 0.2):.2f}")
-print(f"  Risk = $50, so cost = {per_trade_cost(example_qty, 2.5, 3.5, 0.2) / 50 * 100:.1f}% of risk per trade")
+print(f"  Spread: {XAUUSD_COST_SPREAD_PIPS} pips × 0.10 × 0.1 = ${XAUUSD_COST_SPREAD_PIPS * example_qty * 0.10:.2f}")
+print(f"  Commission: ${COMMISSION_PER_LOT_USD} × 0.1 = ${COMMISSION_PER_LOT_USD * example_qty:.2f}")
+print(f"  Slippage: 2 × {PIP_SLIPPAGE} pips × 0.10 × 0.1 = ${2 * PIP_SLIPPAGE * example_qty * 0.10:.2f}")
+print(f"  Total per round turn: ${_ref_cost:.2f}")
+print(f"  Risk = $50, so cost = {_ref_cost / 50 * 100:.1f}% of risk per trade")
 print()
 
 variants = [
     ("Zero cost (backtest)", 0.0, 0.0, 0.0),
-    ("Realistic (FTMO)", 2.5, 3.5, 0.2),
-    ("High spread (5 pips)", 5.0, 3.5, 0.2),
-    ("High slippage (1 pip)", 2.5, 3.5, 1.0),
-    ("Stress combo (5p spread + 1p slip)", 5.0, 3.5, 1.0),
+    # Realistic anchor = repo COST SCOPE (card fd64fd9e) — was the measured
+    # 2.5 profile; the value change is called out on the card.
+    (
+        "Realistic (cost scope)",
+        XAUUSD_COST_SPREAD_PIPS,
+        COMMISSION_PER_LOT_USD,
+        PIP_SLIPPAGE,
+    ),
+    ("High spread (5 pips)", 5.0, COMMISSION_PER_LOT_USD, PIP_SLIPPAGE),
+    (
+        "High slippage (1 pip)",
+        XAUUSD_COST_SPREAD_PIPS,
+        COMMISSION_PER_LOT_USD,
+        1.0,
+    ),
+    ("Stress combo (5p spread + 1p slip)", 5.0, COMMISSION_PER_LOT_USD, 1.0),
 ]
 
 print("| Variant | Trades | PF | Net $ | DD % | WR % |")
@@ -249,8 +278,10 @@ for r in results[1:]:
     print(f"  {r['name']}: PF {base['pf']} → {r['pf']} ({delta:+.3f}, {pct:+.1f}%)")
 
 years = len(bars) / (96 * 365)
-ftmo = results[1]
+realistic = results[1]
 print(
-    f"\n**FTMO realistic:** {ftmo['trades'] / years:.1f} trades/year, PF={ftmo['pf']}, DD={ftmo['dd_pct']}%",
-    "✅ PASS" if ftmo["pf"] > 1.0 and ftmo["dd_pct"] < 10 else "❌ FAIL",
+    "\n**Realistic (cost scope):**"
+    f" {realistic['trades'] / years:.1f} trades/year,"
+    f" PF={realistic['pf']}, DD={realistic['dd_pct']}%",
+    "✅ PASS" if realistic["pf"] > 1.0 and realistic["dd_pct"] < 10 else "❌ FAIL",
 )

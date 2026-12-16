@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum
 
+from backtest.types import ENGINE_DEFAULT_XAUUSD_SPREAD_PIPS
 from core.pip import PipCalculator
 from core.types import ExitReason, TradeDirection
 
@@ -90,6 +91,11 @@ class BacktestConfig:
         return DEFAULT_SPREAD_PIPS
 
 
+# Per-pair default spreads (pips).  The XAUUSD row is a COSTING default: it
+# derives from the ENGINE-DEFAULT scope (forex_bot.factory.spread_costs,
+# card fd64fd9e) via backtest.types — deliberately NOT the 3.0-pip cost
+# scope, which is reserved for cost comparisons (harness, verdict-grade).
+# Engine-default results are comparable with each other only.
 PAIR_SPREAD_PIPS: dict[str, float] = {
     "EURUSD": 1.5,
     "GBPUSD": 1.5,
@@ -107,7 +113,7 @@ PAIR_SPREAD_PIPS: dict[str, float] = {
     "GBPCAD": 2.5,
     "EURNZD": 2.5,
     "GBPNZD": 3.0,
-    "XAUUSD": 2.5,
+    "XAUUSD": ENGINE_DEFAULT_XAUUSD_SPREAD_PIPS,
     "XAGUSD": 3.0,
 }
 
