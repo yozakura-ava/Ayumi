@@ -193,6 +193,84 @@ def split_header_fields(text: str) -> dict[str, str]:
     return _split_header_fields(text)
 
 
+# --- Hypothesis-batch manifest (card 62a42987) -----------------------------
+
+MIN_HYPOTHESES_PER_BATCH = 10
+"""A hypothesis batch must carry at least this many rows (card 62a42987)."""
+
+BATCH_SCHEMA = "hypothesis_batch"
+BATCH_VERSION = 1
+
+_BATCH_TOP_KEYS = ("schema", "version", "rows")
+_BATCH_ROW_KEYS = ("id", "statement", "source_ref", "readout")
+
+
+def _first_bad_field(batch: object) -> str | None:
+    """Return the message naming the FIRST bad field, or None if valid.
+
+    Field order: top-level ``schema``, ``version``, ``rows`` (exact key set,
+    types, values), then each row in order and each of its keys (exact key
+    set, non-empty strings).
+    """
+    if not isinstance(batch, dict):
+        return f"batch: not a dict (got {type(batch).__name__})"
+
+    schema = batch.get("schema")
+    if "schema" not in batch:
+        return "schema: missing"
+    if schema != BATCH_SCHEMA:
+        return f"schema: must equal {BATCH_SCHEMA!r} (got {schema!r})"
+
+    if "version" not in batch:
+        return "version: missing"
+    if batch["version"] != BATCH_VERSION:
+        return f"version: must equal {BATCH_VERSION} (got {batch['version']!r})"
+
+    if "rows" not in batch:
+        return "rows: missing"
+    rows = batch["rows"]
+    if not isinstance(rows, list):
+        return f"rows: must be a list (got {type(rows).__name__})"
+    if len(rows) < MIN_HYPOTHESES_PER_BATCH:
+        return (
+            f"rows: batch carries {len(rows)} hypotheses,"
+            f" below the minimum {MIN_HYPOTHESES_PER_BATCH}"
+        )
+
+    extras = sorted(set(batch) - set(_BATCH_TOP_KEYS))
+    if extras:
+        return f"{extras[0]}: unknown extra top-level key"
+
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            return f"rows[{i}]: not a dict (got {type(row).__name__})"
+        for key in _BATCH_ROW_KEYS:
+            if key not in row:
+                return f"rows[{i}].{key}: missing"
+            value = row[key]
+            if not isinstance(value, str) or not value.strip():
+                return f"rows[{i}].{key}: must be a non-empty string"
+        row_extras = sorted(set(row) - set(_BATCH_ROW_KEYS))
+        if row_extras:
+            return f"rows[{i}].{row_extras[0]}: unknown extra row key"
+    return None
+
+
+def validate_hypothesis_batch(batch: object) -> None:
+    """Validate a hypothesis-batch manifest; raise BriefLintError naming the
+    first bad field (card 62a42987).
+
+    A batch is a dict with exactly the top-level keys ``schema``
+    (== "hypothesis_batch"), ``version`` (== 1) and ``rows`` (a list of at
+    least MIN_HYPOTHESES_PER_BATCH rows); each row is a dict with exactly the
+    keys ``id``, ``statement``, ``source_ref``, ``readout``, all non-empty
+    strings. An unknown extra key is a bad field too.
+    """
+    msg = _first_bad_field(batch)
+    if msg is not None:
+        raise BriefLintError([msg])
+
+
 def split_sections(text: str) -> dict[str, str]:
     """Public ``## Section`` splitter (Edge adapter reuses the grammar)."""
     return _split_sections(text)
