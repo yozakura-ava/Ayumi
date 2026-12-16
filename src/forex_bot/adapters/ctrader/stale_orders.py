@@ -339,9 +339,14 @@ def record_stale_order_for_placement(
         )
     if minutes:
         timeframe = f"M{int(minutes)}"
-    # Rework r1 (F2): the engine has no family map inside this card's
-    # allowed files — write the explicit sentinel, never invent a mapping.
+    # Card d1e6ec34: the family comes from the roster via the engine's
+    # per-label map (launcher-built, card a41fe19f). No second map, no
+    # parsing of instance ids. When the roster does not know the label
+    # (legacy path), the explicit sentinel stays.
+    _fam_map = getattr(engine, "_strategy_families", None)
     strategy_family = "unknown"
+    if isinstance(_fam_map, dict) and name:
+        strategy_family = str(_fam_map.get(name) or "unknown")
     if placed_at is None:
         placed_at = _utc_now_iso()
     if not registry_key:
@@ -365,8 +370,18 @@ def record_stale_order_for_placement(
         "entry_level": float(price) if price is not None else None,
         "placed_at": placed_at,
         "broker_created_at": None,
-        "signal_time": _iso_or_none(getattr(signal, "timestamp", None)),
+        # Card d1e6ec34: signal_time is the close time of the bar the
+        # signal was computed on (signal.bar_close_time, threaded by the
+        # engine call site). When it is unknown the record carries null
+        # and ONE warning naming the instance — never wall-clock time;
+        # signal.timestamp keeps its own meaning for its other readers.
+        "signal_time": _iso_or_none(getattr(signal, "bar_close_time", None)),
     }
+    if record["signal_time"] is None:
+        logger.warning(
+            "stale-order record: bar close time unknown for instance %s — signal_time null",
+            record.get("strategy_id", ""),
+        )
     resolved = registry_path(engine, path=path)
     lock = _path_lock(resolved)
     if not lock.acquire(timeout=_LOCK_TIMEOUT_S):

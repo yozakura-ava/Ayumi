@@ -5967,6 +5967,14 @@ class ForwardTestEngine:
                 _latest = bars[-1] if bars else None
                 _session = determine_session(_latest.time) if _latest else SessionType.OUTSIDE
                 state = MarketState(bars=bars, current_session=_session)
+                # Card d1e6ec34: close time of the last CLOSED bar this
+                # evaluation runs on (Bar.time is the period start). None
+                # when no closed bar — the record then writes null + one
+                # warning, never wall-clock time.
+                _bar_close_time = (
+                    _latest.time + timedelta(minutes=int(tf))
+                    if _latest is not None else None
+                )
 
                 # T5: Capture risk block count before evaluation
                 _pre_risk_blocks = self._paper_trader.get_stats().signals_blocked_by_risk if self._paper_trader else 0
@@ -6003,6 +6011,7 @@ class ForwardTestEngine:
                             spread=self._current_spread,
                             bid=self._current_bid,
                             ask=self._current_ask,
+                            bar_close_time=_bar_close_time,
                         )
                         signals = [result] if result is not None else []
                 except Exception as exc:

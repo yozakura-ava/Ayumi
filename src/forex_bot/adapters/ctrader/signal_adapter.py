@@ -122,6 +122,7 @@ class cTraderSignalAdapter:
         spread: float = 0.0,
         bid: float = 0.0,
         ask: float = 0.0,
+        bar_close_time: datetime | None = None,
     ) -> CTraderTradeSignal | None:
         if spread > 0:
             self._current_spread = spread
@@ -211,6 +212,9 @@ class cTraderSignalAdapter:
             confidence=signal.confidence,
             rationale=signal.rationale,
             strategy_id=self._strategy.name,
+            # Card d1e6ec34: bar close time threaded from the engine call
+            # site; ``timestamp`` is untouched for its existing readers.
+            bar_close_time=bar_close_time,
         )
 
         logger.info(
