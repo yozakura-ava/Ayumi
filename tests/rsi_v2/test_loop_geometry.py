@@ -3,9 +3,11 @@
 Owner rule (Craig, Discord #myavas 2026-12-13T19:54:28Z): the loop target
 must be stop-attached and at least 1.5R (frozen reading: 1.5SP = 1.5R =
 1.5 x the stop distance). ONE geometry helper in stageb serves both
-runners; a floor gate refuses tp1_r below RR_FLOOR before scoring; the
-default 1R -> RR_FLOOR flip sits behind the default-OFF TARGET_FLOOR_ON
-switch; both runners report the active geometry in their meta.
+runners; a floor gate refuses tp1_r below RR_FLOOR before scoring; the default 1R -> RR_FLOOR
+flip landed ON (card 438e44cd, owner rule 2026-12-13T19:54:28Z,
+Craig-approved sprint 2026-12-15): the branch default is ON with the 1.5R
+target, and the OFF replay parity is asserted with the switch set False
+explicitly; both runners report the active geometry in their meta.
 
 Deterministic by injection: load_bars and walk_signals are stubbed on
 synthetic bars, so no market source is touched and the aggregates are
@@ -164,15 +166,38 @@ def test_ac2_at_and_above_floor_score(runners, monkeypatch, tp1_r, switch):
 # AC3: switch OFF replays the pristine base capture bit-identically
 # ---------------------------------------------------------------------------
 def test_ac3_off_matches_base_capture(runners, monkeypatch):
-    # Runs on the SOURCE DEFAULT of TARGET_FLOOR_ON (no explicit set): the
-    # guard-matrix row that flips the default to True in a scratch copy
-    # must turn this test red.
-    monkeypatch.setattr(stageb, "TARGET_FLOOR_ON", stageb.TARGET_FLOOR_ON)
+    # The branch DEFAULT is ON (card 438e44cd); the base capture was taken
+    # with the switch OFF, so the OFF parity is asserted on an explicit
+    # set_switch(False) here — the guard-matrix property becomes: any row
+    # that flips the default back to False in a scratch copy turns the
+    # default-ON assertions (test_ac1_branch_default) red.
+    set_switch(False)
     captured = json.loads(BASE_CAPTURE.read_text())
     for case, diff in (("default", {}), ("tp1_r_2_0", {"tp1_r": 2.0})):
         cell, v2 = run_pair(diff)
         assert aggregates(cell, AGG_KEYS_V1) == captured[case]["run_cell"]
         assert aggregates(v2, AGG_KEYS_V2) == captured[case]["run_cell_v2"]
+
+
+def test_ac1_branch_default(runners, monkeypatch):
+    """Card 438e44cd AC1: the SOURCE default is ON with the 1.5R target,
+    and tp1_r 1.0 is refused naming the floor (no explicit set anywhere
+    in this test — it genuinely depends on the source default)."""
+    assert stageb.TARGET_FLOOR_ON is True
+    cell, v2 = run_pair({})
+    assert cell["loop_geometry"]["tp_r"] == stageb.RR_FLOOR
+    assert cell["loop_geometry"]["floor_met"] is True
+    assert v2["loop_geometry"] == cell["loop_geometry"]
+    for runner in ("v1", "v2"):
+        with pytest.raises(ValueError) as ei:
+            if runner == "v1":
+                stageb.run_cell("rsi2/fixture", "t", {"tp1_r": 1.0},
+                                "M15", "IS", 8000)
+            else:
+                emission.run_cell_v2(stageb, "rsi2/fixture", "t",
+                                     {"tp1_r": 1.0}, "M15", "IS", 8000)
+        msg = str(ei.value)
+        assert "1.0" in msg and "1.5" in msg
 
 
 # ---------------------------------------------------------------------------

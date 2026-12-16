@@ -77,12 +77,14 @@ CYCLE_ID_DEFAULT = "rsi-stage-b-cycle-003"
 RISK_PER_TRADE = 0.005
 RR_FLOOR = 1.5  # Owner-owned config (K7); the loop NEVER tunes it
 
-# Card def77262 (owner rule 2026-12-13): the loop's DEFAULT target moves from
-# TP1 = 1R to RR_FLOOR only behind this switch. Default OFF so every replay
-# stays bit-identical to the base commit (AC3); the flip and the anchor
-# re-record are card f573b7e9, never a side effect of this merge. No env
-# var, config file or CLI flag: a module-level boolean read by both runners.
-TARGET_FLOOR_ON = False
+# Card def77262 (owner rule 2026-12-13): the loop's DEFAULT target moves
+# from TP1 = 1R to RR_FLOOR behind this switch. The flip is card
+# 438e44cd (owner rule 2026-12-13T19:54:28Z; Craig-approved sprint
+# 2026-12-15; card f573b7e9), landed together with the authorized second
+# anchor re-record taken under the SAME commit — the manifest and the
+# switch must agree. No env var, config file or CLI flag: a module-level
+# boolean read by both runners.
+TARGET_FLOOR_ON = True
 
 #: Name of the stop rule in force (strategies_v2: sl_pips =
 #: clamp(1.5 * ATR14, 10, 30) pips). Reported verbatim in loop_geometry.
@@ -107,8 +109,9 @@ def apply_loop_target(diff: dict, signals: list, closes: list) -> tuple[list, di
     naming ``tp1_r`` below RR_FLOOR is REFUSED with an error naming both the
     offending value and the floor — refused BEFORE scoring, never scored
     lower, never clamped up; the gate is active in BOTH switch states.
-    Default target: 1R with TARGET_FLOOR_ON False (signals pass through
-    untouched, bit-identical to the base commit), RR_FLOOR with it True.
+    Default target: RR_FLOOR with TARGET_FLOOR_ON True (the active
+    default since the card-438e44cd flip; re-recorded anchors assume it),
+    1R pass-through with it False.
 
     Returns (signals, loop_geometry) where loop_geometry carries the ACTIVE
     geometry: stop_rule, tp_r, floor_met (computed from the active target,
@@ -1243,8 +1246,9 @@ def run_cell(strategy_id: str, label: str, diff: dict, timeframe: str, window: s
 
     # Proposal-space exit geometry (card def77262): ONE helper shared with
     # run_cell_v2 computes the target from the stop; a tp1_r below the owner
-    # floor RR_FLOOR is refused before scoring. DEFAULT GEOMETRY UNCHANGED
-    # (TP1 = 1R) while TARGET_FLOOR_ON is False: this knob lives ONLY in the
+    # floor RR_FLOOR is refused before scoring. DEFAULT GEOMETRY: TP1 = 1R
+    # while TARGET_FLOOR_ON is False; RR_FLOOR since the card-438e44cd
+    # flip (True): this knob lives ONLY in the
     # proposal evaluator, never in the live engine, strategy logic, or
     # default exits.
     signals, loop_geometry = apply_loop_target(diff, signals, frame_cols["close"])
