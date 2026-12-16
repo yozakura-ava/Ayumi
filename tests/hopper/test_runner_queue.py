@@ -6,13 +6,22 @@ MOCKED via HopperRunner.spawn — no real fanouts run here.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from forex_bot.hopper import runner as runner_mod
-from forex_bot.hopper.runner import HopperRunner, validate_entry
+from forex_bot.hopper.brief_schema import MIN_HYPOTHESES_PER_BATCH
+from forex_bot.hopper.runner import (
+    HopperRunner,
+    ScratchClaimRefusal,
+    ScratchQueueRunner,
+    validate_entry,
+)
 
 
 def make_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> HopperRunner:
@@ -197,6 +206,154 @@ def test_resume_reuses_out_dir_and_skips_done_stages(
     # all 4 stage markers already present from the first pass -> nothing re-ran
     assert len(_calls) == 4
     assert (runner_mod.DONE / "w4.json").exists()
+
+
+def make_batch_rows(n: int = 10) -> list[dict]:
+    """Validator-conformant hypothesis rows (card aa416d80 fixtures)."""
+    return [
+        {
+            "id": f"hyp-{i:02d}",
+            "statement": (
+                f"Hypothesis {i:02d}: a mean-reversion edge after a volatility "
+                "spike persists into the next session."
+            ),
+            "source_ref": f"test-ledger.json#hyp-{i:02d}",
+            "readout": "retest at t+1; expect positive expectancy",
+        }
+        for i in range(n)
+    ]
+
+
+def write_scratch_batch(scratch: Path, batch_id: str, rows: list[dict]) -> Path:
+    batch = {"schema": "hypothesis_batch", "version": 1, "rows": rows}
+    pending = scratch / "pending"
+    pending.mkdir(parents=True, exist_ok=True)
+    path = pending / f"{batch_id}.json"
+    path.write_text(json.dumps(batch), encoding="utf-8")
+    return path
+
+
+def tree_snapshot(root: Path) -> list[tuple[str, int, bytes]]:
+    """Full file listing (relative path, size, bytes) for equality checks."""
+    if not root.exists():
+        return []
+    return sorted(
+        (str(p.relative_to(root)), p.stat().st_size, p.read_bytes())
+        for p in root.rglob("*")
+        if p.is_file()
+    )
+
+
+def test_scratch_claim_never_writes_live_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """C1 live-queue guard: with a scratch queue given, the data/hopper-queue
+    tree the module would resolve under the repo root is byte-identical."""
+    fake_repo = tmp_path / "repo"
+    monkeypatch.setattr(runner_mod, "_REPO_ROOT", fake_repo)
+    live = fake_repo / "data" / "hopper-queue"
+    (live / "pending").mkdir(parents=True)
+    (live / "pending" / "live-entry.json").write_text("{}")
+    (live / "receipts").mkdir()
+    (live / "receipts" / "old.json").write_text("{}")
+    before = tree_snapshot(live)
+    scratch = tmp_path / "scratch"
+    write_scratch_batch(scratch, "scratch-batch", make_batch_rows())
+    r = ScratchQueueRunner(queue_dir=scratch, python_bin="python3", spawn=fake_spawn_ok)
+    r.claim_batch("scratch-batch")
+    assert tree_snapshot(live) == before
+
+
+def test_claim_batch_happy_path_receipt(tmp_path: Path):
+    """C2: a valid 10-row scratch batch is claimed, scored, receipted."""
+    scratch = tmp_path / "scratch"
+    write_scratch_batch(scratch, "hyp-batch-01", make_batch_rows())
+    r = ScratchQueueRunner(queue_dir=scratch, python_bin="python3", spawn=fake_spawn_ok)
+    receipt_path = r.claim_batch("hyp-batch-01")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["batch_id"] == "hyp-batch-01"
+    assert receipt["queue_dir"] == str(scratch)
+    # parseable UTC finish timestamp
+    dt.datetime.fromisoformat(receipt["finished_utc"])
+    assert receipt["rows"] == 10
+    assert len(receipt["scores"]) == 10
+    # claim lifecycle: pending -> active -> done
+    assert (scratch / "done" / "hyp-batch-01.json").exists()
+    assert not (scratch / "pending" / "hyp-batch-01.json").exists()
+
+
+def test_claim_next_valid_batch(tmp_path: Path):
+    scratch = tmp_path / "scratch"
+    write_scratch_batch(scratch, "batch-a", make_batch_rows())
+    write_scratch_batch(scratch, "batch-b", make_batch_rows())
+    r = ScratchQueueRunner(queue_dir=scratch, python_bin="python3", spawn=fake_spawn_ok)
+    receipt_path = r.claim_batch(None)
+    assert receipt_path.stem == "batch-a"  # sorted FIFO
+
+
+def test_claim_missing_batch_refuses(tmp_path: Path):
+    """C3a: nonexistent batch id refuses, naming it, with no receipt."""
+    scratch = tmp_path / "scratch"
+    r = ScratchQueueRunner(queue_dir=scratch, python_bin="python3", spawn=fake_spawn_ok)
+    with pytest.raises(ScratchClaimRefusal) as ei:
+        r.claim_batch("no-such-batch")
+    assert "no-such-batch" in str(ei.value)
+    assert not (scratch / "receipts").exists()
+
+
+def test_claim_invalid_batch_refuses(tmp_path: Path):
+    """C3b: a 9-row batch fails the validator; its reason is surfaced."""
+    scratch = tmp_path / "scratch"
+    write_scratch_batch(
+        scratch, "short-batch", make_batch_rows(MIN_HYPOTHESES_PER_BATCH - 1)
+    )
+    r = ScratchQueueRunner(queue_dir=scratch, python_bin="python3", spawn=fake_spawn_ok)
+    with pytest.raises(ScratchClaimRefusal) as ei:
+        r.claim_batch("short-batch")
+    assert "below the minimum" in str(ei.value)
+    assert not list((scratch / "receipts").glob("*.json"))
+
+
+def test_cli_claim_batch_end_to_end(tmp_path: Path):
+    """C4: scripts/hopper_cli.py claim-batch drives the full scratch path."""
+    scratch = tmp_path / "scratch"
+    write_scratch_batch(scratch, "cli-batch", make_batch_rows())
+    repo_root = Path(__file__).resolve().parents[2]
+    script = repo_root / "scripts" / "hopper_cli.py"
+    proc = subprocess.run(
+        [sys.executable, str(script), "claim-batch", "--queue-dir", str(scratch)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "cli-batch" in proc.stdout
+    receipts = list((scratch / "receipts").glob("*.json"))
+    assert len(receipts) == 1
+    assert "cli-batch" in receipts[0].read_text(encoding="utf-8")
+
+
+def test_cli_claim_missing_batch_nonzero(tmp_path: Path):
+    scratch = tmp_path / "scratch"
+    (scratch / "pending").mkdir(parents=True)
+    repo_root = Path(__file__).resolve().parents[2]
+    script = repo_root / "scripts" / "hopper_cli.py"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "claim-batch",
+            "--queue-dir",
+            str(scratch),
+            "absent-batch",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode != 0
+    assert "absent-batch" in proc.stderr
+    assert not (scratch / "receipts").exists()
 
 
 def test_status_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
