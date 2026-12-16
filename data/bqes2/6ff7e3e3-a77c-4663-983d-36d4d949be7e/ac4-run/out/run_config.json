@@ -1,0 +1,90 @@
+{
+  "schema": "fanout_run_config_v1",
+  "card": "323564c1-752e-4bb6-a12f-b50e28e34348",
+  "sprint": "2026-10-26-strategy-production",
+  "symbol": "EURUSD",
+  "created_utc": "2026-12-16T05:19:17.478263+00:00",
+  "frozen_before_runs": true,
+  "git": {
+    "tip": "e49db9a2b68be261d1368200acbc0bf3237048df",
+    "dirty": true
+  },
+  "grid": {
+    "path": "data/bqes2/6ff7e3e3-a77c-4663-983d-36d4d949be7e/fixture_grid_two_rows.json",
+    "md5": "77c5e6028b37c7edfed43c022cf64fa7"
+  },
+  "data": {
+    "M5": {
+      "path": "data/exports/market_bars_deep/EURUSD_M5_full.csv",
+      "md5": "4b58a7be062158e7c40d69f518c58dc1",
+      "n_bars": 62936,
+      "first": "2025-08-29T14:45:00+00:00",
+      "last": "2026-07-11T00:25:00+00:00",
+      "holdout_frac": 0.2,
+      "holdout_bars": 12587,
+      "wf_bars": 50349,
+      "wf_last_bar": "2026-05-11T09:20:00+00:00",
+      "holdout_first_bar": "2026-05-11T09:25:00+00:00",
+      "admission_min_bars": 50000,
+      "admission_pass": true
+    }
+  },
+  "holdout_rule": "last 20% of bars per TF, excluded from WF and confidence",
+  "wf": {
+    "n_windows": 5,
+    "train_ratio": 0.7,
+    "val_ratio": 0.15,
+    "overlap_ratio": 0.2,
+    "initial_balance": 10000.0,
+    "commission_per_lot": 3.5,
+    "min_confidence": 0.3,
+    "embargo_bars": 0
+  },
+  "spread": {
+    "rule": "effective = max(stats per-TF p90, PROVISIONAL_SYMBOL_TF_SPREADS floor); ONE table feeds SpreadGate + cost model",
+    "stats_source": {
+      "path": "/home/ava-agent/services/ayumi-engine/data/spreads/eurusd_spread_stats.json",
+      "md5": "ec3e39f6ca1730e3c374045b2302e6d2"
+    },
+    "provisional_floor": {
+      "XAUUSD:M1": 3.0,
+      "XAUUSD:M5": 3.0,
+      "XAUUSD:M15": 3.0,
+      "XAUUSD:M30": 3.0,
+      "XAUUSD:H1": 3.0
+    },
+    "effective": {
+      "M5": {
+        "effective_pips": 0.5123,
+        "stats_p90_pips": 0.5123,
+        "provisional_floor_pips": 0.0,
+        "n_samples": 0,
+        "applied_to": [
+          "SpreadGate",
+          "cost_model",
+          "confidence_ctx"
+        ]
+      }
+    }
+  },
+  "fill_model": {
+    "class": "backtest.fill_model.SlippageConfig",
+    "config": {
+      "model": "fixed",
+      "base_slippage_pips": 0.2,
+      "volume_coefficient": 0.5,
+      "adv_lots": 100000.0,
+      "volatility_coefficient": 0.0,
+      "max_slippage_pips": 5.0,
+      "session_aware": false
+    },
+    "semantics": "replace (flat slippage_pips zeroed; per-trade model slippage deducted)",
+    "source_card": "71e7b0b1-2248-4c70-80bd-85562be56150"
+  },
+  "admission": {
+    "H1": 8000,
+    "M30": 10000,
+    "M15": 20000,
+    "M5": 50000
+  }
+}

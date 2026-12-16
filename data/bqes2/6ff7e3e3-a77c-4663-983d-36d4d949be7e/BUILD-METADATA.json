@@ -1,0 +1,15 @@
+{
+  "card": "6ff7e3e3-a77c-4663-983d-36d4d949be7e",
+  "pipeline": "BQES-light",
+  "base": "13eac2e89fb6e148e69c3207341701201f882529",
+  "tip": "see report / branch tsubaki/6ff7e3e3-row-tp-rr",
+  "targeted_command": "TEST_SCOPE_PY_PYTEST=/home/ava-agent/projects/Ayumi/.venv/bin/pytest bash scripts/run_test_scope.sh <one file> (three files: tests/factory/test_fanout_row_tp_rr.py 9 passed; tests/factory/test_fanout_trial_rows.py 3 passed; tests/unit/strategies/test_v2_target_knob.py 41 passed)",
+  "result": "9+3+41 passed; guard matrix red runs reproduced (guard-ac2-red.out: row tp_rr ignored -> built 1.0 vs requested 1.5 FAIL; guard-ac3-red.out: mismatch present, run proceeded and recorded 1.0); AC4 real run: trials rows tp_rr 1.5 / 1.0, artifacts differ; quality gate PASS 6/0",
+  "rin_brief": {
+    "ac2_on_built_strategy": true,
+    "ac4_real_run_fanout": true,
+    "ac3_stops_before_scoring": true,
+    "no_tp_rr_row_builds_pre_card": true,
+    "no_other_geometry_applied": true
+  }
+}

@@ -56,7 +56,7 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (str(_REPO_ROOT / "src" / "forex_bot"), str(_REPO_ROOT / "src")):
@@ -462,31 +462,78 @@ def tier0_decide(n_trades: int, profit_factor: float,
     return True, None
 
 
-def _init_tp_rr_holder(template: Any) -> dict:
-    """Per-candidate holder for the active target knob (card 12e49fc7 r1).
+def _candidate_tp_rr(template: Any, cand_geometry: Mapping[str, Any] | None) -> float:
+    """Resolve the candidate's target knob (card 6ff7e3e3).
 
-    Initialized ONCE per candidate from the template instance the family
-    factory returns — the ONLY place the template fallback is computed.
-    Every artifact write reads this holder; no write site re-derives a
-    fallback or resolves from ``cand`` dicts.
+    A grid row's ``geometry.tp_rr`` governs when present (the row's
+    ``tp1_rr`` is deliberately NOT read — only the explicit ``tp_rr``
+    knob); otherwise the family template's own geometry decides, which is
+    exactly today's pre-card behaviour.  Row values are validated through
+    :func:`resolve_tp_rr`, so a non-finite or non-positive row value fails
+    loudly before anything is built.
     """
-    return {"tp_rr": resolve_tp_rr(getattr(template, "geometry", {}) or {})}
+    row_value = (cand_geometry or {}).get("tp_rr")
+    if row_value is None:
+        return resolve_tp_rr(getattr(template, "geometry", {}) or {})
+    return resolve_tp_rr({"tp_rr": row_value})
+
+
+class TpRrMismatchError(SystemExit):
+    """Raised when the built strategy's target multiple differs from the
+    resolved request (card 6ff7e3e3 AC3).
+
+    Subclasses :class:`SystemExit` deliberately: the run loop's night-run
+    resilience handlers catch ``Exception`` and would otherwise write an
+    error artifact + trials row for the candidate.  AC3 requires the run
+    to STOP with NOTHING written for that candidate, before any window is
+    scored — a ``SystemExit`` subclass escapes those handlers at every
+    site and terminates the run with the diagnostic message.
+    """
+
+
+def _init_tp_rr_holder(template: Any, cand_geometry: Mapping[str, Any] | None = None) -> dict:
+    """Per-candidate holder for the active target knob.
+
+    Initialized ONCE per candidate (card 12e49fc7 r1; row awareness card
+    6ff7e3e3): the ONLY place the resolved value is computed.  A grid
+    row's ``geometry.tp_rr`` governs when present, else the template
+    instance's geometry the family factory returns.  Every artifact write
+    reads this holder; no write site re-derives a fallback or resolves
+    from ``cand`` dicts.
+    """
+    return {"tp_rr": _candidate_tp_rr(template, cand_geometry)}
 
 
 def _construct_strategy(template: Any, params: dict, symbol: str,
-                        holder: dict) -> Any:
+                        holder: dict,
+                        candidate_id: str = "") -> Any:
     """Sole strategy-construction helper (card 12e49fc7 r1).
 
-    Builds the template strategy and OVERWRITES the holder from the built
-    V2Config at construction time, so an execution error after construction
-    still sees the value that actually ran.  If the object exposes no
-    ``config`` the holder is left unchanged.
+    Card 6ff7e3e3: the resolved per-candidate value is APPLIED to the
+    built V2Config before read-back, then read back from the built
+    strategy's config — the value that actually runs.  A read-back that
+    differs from the resolved request raises :class:`TpRrMismatchError`
+    (naming candidate_id, requested, built) BEFORE any window is scored
+    and BEFORE anything is recorded for the candidate.  On success the
+    holder carries the read-back value, so every writer records what ran.
+    If the object exposes no ``config`` the holder is left unchanged.
     """
     strategy = template.build_strategy(params, symbol)
     cfg = getattr(strategy, "config", None)
     tp_rr = getattr(cfg, "tp_rr", None)
     if tp_rr is not None:
-        holder["tp_rr"] = float(tp_rr)
+        requested = float(holder["tp_rr"])
+        built_cfg = getattr(strategy, "config")
+        built_cfg.tp_rr = requested  # per-candidate apply (card 6ff7e3e3)
+        built = float(getattr(strategy, "config").tp_rr)  # read back
+        if built != requested:
+            raise TpRrMismatchError(
+                f"tp_rr mismatch for candidate {candidate_id!r}: requested "
+                f"{requested!r} but built strategy config carries {built!r} "
+                "— stopping before any window is scored; nothing recorded "
+                "for this candidate"
+            )
+        holder["tp_rr"] = built
     return strategy
 
 
@@ -510,14 +557,15 @@ def run_tier0_screen(cand: dict, bars: list, spread_info: dict,
     t0 = time.perf_counter()
     template = FAMILY_GRIDS_ALL[cand["family"]].template_factory()
     if holder is None:
-        holder = _init_tp_rr_holder(template)
+        holder = _init_tp_rr_holder(template, cand.get("geometry", {}))
     holdout_bars = int(len(bars) * HOLDOUT_FRAC)
     bars_wf = bars[: len(bars) - holdout_bars]
     window_bars = tier0_window_bars(bars_wf)
     n_trades = 0
     pf = 0.0
     if window_bars:
-        strategy = _construct_strategy(template, cand["params"], symbol, holder)
+        strategy = _construct_strategy(template, cand["params"], symbol, holder,
+                                       candidate_id=cand["candidate_id"])
         config = BacktestConfig(
             starting_balance=INITIAL_BALANCE,
             spread_pips=spread_info["effective_pips"],
@@ -675,7 +723,7 @@ def run_candidate(cand: dict, bars: list, spread_info: dict, fill_cfg: SlippageC
     family = cand["family"]
     template = FAMILY_GRIDS_ALL[family].template_factory()
     if holder is None:
-        holder = _init_tp_rr_holder(template)
+        holder = _init_tp_rr_holder(template, cand.get("geometry", {}))
     holdout_bars = int(len(bars) * HOLDOUT_FRAC)
     bars_wf = bars[: len(bars) - holdout_bars]
     pip_size = pip_size_for(symbol)
@@ -685,7 +733,8 @@ def run_candidate(cand: dict, bars: list, spread_info: dict, fill_cfg: SlippageC
     wf = run_strategy_walk_forward(
         bars=bars_wf,
         strategy_factory=lambda: _construct_strategy(
-            template, cand["params"], symbol, holder),
+            template, cand["params"], symbol, holder,
+            candidate_id=cand["candidate_id"]),
         pair=symbol,
         n_windows=WF_WINDOWS,
         train_ratio=TRAIN_RATIO,
@@ -728,7 +777,8 @@ def run_candidate(cand: dict, bars: list, spread_info: dict, fill_cfg: SlippageC
     ce = ConfidenceEngine(build_gate_config(tf, spread_info, symbol))
     spread_profile = hourly_spread_profile(_REPO_ROOT / samples_path_for(symbol), symbol)
     scan = bars_wf[-CONF_WINDOW_BARS:]
-    strategy = _construct_strategy(template, cand["params"], symbol, holder)
+    strategy = _construct_strategy(template, cand["params"], symbol, holder,
+                                   candidate_id=cand["candidate_id"])
     spread_val = spread_info["effective_pips"]
     signals: list[dict[str, Any]] = []
     scan_tf_minutes = infer_tf_minutes(scan)
@@ -1036,7 +1086,8 @@ def main(argv: list[str] | None = None) -> int:
         cell = run_cfg["data"][tf]
         # Card 12e49fc7 r1: one holder per candidate, initialized before ANY
         # artifact write; every writer below reads it, none re-derives.
-        holder = _init_tp_rr_holder(FAMILY_GRIDS_ALL[cand["family"]].template_factory())
+        holder = _init_tp_rr_holder(FAMILY_GRIDS_ALL[cand["family"]].template_factory(),
+                                    cand.get("geometry", {}))
         if not cell["admission_pass"]:
             art = {
                 "schema": "fanout_candidate_v1", "card": CARD, "sprint": SPRINT,

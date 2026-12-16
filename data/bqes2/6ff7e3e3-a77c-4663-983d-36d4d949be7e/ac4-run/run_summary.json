@@ -1,0 +1,82 @@
+{
+  "schema": "fanout_run_summary_v1",
+  "card": "323564c1-752e-4bb6-a12f-b50e28e34348",
+  "sprint": "2026-10-26-strategy-production",
+  "symbol": "EURUSD",
+  "generated_utc": "2026-12-16T05:20:28.307639+00:00",
+  "mode": "full",
+  "invocation_candidates": 2,
+  "git_tip": "e49db9a2b68be261d1368200acbc0bf3237048df",
+  "run_config": {
+    "path": "data/bqes2/6ff7e3e3-a77c-4663-983d-36d4d949be7e/ac4-run/out/run_config.json",
+    "md5": "75c898aa23b16cd372e3c5929cdbcbe1"
+  },
+  "funnel": {
+    "candidates_total_grid": 2,
+    "artifacts_present": 2,
+    "completed": 2,
+    "skipped_admission": 0,
+    "killed_tier0": 0,
+    "tier0_passed": 0,
+    "tier0_killed": 0,
+    "errors": 0,
+    "passed_wf_go_nogo": 0,
+    "cost_model_applied": 2,
+    "engine_artifact_suspects": 0
+  },
+  "pilot_timing": {
+    "per_tf_mean_wall_seconds": {
+      "M5": 35.3
+    },
+    "remaining_by_tf": {},
+    "projected_remaining_hours": 0.0,
+    "two_night_budget_hours": 16.0,
+    "within_two_nights": true
+  },
+  "candidates": [
+    {
+      "candidate_id": "row-default-fixture",
+      "timeframe": "M5",
+      "symbol": "EURUSD",
+      "family": "donchian_rsi_grid_v5",
+      "status": "completed",
+      "tp_rr": 1.0,
+      "tier0_passed": null,
+      "tier0_reason": null,
+      "trades_per_year": 299.62695741056217,
+      "mean_sharpe": -4.928951,
+      "mean_pf": 0.776231,
+      "mean_win_rate": 0.446603,
+      "windows_passed": 1,
+      "total_windows": 5,
+      "go_nogo": false,
+      "engine_artifact_suspect": false,
+      "n_signals": 954,
+      "blocked": 147,
+      "cost_model_applied": true,
+      "wall_seconds": 35.839
+    },
+    {
+      "candidate_id": "row-tp15-fixture",
+      "timeframe": "M5",
+      "symbol": "EURUSD",
+      "family": "donchian_rsi_grid_v5",
+      "status": "completed",
+      "tp_rr": 1.5,
+      "tier0_passed": null,
+      "tier0_reason": null,
+      "trades_per_year": 276.6890085178876,
+      "mean_sharpe": -5.946788,
+      "mean_pf": 0.743576,
+      "mean_win_rate": 0.336887,
+      "windows_passed": 0,
+      "total_windows": 5,
+      "go_nogo": false,
+      "engine_artifact_suspect": false,
+      "n_signals": 954,
+      "blocked": 147,
+      "cost_model_applied": true,
+      "wall_seconds": 34.77
+    }
+  ]
+}
