@@ -427,6 +427,7 @@ class _StubBroker:
         errors: dict[str, tuple[str, str]] | None = None,
     ) -> None:
         self.seen_methods: list[str] = []
+        self.last_raw: bytes = b""
         self._errors = errors or {}
         self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._srv.bind(str(sock_path))
@@ -452,7 +453,9 @@ class _StubBroker:
                     if not chunk:
                         break
                     buf += chunk
-                req = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+                req_bytes = buf.split(b"\n", 1)[0]
+                self.last_raw = req_bytes
+                req = json.loads(req_bytes.decode("utf-8"))
                 method = str(req.get("method"))
                 self.seen_methods.append(method)
                 if method in self._errors:
@@ -513,3 +516,58 @@ def test_client_orders_wire_error_carries_e_not_connected(tmp_path, monkeypatch)
         assert excinfo.value.error_code == "E_NOT_CONNECTED"
     finally:
         stub.close()
+
+
+# ── Scope 8 / AC4: the protocol gate accepts ``orders`` (card a87d5bc6) ────
+
+
+def test_protocol_encode_path_accepts_orders_request() -> None:
+    # The function protocol.py uses at its method gate (~line 271) is
+    # parse_request; an orders frame must pass it, not be refused.
+    method, params, req_id = protocol.parse_request(
+        protocol.encode_request("orders", {"account_id": ACCT_SLOT_A}, req_id="c9")
+    )
+    assert method == "orders"
+    assert params == {"account_id": ACCT_SLOT_A}
+    assert req_id == "c9"
+    assert "orders" in protocol.METHODS
+
+
+def test_protocol_still_refuses_unlisted_method() -> None:
+    with pytest.raises(protocol.ProtocolViolation) as excinfo:
+        protocol.parse_request(protocol.encode_request("orders-old", {}))
+    assert excinfo.value.code == protocol.E_UNKNOWN_METHOD
+
+
+def test_orders_end_to_end_through_protocol_gate_with_fakes(tmp_path, monkeypatch) -> None:
+    """AC4 end to end, fakes only: client.orders() encodes the frame, the
+    stub broker's parse_request (the protocol gate) accepts it, the real
+    faked dispatcher serves the rows, the client decodes the reply."""
+    created = datetime.now(timezone.utc) - timedelta(minutes=2)
+    rows = [
+        PendingOrder(
+            order_id="6001", position_id=0, symbol="EURUSD", side="BUY",
+            order_type="LIMIT", price=Decimal("1.085"), volume_lots=Decimal("1"),
+            volume_lots_proven=True, stop_loss=None, take_profit=None,
+            creation_time=created, status="ACCEPTED", comment=None,
+        ),
+    ]
+    owner = make_owner(tmp_path, FakeSession(), orders_fn=_orders_fn_returning(lambda: rows))
+    owner.start()
+    drive(owner, 0.5)
+    served = owner.build_dispatcher()("orders", {})
+
+    monkeypatch.chdir(tmp_path)
+    stub = _StubBroker(Path("broker.sock"), {"orders": served})
+    try:
+        client = BrokerClient(Path("broker.sock"))
+        payload = client.orders()
+    finally:
+        stub.close()
+    assert stub.seen_methods == ["orders"]
+    # G4 strength: the frame the client sent must genuinely pass the
+    # server-side protocol gate (parse_request), not merely be JSON.
+    gated_method, gated_params, _ = protocol.parse_request(stub.last_raw)
+    assert gated_method == "orders"
+    assert payload["count"] == 1
+    assert payload["orders"][0]["order_id"] == "6001"
