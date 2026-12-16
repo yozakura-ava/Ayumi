@@ -497,6 +497,222 @@ def gate_cycle_open(manifest_path: Path, prior_hash: str | None = None
 
 
 # ---------------------------------------------------------------------------
+# orchestrator-run chain hand-off (card ca88b010): after an authorized
+# supersession the manifest hash changed on purpose; the gate (UNCHANGED,
+# round-3 amendment 1) then blocks every cycle until the chain itself
+# carries the new hash. ``rechain`` is the ONLY path that does so — it
+# appends exactly one ``anchor-rechained`` row through the runner's
+# append_row, under ledger_append_lock, with every condition evaluated
+# INSIDE the lock immediately before the append. The builder never runs
+# it against the live ledger (fixtures only; the orchestrator runs it
+# post-merge under the defect card).
+# ---------------------------------------------------------------------------
+class ChainHandoffRefused(RuntimeError):
+    """The chain hand-off was REFUSED before any write (card ca88b010).
+    Each refusal names its reason; the ledger is never touched."""
+
+
+def _validate_instruction(instruction_card: Any,
+                          instruction_note: Any) -> None:
+    """Condition (e): the instruction card is a full canonical UUID and
+    the note is a non-empty string (naming which one is malformed)."""
+    if not isinstance(instruction_card, str):
+        raise ChainHandoffRefused(
+            "instruction_card must be a string (a full canonical UUID)")
+    try:
+        parsed = uuid.UUID(instruction_card)
+    except ValueError:
+        raise ChainHandoffRefused(
+            f"instruction_card is not a parsable UUID: "
+            f"{instruction_card!r}") from None
+    if str(parsed) != instruction_card or len(instruction_card) != 36:
+        raise ChainHandoffRefused(
+            "instruction_card must be the canonical full UUID form "
+            f"(xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx), got "
+            f"{instruction_card!r}")
+    if not isinstance(instruction_note, str) or not instruction_note.strip():
+        raise ChainHandoffRefused(
+            "instruction_note must be a non-empty string")
+
+
+def _resolve_archive(path_str: str) -> Path:
+    """The manifest's ``archive_path`` may be repo-relative (the live
+    record's shape) or absolute (fixtures)."""
+    candidate = Path(path_str)
+    if candidate.is_absolute():
+        return candidate
+    return REPO_ROOT / candidate
+
+
+def build_rechain_row(*, from_hash: str, to_hash: str,
+                      instruction_card: str, instruction_note: str,
+                      code_commit: str, manifest_ref: str,
+                      now: Any = None) -> dict[str, Any]:
+    """One anchor-rechained row: the runner's row schema (native for
+    ledger_migration.classify_line), runner row_id convention, env-free
+    canonical body, wall clock only in the header field. Consumes NO
+    cycle ordinal."""
+    from rsi_v2 import cycle_runner as CR  # local: avoids the import cycle
+    row: dict[str, Any] = {
+        "schema": CR.CYCLE_LEDGER_SCHEMA,
+        "kind": CR.KIND_RECHAIN,
+        "from_hash": from_hash,
+        "to_hash": to_hash,
+        "instruction_card": instruction_card,
+        "instruction_note": instruction_note,
+        "code_commit": code_commit,
+        "manifest_ref": manifest_ref,
+        "completed_at_utc": CR._iso(now),
+    }
+    row["row_id"] = CR.row_id(CR.canonical_row_body(row))
+    return row
+
+
+def rechain(*, manifest_path: Path, cycle_ledger_path: Path,
+            instruction_card: str, instruction_note: str,
+            code_commit: str | None = None, now: Any = None,
+            cli_to_hash: str | None = None) -> dict[str, Any]:
+    """Move the cycle chain from the superseded anchor hash to the
+    authorized re-recorded one (card ca88b010). Appends EXACTLY ONE row
+    of kind ``anchor-rechained`` through the runner's ``append_row`` —
+    the same locked read + atomic rewrite + checksum sidecar as every
+    other ledger append.
+
+    All conditions (a)-(f) are evaluated INSIDE ``ledger_append_lock``,
+    immediately before the append (check-then-act closed: conditions (c)
+    and (d) are re-read from the ledger under the lock, so a concurrent
+    append landing before the write makes this refuse, never double-
+    append). Every refusal fires BEFORE any write and names its reason.
+
+    ``cli_to_hash`` (the optional ``--to-hash`` CLI value) is NEVER
+    trusted: ``to_hash`` is recomputed from the manifest on disk at
+    rechain time (condition b); the CLI value is accepted for
+    compatibility and ignored.
+    """
+    from rsi_v2 import cycle_runner as CR  # local: avoids the import cycle
+    ledger = Path(cycle_ledger_path)
+    manifest_path = Path(manifest_path)
+    # Cheap early instruction check (pre-lock, still pre-write); the
+    # authoritative check re-runs inside the lock.
+    _validate_instruction(instruction_card, instruction_note)
+    commit = code_commit or CR._git_commit()
+    with CR.ledger_append_lock(ledger):
+        rows = CR.read_ledger(ledger)
+        # Retry safety (Tomoe advisory): an existing checksum-sidecar
+        # mismatch means the ledger is corrupt — refuse, never extend it.
+        sidecar = Path(str(ledger) + ".sha256")
+        if sidecar.exists():
+            recorded = sidecar.read_text(encoding="utf-8").split()[0]
+            actual = A.sha256_file(ledger)
+            if recorded != actual:
+                raise ChainHandoffRefused(
+                    f"ledger checksum sidecar mismatch at {ledger}: "
+                    f"recorded={recorded} actual={actual} — refusing to "
+                    "append to a corrupt ledger")
+        # (a) the manifest on disk validates as supersession 2 with full
+        #     provenance (intake validator incl. self-hash consistency)
+        try:
+            payload = json.loads(
+                manifest_path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise ChainHandoffRefused(
+                f"manifest unreadable at {manifest_path}: {exc}") from exc
+        except json.JSONDecodeError as exc:
+            raise ChainHandoffRefused(
+                f"manifest at {manifest_path} is not valid JSON: "
+                f"{exc}") from exc
+        try:
+            validate_manifest(payload)
+        except AnchorSetError as exc:
+            raise ChainHandoffRefused(
+                "manifest is not a valid supersession-2 record: "
+                f"{exc}") from exc
+        if payload.get("schema") != MANIFEST_SCHEMA_V2:
+            raise ChainHandoffRefused(
+                f"manifest schema is {payload.get('schema')!r}, not "
+                f"{MANIFEST_SCHEMA_V2!r} — a hand-off moves an authorized "
+                "supersession-2 record only")
+        sre = payload.get("re_record_evidence")
+        if not isinstance(sre, dict) or sre.get("supersession_count") != 2:
+            raise ChainHandoffRefused(
+                "manifest re_record_evidence.supersession_count must be 2 "
+                f"(got {sre.get('supersession_count') if isinstance(sre, dict) else 'missing'!r})"
+                " — the hand-off carries an authorized SECOND re-record")
+        # (b) to_hash recomputed from the manifest on disk; any --to-hash
+        #     on the command line is ignored, never trusted.
+        to_hash = manifest_hash(payload)
+        if to_hash != payload.get("manifest_sha256"):
+            raise ChainHandoffRefused(
+                "manifest self-hash mismatch at rechain time: recorded="
+                f"{payload.get('manifest_sha256')} recomputed={to_hash}")
+        # (e) instruction card full canonical UUID + non-empty note
+        _validate_instruction(instruction_card, instruction_note)
+        # (c) the chain is exactly one manifest behind: the anchor hash of
+        #     the LAST row of kind cycle equals the superseded hash.
+        executed = CR.cycle_rows(rows)
+        if not executed:
+            raise ChainHandoffRefused(
+                f"cycle ledger at {ledger} carries no cycle row — nothing "
+                "to hand off")
+        current = (executed[-1].get("anchor") or {}).get("manifest_sha256")
+        if current != sre.get("supersedes_manifest_sha256"):
+            raise ChainHandoffRefused(
+                "chain is not exactly one manifest behind: current chain "
+                f"hash={current!r} != re_record_evidence."
+                f"supersedes_manifest_sha256="
+                f"{sre.get('supersedes_manifest_sha256')!r}")
+        # (d) no second hand-off for the same to_hash (re-read UNDER the
+        #     lock — a concurrent rechain that landed first makes this
+        #     refuse instead of double-appending)
+        for row in rows:
+            if (row.get("kind") == CR.KIND_RECHAIN
+                    and row.get("to_hash") == to_hash):
+                raise ChainHandoffRefused(
+                    f"a hand-off for to_hash {to_hash} already exists "
+                    f"(row_id={row.get('row_id')}) — a second hand-off "
+                    "for the same hash refuses")
+        # (f) the archive named in the manifest exists and its sha256
+        #     equals archive_sha256
+        archive = _resolve_archive(str(sre.get("archive_path") or ""))
+        if not archive.exists():
+            raise ChainHandoffRefused(
+                f"archive missing at {archive} — refusing a hand-off "
+                "whose superseded record is not archived")
+        archive_sha = A.sha256_file(archive)
+        if archive_sha != sre.get("archive_sha256"):
+            raise ChainHandoffRefused(
+                f"archive hash mismatch at {archive}: recorded="
+                f"{sre.get('archive_sha256')} actual={archive_sha}")
+        row = build_rechain_row(
+            from_hash=str(current), to_hash=to_hash,
+            instruction_card=instruction_card,
+            instruction_note=instruction_note, code_commit=commit,
+            manifest_ref=CR._repo_rel(manifest_path), now=now)
+        CR.append_row(ledger, row, _locked=True)
+        return {"status": "ok", "ledger": str(ledger),
+                "row_id": row["row_id"], "from_hash": str(current),
+                "to_hash": to_hash, "instruction_card": instruction_card}
+
+
+def _cmd_rechain(args: argparse.Namespace) -> int:
+    # args.to_hash is accepted on the command line and DELIBERATELY
+    # ignored (card ca88b010 condition b): the hash comes from the
+    # manifest on disk, recomputed at rechain time.
+    try:
+        result = rechain(
+            manifest_path=Path(args.manifest),
+            cycle_ledger_path=Path(args.cycle_ledger),
+            instruction_card=args.instruction_card,
+            instruction_note=args.instruction_note,
+            cli_to_hash=args.to_hash)
+    except ChainHandoffRefused as exc:
+        print(f"[anchor-set] REFUSED: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # orchestrator-run record action (the ONLY write surface; NEVER run by the
 # builder — no anchor values ship in this build)
 # ---------------------------------------------------------------------------
@@ -562,6 +778,25 @@ def main(argv: list[str] | None = None) -> int:
     ver.add_argument("--manifest", required=True)
     ver.add_argument("--prior-hash", default=None)
     ver.set_defaults(fn=_cmd_verify)
+    re_ = sub.add_parser(
+        "rechain", help="chain hand-off: append one anchor-rechained row "
+                        "moving the cycle chain to an authorized "
+                        "supersession-2 manifest hash (ORCHESTRATOR-RUN; "
+                        "all conditions checked under the append lock; "
+                        "--to-hash is accepted and ignored — the hash is "
+                        "recomputed from the manifest on disk)")
+    re_.add_argument("--manifest", required=True,
+                     help="the re-recorded supersession-2 manifest")
+    re_.add_argument("--cycle-ledger", required=True,
+                     help="the cycle ledger to append the hand-off row to")
+    re_.add_argument("--instruction-card", required=True,
+                     help="the authorizing instruction card (full UUID)")
+    re_.add_argument("--instruction-note", required=True,
+                     help="the authorizing instruction note (non-empty)")
+    re_.add_argument("--to-hash", default=None,
+                     help="accepted and IGNORED (the to_hash is recomputed "
+                          "from the manifest on disk; card ca88b010 b)")
+    re_.set_defaults(fn=_cmd_rechain)
     args = ap.parse_args(argv)
     return args.fn(args)
 
