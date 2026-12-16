@@ -129,6 +129,15 @@ class PositionsQueryError(AccountStateError):
     """Raised when :func:`get_open_positions` fails."""
 
 
+class OrdersQueryError(AccountStateError):
+    """Raised when :func:`get_pending_orders` fails.
+
+    A timeout or protocol-level failure is UNKNOWN — the caller must
+    never mistake it for an empty order book (card a87d5bc6 rule 31:
+    a failed or timed-out query never yields ``[]``).
+    """
+
+
 class BalanceSubscriptionError(AccountStateError):
     """Raised when :func:`subscribe_balance_updates` cannot install the
     message callback on the underlying client.
@@ -201,6 +210,30 @@ class Position:
     unrealized_pnl: Decimal
     # False means no proven per-symbol lot-size source was available.
     volume_lots_proven: bool = True
+
+
+@dataclass(frozen=True)
+class PendingOrder:
+    """A pending (resting) order reported by cTrader.
+
+    Card a87d5bc6: read from the ``ProtoOATraderRes`` order list (the
+    same round trip :func:`get_balance` uses). Fields the wire does not
+    carry stay ``None`` — never fabricated.
+    """
+
+    order_id: str
+    position_id: int  # 0 when the order is not attached to a position
+    symbol: str
+    side: str | None  # "BUY" / "SELL"; None when unresolvable
+    order_type: str | None  # cTrader ORDER_TYPE name; None when unknown
+    price: Decimal | None
+    volume_lots: Decimal | None
+    volume_lots_proven: bool
+    stop_loss: Decimal | None
+    take_profit: Decimal | None
+    creation_time: datetime | None
+    status: str | None
+    comment: str | None
 
 
 @dataclass(frozen=True)
@@ -374,7 +407,213 @@ def get_open_positions(
     )
 
 
-# ── Public API: subscription path ──────────────────────────────────────────
+# ── Public API: pending-orders path (card a87d5bc6) ────────────────────────
+
+#: ProtoOAOrderType enum names — documented Open API wire values, kept
+#: local so the module never imports the SDK at load time.
+_ORDER_TYPE_NAMES = {1: "MARKET", 2: "LIMIT", 3: "STOP", 4: "STOP_LIMIT"}
+
+#: ProtoOAOrderStatus enum names — documented Open API wire values.
+_ORDER_STATUS_NAMES = {
+    1: "ERROR",
+    2: "ACCEPTED",
+    3: "FILLED",
+    4: "REJECTED",
+    5: "EXPIRED",
+    6: "CANCELLED",
+}
+
+
+def get_pending_orders(
+    client: _SendingClient,
+    ctid_trader_account_id: int,
+    *,
+    timeout: float = _DEFAULT_TIMEOUT_SEC,
+    symbol_catalog: dict[int, tuple[str, int]] | None = None,
+    lot_size_lookup: Callable[[int], int] | None = None,
+    symbol_id_map: dict[int, tuple[str, int]] | None = None,
+) -> list[PendingOrder]:
+    """Query the account's pending orders via ``ProtoOATraderReq``.
+
+    Card a87d5bc6: the SAME ``ProtoOATraderReq`` → ``ProtoOATraderRes``
+    round trip :func:`get_balance` uses — the response's ``order`` list
+    carries the resting orders. READ-ONLY on the wire: this function
+    builds and sends exactly ONE trader query request and never an
+    order/amend request.
+
+    Returns a list of :class:`PendingOrder`. An EMPTY list means the
+    response explicitly carried no orders. A timeout or parse failure
+    raises :class:`OrdersQueryError` — never an empty list in place of
+    an unknown one (fail-closed, rule 31).
+    """
+    from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+        ProtoOATraderReq,
+    )
+
+    req = ProtoOATraderReq()
+    req.ctidTraderAccountId = ctid_trader_account_id
+
+    response = _safe_send(client, req, prefix="trader_query", timeout=timeout)
+    if response is None:
+        logger.warning(
+            "get_pending_orders: no response from cTrader (timeout=%.1fs) account=%d",
+            timeout,
+            ctid_trader_account_id,
+        )
+        raise OrdersQueryError(
+            f"get_pending_orders: cTrader trader query timed out after "
+            f"{timeout:.1f}s (account={ctid_trader_account_id})"
+        )
+
+    return _parse_trader_orders_response(
+        response,
+        ctid_trader_account_id=ctid_trader_account_id,
+        symbol_catalog=symbol_catalog,
+        lot_size_lookup=lot_size_lookup,
+        symbol_id_map=symbol_id_map,
+    )
+
+
+def _parse_trader_orders_response(
+    response: Any,
+    *,
+    ctid_trader_account_id: int,
+    symbol_catalog: dict[int, tuple[str, int]] | None = None,
+    lot_size_lookup: Callable[[int], int] | None = None,
+    symbol_id_map: dict[int, tuple[str, int]] | None = None,
+) -> list[PendingOrder]:
+    """Extract the pending-order list from a ``ProtoOATraderRes``.
+
+    Tolerates duck-typed mock objects so tests don't need real protobuf.
+    A missing ``trader`` envelope is a protocol error (UNKNOWN); a
+    present trader with no order entries is an honest ``[]``.
+    """
+    payload = response
+    if hasattr(payload, "DESCRIPTOR") and not hasattr(payload, "trader"):
+        try:
+            from ctrader_open_api.protobuf import Protobuf
+
+            payload = Protobuf.extract(response)
+        except Exception:  # noqa: S110 — best-effort unwrap; unknown shape propagates below
+            pass
+
+    trader = getattr(payload, "trader", None)
+    if trader is None:
+        raise OrdersQueryError("ProtoOATraderRes missing 'trader' field")
+
+    raw_orders = getattr(trader, "order", None) or []
+    return [
+        _parse_one_order(
+            raw,
+            ctid_trader_account_id=ctid_trader_account_id,
+            symbol_catalog=symbol_catalog,
+            lot_size_lookup=lot_size_lookup,
+            symbol_id_map=symbol_id_map,
+        )
+        for raw in raw_orders
+    ]
+
+
+def _parse_one_order(
+    raw: Any,
+    *,
+    ctid_trader_account_id: int,
+    symbol_catalog: dict[int, tuple[str, int]] | None = None,
+    lot_size_lookup: Callable[[int], int] | None = None,
+    symbol_id_map: dict[int, tuple[str, int]] | None = None,
+) -> PendingOrder:
+    """Convert one ``ProtoOAOrder`` to a :class:`PendingOrder` (a87d5bc6)."""
+    td = getattr(raw, "tradeData", None)
+    raw_symbol_id = getattr(td, "symbolId", None) if td is not None else None
+
+    # Symbol name: proven catalog entry first, then the OPTIONAL config
+    # symbol_id_map; otherwise the raw-id placeholder — never a guessed
+    # name (rule 31).
+    symbol_name: str | None = None
+    catalog_entry = (
+        symbol_catalog.get(int(raw_symbol_id))
+        if symbol_catalog is not None and raw_symbol_id is not None
+        else None
+    )
+    if catalog_entry is not None and catalog_entry[0]:
+        symbol_name = catalog_entry[0]
+    elif raw_symbol_id is not None and symbol_id_map:
+        mapped = symbol_id_map.get(int(raw_symbol_id))
+        if mapped is not None and mapped[0]:
+            symbol_name = mapped[0]
+    if symbol_name is None:
+        symbol_name = _symbol_id_to_name(raw_symbol_id, account_id=ctid_trader_account_id)
+
+    side_value = getattr(td, "tradeSide", None) if td is not None else None
+    side: str | None
+    if side_value == _TRADE_SIDE_BUY:
+        side = "BUY"
+    elif side_value == _TRADE_SIDE_SELL:
+        side = "SELL"
+    else:
+        logger.warning(
+            "TraderRes orders: unknown tradeSide=%r for orderId=%s (account=%d)",
+            side_value,
+            getattr(raw, "orderId", "?"),
+            ctid_trader_account_id,
+        )
+        side = None  # never guessed
+
+    order_type_raw = getattr(raw, "orderType", None)
+    order_type = _ORDER_TYPE_NAMES.get(int(order_type_raw)) if order_type_raw is not None else None
+
+    # Resting price: LIMIT/STOP_LIMIT carry limitPrice, STOP carries
+    # stopPrice; cTrader encodes "unset" as 0. Take whichever is proven.
+    price = (
+        _optional_price(getattr(raw, "limitPrice", 0))
+        or _optional_price(getattr(raw, "stopPrice", 0))
+    )
+
+    # Volume: same lotSize-divisor model as the positions read; an
+    # unproven lot size yields None — the raw wire volume is never
+    # projected through a guessed scale.
+
+
+    raw_volume = getattr(td, "volume", 0) if td is not None else 0
+    contract_size: int | None = None
+    resolved_lot_size = (
+        lot_size_lookup(int(raw_symbol_id))
+        if lot_size_lookup is not None and raw_symbol_id is not None
+        else None
+    )
+    if resolved_lot_size is not None and resolved_lot_size > 0:
+        contract_size = int(resolved_lot_size)
+    elif catalog_entry is not None and catalog_entry[1]:
+        contract_size = int(catalog_entry[1])
+    volume_lots = (
+        Decimal(int(raw_volume)) / Decimal(contract_size)
+        if contract_size is not None
+        else None
+    )
+
+    status_raw = getattr(raw, "orderStatus", None)
+    status: str | None = None
+    if status_raw is not None:
+        status = _ORDER_STATUS_NAMES.get(int(status_raw), str(status_raw))
+
+    comment = getattr(raw, "comment", None)
+    comment = str(comment) if comment else None
+
+    return PendingOrder(
+        order_id=str(getattr(raw, "orderId", "")),
+        position_id=int(getattr(raw, "positionId", 0) or 0),
+        symbol=symbol_name,
+        side=side,
+        order_type=order_type,
+        price=price,
+        volume_lots=volume_lots,
+        volume_lots_proven=contract_size is not None,
+        stop_loss=_optional_price(getattr(raw, "stopLoss", 0)),
+        take_profit=_optional_price(getattr(raw, "takeProfit", 0)),
+        creation_time=_timestamp_to_datetime(getattr(raw, "creationTimestamp", None)),
+        status=status,
+        comment=comment,
+    )
 
 
 def subscribe_balance_updates(
