@@ -929,6 +929,11 @@ def _run(args: argparse.Namespace) -> int:
         # carry an ABSOLUTE per-roster state dir (fail-loud below) so two
         # rosters cannot share global.state and cross-kill.
         kill_switch_enforce=bool(roster_cfg.get("kill_switch_enforce", False)),
+        # Card eb92edda: late-fill SL/TP attach switch from the roster yaml
+        # (default false = today's behavior). true = a late fill attaches
+        # the signal's SL/TP through the engine's amend branch; on attach
+        # failure the deferred server-truth SL verify still runs.
+        late_fill_attach_sl_tp=bool(roster_cfg.get("late_fill_attach_sl_tp", False)),
         kill_switch_state_dir=(
             str(roster_cfg.get("kill_switch_state_dir") or "").strip() or None
         ),

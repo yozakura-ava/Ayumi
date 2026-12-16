@@ -28,8 +28,17 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import tempfile
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
+
+# Card eb92edda Scope 7, follow-up 1b (registry path ONLY): the end-to-end
+# test below drives the real ``_execute_signal_live``, whose stale-order
+# registry record resolves to ``data/rsi_v2/live/`` in the checkout. Each
+# engine scaffold pins the registry to its OWN freshly created temp dir
+# (via the roster-config seam the resolver honours first —
+# ``ladder_state_path``'s parent directory) so two concurrent runs never
+# share one registry. No assertion in this file changes.
 
 # Ensure src/forex_bot is importable
 sys.path.insert(
@@ -153,7 +162,15 @@ def _make_engine(paper_trader):
         # so opt the minimal engine in explicitly.
         from types import SimpleNamespace
 
-        engine._config = SimpleNamespace(late_fill_attach_sl_tp=True)
+        engine._config = SimpleNamespace(
+            late_fill_attach_sl_tp=True,
+            # Card eb92edda Scope 7, follow-up 1b: a UNIQUE temp dir per
+            # scaffold call (registry path only).
+            ladder_state_path=os.path.join(
+                tempfile.mkdtemp(prefix="tp_sl_submission_registry_"),
+                "ladder_state.json",
+            ),
+        )
         # 2026-12-04 CI closeout: card 5ffe2472/8244b118 far-TP paths read
         # _ladder directly on the new-entry registration seam; scaffolds
         # bypass __init__, so provide the inert default (no controller).

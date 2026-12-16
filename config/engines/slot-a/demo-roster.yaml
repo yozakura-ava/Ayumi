@@ -40,6 +40,10 @@ starting_balance: 10000.0
 # Card 42c968e7 arm (owner GO 2026-12-01 14:10Z): L1 scaled-exit ladder —
 # 50% close @+1R (SL->entry), 25% @+3R (SL->+1R), tail TP +5R.
 ladder_variant: L1
+# Card eb92edda: late fills attach the signal's SL/TP (a failed attach
+# falls through to the deferred server-truth SL verify). Takes effect at
+# the owner-gated roster restart only.
+late_fill_attach_sl_tp: true
 strategies:
   - candidate_id: kz-adx-m5-usdjpy-rnd20261107-47
     family: killzone_adx_grid_v5
