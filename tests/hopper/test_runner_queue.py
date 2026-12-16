@@ -320,7 +320,7 @@ def test_cli_claim_batch_end_to_end(tmp_path: Path):
     write_scratch_batch(scratch, "cli-batch", make_batch_rows())
     repo_root = Path(__file__).resolve().parents[2]
     script = repo_root / "scripts" / "hopper_cli.py"
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603 - fixed internal script path
         [sys.executable, str(script), "claim-batch", "--queue-dir", str(scratch)],
         capture_output=True,
         text=True,
@@ -338,7 +338,7 @@ def test_cli_claim_missing_batch_nonzero(tmp_path: Path):
     (scratch / "pending").mkdir(parents=True)
     repo_root = Path(__file__).resolve().parents[2]
     script = repo_root / "scripts" / "hopper_cli.py"
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603 - fixed internal script path
         [
             sys.executable,
             str(script),
