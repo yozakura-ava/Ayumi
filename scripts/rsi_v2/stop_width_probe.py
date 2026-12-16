@@ -164,7 +164,9 @@ class _Frame:
 def cell_metrics(trades: list, tp_r: float, months: float) -> dict:
     """Cell metrics from closed trades (same conventions as stageb.run_cell).
 
-    expectancy_r and profit_factor are NET of the cost model (pnl_fraction);
+    expectancy_r and profit_factor are GROSS of any cost model — run_probe
+    passes cost_model=None, so no costs are applied; family-vs-baseline
+    deltas share the same gross treatment.
     time-stop share counts exit_reason == 'max_hold'.
     """
     outcomes_r = [t["pnl_fraction"] / stageb.RISK_PER_TRADE for t in trades]
@@ -306,6 +308,7 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
             "floor_met": stageb.TARGET_FLOOR_ON and stageb.RR_FLOOR >= 1.5,
             "target_source": "stageb.apply_loop_target -> stageb.loop_target",
             "breakeven_note": BREAKEVEN_NOTE,
+            "cost_model": "none (gross pnl; deltas family-vs-baseline share the same treatment)",
         },
         "atr_recovery_note": (
             "stop rule (b) uses ATR14 recovered per entry bar via "
