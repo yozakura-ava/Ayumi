@@ -199,13 +199,14 @@ class SqueezeVolumeGridTemplate(StrategyTemplate):
 
 
 def _v2config(pair: str, geometry: Mapping[str, Any]) -> Any:
-    from forex_bot.factory.templates.strategies_v2 import V2Config
+    from forex_bot.factory.templates.strategies_v2 import V2Config, resolve_tp_rr
 
     return V2Config(
         symbol=pair.upper(),
         sl_atr_multiplier=float(geometry["sl_atr_multiplier"]),
         hard_cap_sl_pips=float(geometry["hard_cap_sl_pips"]),
         min_sl_pips=float(geometry["min_sl_pips"]),
+        tp_rr=resolve_tp_rr(geometry),
     )
 
 

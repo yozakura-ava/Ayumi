@@ -641,6 +641,11 @@ def run_candidate(cand: dict, bars: list, spread_info: dict, fill_cfg: SlippageC
     tf = cand["timeframe"]
     family = cand["family"]
     template = FAMILY_GRIDS_ALL[family].template_factory()
+    from forex_bot.factory.templates.strategies_v2 import resolve_tp_rr
+
+    # Card 12e49fc7: record the active target knob the candidate runs with.
+    geom = cand.get("geometry") or getattr(template, "geometry", {})
+    active_tp_rr = resolve_tp_rr(geom)
     holdout_bars = int(len(bars) * HOLDOUT_FRAC)
     bars_wf = bars[: len(bars) - holdout_bars]
     pip_size = pip_size_for(symbol)
@@ -799,6 +804,7 @@ def run_candidate(cand: dict, bars: list, spread_info: dict, fill_cfg: SlippageC
         "timeframe": tf,
         "symbol": symbol,
         "params": cand["params"],
+        "tp_rr": active_tp_rr,
         "geometry": cand.get("geometry", {}),
         "anchor_strategy": cand.get("anchor_strategy", ""),
         "trades_per_year": trades_per_year,
@@ -862,6 +868,7 @@ def _trial_row_from_artifact(art: dict) -> dict:
         "timeframe": art.get("timeframe"),
         "cell": f"{art.get('family')}:{art.get('timeframe')}",
         "params": art.get("params", {}),
+        "tp_rr": art.get("tp_rr"),
         "status": art.get("status"),
         "go_nogo": wf.get("go_nogo"),
         "aggregated": agg,
@@ -1099,6 +1106,7 @@ def _row_from_artifact(art: dict) -> dict:
         "symbol": art.get("symbol", SYMBOL),
         "family": art.get("family"),
         "status": art.get("status"),
+        "tp_rr": art.get("tp_rr"),
         "tier0_passed": art.get("tier0_passed"),
         "tier0_reason": art.get("tier0_reason"),
         "trades_per_year": art.get("trades_per_year"),
