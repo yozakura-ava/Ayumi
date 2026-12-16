@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from forex_bot.hopper.brief_schema import (
-    BriefLintError,
     MIN_HYPOTHESES_PER_BATCH,
+    BriefLintError,
     validate_hypothesis_batch,
 )
 from forex_bot.hopper.hypothesis_intake import convert_ledger, convert_rows
@@ -205,7 +206,13 @@ def test_converter_writes_batches_that_validate(tmp_path: Path):
             }
         )
     # one unusable row (no retest_trigger) must be skipped
-    ledger_rows.append({"finding_id": "F-bad", "statement": "x", "recorded_from": "l", "retest_trigger": None})
+    bad_row: dict[str, Any] = {
+        "finding_id": "F-bad",
+        "statement": "x",
+        "recorded_from": "l",
+        "retest_trigger": None,
+    }
+    ledger_rows.append(bad_row)
     fixture.write_text(json.dumps({"findings": ledger_rows}))
 
     out_dir = tmp_path / "batches"

@@ -16,8 +16,8 @@ from typing import Any
 from forex_bot.hopper.brief_schema import (
     BATCH_SCHEMA,
     BATCH_VERSION,
-    BriefLintError,
     MIN_HYPOTHESES_PER_BATCH,
+    BriefLintError,
     validate_hypothesis_batch,
 )
 

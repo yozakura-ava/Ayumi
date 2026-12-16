@@ -188,11 +188,6 @@ def lint_brief(text: str, name: str = "brief.md") -> Brief:
     return brief
 
 
-def split_header_fields(text: str) -> dict[str, str]:
-    """Public ``**Field:`` header splitter (Edge adapter reuses the grammar)."""
-    return _split_header_fields(text)
-
-
 # --- Hypothesis-batch manifest (card 62a42987) -----------------------------
 
 MIN_HYPOTHESES_PER_BATCH = 10
