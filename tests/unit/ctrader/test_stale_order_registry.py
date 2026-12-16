@@ -18,6 +18,7 @@ import logging
 import threading
 import time
 import types
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest  # noqa: F401 — reserved for fixtures in child-card extensions
@@ -54,7 +55,7 @@ class _FakeOrder:
 
 
 class _FakeSignal:
-    def __init__(self, entry_price=1.1000):
+    def __init__(self, entry_price=1.1000, bar_close_time="keep"):
         self.symbol = "EURUSD"
         self.direction = _FakeDirection("buy")
         self.entry_price = entry_price
@@ -63,7 +64,16 @@ class _FakeSignal:
         self.timeframe = "M15"
         self.strategy_family = "rsi_v2"
         self.strategy_id = "dc-rsi-1"
+        # Wall-clock construction time — meaning unchanged for its other
+        # readers (card d1e6ec34: the record never reads this field).
         self.timestamp = "2026-12-15T15:00:00+00:00"
+        if bar_close_time == "keep":
+            # Default fixture: the known close time of the computed bar.
+            self.bar_close_time = datetime(
+                2026, 12, 15, 15, 0, 0, tzinfo=timezone.utc
+            )
+        else:
+            self.bar_close_time = bar_close_time
 
 
 class _FakeEngine:
@@ -710,3 +720,87 @@ def test_f1841553_r31_unknown_values_never_resolve_to_limit_or_market():
     # unknown value to LIMIT.
     for value in (99, None, "not-a-type"):
         assert so._order_type_name(value) not in ("LIMIT", "MARKET")
+
+
+# ---------------------------------------------------------------------------
+# Card d1e6ec34 — real family from the roster map; bar-close signal_time
+# ---------------------------------------------------------------------------
+
+
+class _FamilyEngine(_FakeEngine):
+    def __init__(self, ladder_state_path=None, scope="acct_test"):
+        super().__init__(ladder_state_path, scope)
+        self._strategy_families = {"dc-rsi-1": "rsi_v2"}
+
+
+def test_d1e6ec34_family_from_roster_map(tmp_path):
+    # AC1: a record for a roster strategy carries its real family.
+    engine = _FamilyEngine()
+    path = tmp_path / REGISTRY_FILENAME
+    record_stale_order_for_placement(
+        engine, _FakeOrder(), _FakeSignal(), "dc-rsi-1", LIMIT, path=path)
+    rec = json.loads(path.read_text().splitlines()[0])
+    assert rec["strategy_family"] == "rsi_v2"
+
+
+def test_d1e6ec34_signal_time_is_bar_close_not_wall_clock(tmp_path):
+    # AC2: a signal with bar close time T gives signal_time == T, not
+    # the wall clock (placed_at is the wall clock and must differ).
+    close_t = datetime(2026, 12, 15, 14, 0, 0, tzinfo=timezone.utc)
+    path = tmp_path / REGISTRY_FILENAME
+    record_stale_order_for_placement(
+        _FamilyEngine(), _FakeOrder(),
+        _FakeSignal(bar_close_time=close_t), "dc-rsi-1", LIMIT, path=path)
+    rec = json.loads(path.read_text().splitlines()[0])
+    assert rec["signal_time"] == "2026-12-15T14:00:00+00:00"
+    assert rec["signal_time"] != rec["placed_at"]
+
+
+def test_d1e6ec34_unknown_bar_close_null_and_one_warning(tmp_path, caplog):
+    # AC3: unknown bar close gives null plus ONE warning naming the
+    # instance; the wall clock (signal.timestamp) is never written.
+    signal = _FakeSignal(bar_close_time=None)
+    assert signal.timestamp  # wall clock present but must not leak
+    path = tmp_path / REGISTRY_FILENAME
+    with caplog.at_level(logging.WARNING):
+        ok = record_stale_order_for_placement(
+            _FamilyEngine(), _FakeOrder(), signal, "dc-rsi-1", LIMIT,
+            path=path)
+    assert ok is True
+    rec = json.loads(path.read_text().splitlines()[0])
+    assert rec["signal_time"] is None
+    warns = [r for r in caplog.records
+             if "bar close time unknown" in r.getMessage()]
+    assert len(warns) == 1
+    assert "dc-rsi-1" in warns[0].getMessage()
+
+
+def test_d1e6ec34_r31_bar_close_aware_and_naive_serialize(tmp_path):
+    # Rule 31: timezone-aware and naive close times both serialize
+    # without raising and without a silent hour shift.
+    aware = datetime(2026, 12, 15, 9, 0, 0,
+                     tzinfo=timezone(timedelta(hours=2)))
+    naive = datetime(2026, 12, 15, 9, 0, 0)
+    path = tmp_path / REGISTRY_FILENAME
+    record_stale_order_for_placement(
+        _FamilyEngine(), _FakeOrder(),
+        _FakeSignal(bar_close_time=aware), "dc-rsi-1", LIMIT, path=path)
+    record_stale_order_for_placement(
+        _FamilyEngine(), _FakeOrder(),
+        _FakeSignal(bar_close_time=naive), "dc-rsi-1", LIMIT, path=path)
+    recs = [json.loads(line)
+            for line in path.read_text().splitlines()]
+    assert recs[0]["signal_time"] == "2026-12-15T09:00:00+02:00"
+    assert recs[1]["signal_time"] == "2026-12-15T09:00:00"
+
+
+def test_d1e6ec34_r31_missing_close_never_utcnow(tmp_path):
+    # Never-claim: the record never presents construction time as bar
+    # close — a missing close time is null, never utcnow.
+    rec_path = tmp_path / REGISTRY_FILENAME
+    record_stale_order_for_placement(
+        _FamilyEngine(), _FakeOrder(),
+        _FakeSignal(bar_close_time=None), "dc-rsi-1", LIMIT,
+        path=rec_path)
+    rec = json.loads(rec_path.read_text().splitlines()[0])
+    assert rec["signal_time"] is None

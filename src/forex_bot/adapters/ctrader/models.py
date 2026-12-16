@@ -108,6 +108,11 @@ class CTraderTradeSignal:
     rationale: str
     timestamp: datetime = field(default_factory=datetime.utcnow)
     strategy_id: str = ""
+    # Card d1e6ec34: close time of the bar this signal was computed on.
+    # Threaded by the engine's evaluate call site; None when unknown.
+    # Distinct from ``timestamp`` (wall-clock construction), whose meaning
+    # is unchanged for every existing reader.
+    bar_close_time: datetime | None = None
 
 
 @dataclass
