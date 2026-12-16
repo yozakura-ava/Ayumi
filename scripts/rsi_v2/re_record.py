@@ -42,7 +42,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import uuid
@@ -119,7 +118,7 @@ def validate_instruction(instruction_card: str | None,
     except ValueError:
         raise ReRecordRefused(
             f"--instruction-card is not a parsable UUID: {card!r} — "
-            "refusing before any replay or write")
+            "refusing before any replay or write") from None
     if str(parsed) != card or len(card) != 36:
         raise ReRecordRefused(
             f"--instruction-card must be the canonical full UUID form "
@@ -144,8 +143,8 @@ def _git_dirty_code_path(repo_root: Path) -> str | None:
     """Card 600e2823 Scope 2(b): the first changed TRACKED file under
     scripts/ or src/ per `git status --porcelain`, or None if clean
     (untracked ?? lines do not count)."""
-    out = subprocess.run(
-        ["git", "-C", str(repo_root), "status", "--porcelain"],
+    out = subprocess.run(  # noqa: S603 — fixed argv, no user input
+        ["git", "-C", str(repo_root), "status", "--porcelain"],  # noqa: S607
         capture_output=True, text=True)
     if out.returncode != 0:
         raise ReRecordRefused(
@@ -162,8 +161,8 @@ def _git_dirty_code_path(repo_root: Path) -> str | None:
 
 def _code_commit(repo_root: Path) -> str:
     """HEAD of the checkout at record time (Scope 3 provenance)."""
-    out = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+    out = subprocess.run(  # noqa: S603 — fixed argv, no user input
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],  # noqa: S607
         capture_output=True, text=True)
     if out.returncode != 0:
         raise ReRecordRefused(
@@ -384,13 +383,12 @@ def run_re_record(*, manifest_out: Path, run_dir_base: Path,
         instruction_note=instruction_note)
     authorized = superseded.get("schema") == AS.MANIFEST_SCHEMA_V2
     archive_digest: str | None = None
-    archive_str: str | None = None
+    apath: Path | None = None
     commit: str | None = None
     if authorized:
         repo_root = Path(__file__).resolve().parents[2]
         apath = Path(archive_path) if archive_path else archive_path_for(
             current_path)
-        archive_str = str(apath)
         # (a) the archive is exclusive and refused BEFORE any replay/write
         if apath.exists() and _ENFORCE_ARCHIVE_EXCLUSIVE:
             raise ReRecordRefused(
@@ -409,14 +407,15 @@ def run_re_record(*, manifest_out: Path, run_dir_base: Path,
         run_dir_base, live_db=live_db, replay_fn=replay_fn)
     if authorized:
         # (d) exclusive byte-identical archive, fsynced + read back
+        assert apath is not None  # always set on the authorized path above
         commit = _code_commit(repo_root)
-        archive_digest = _create_archive_exclusive(current_path,
-                                                   Path(archive_str))
+        archive_digest = _create_archive_exclusive(current_path, apath)
     payload = assemble_re_record(
         superseded=superseded, report_a=report_a, report_b=report_b,
         run_dir_base=run_dir_base, now=now,
         instruction_card=card, instruction_note=note,
-        archive_path=archive_str, archive_sha256=archive_digest,
+        archive_path=str(apath) if apath else None,
+        archive_sha256=archive_digest,
         code_commit=commit)
     # intake-validate what we are about to write (never write an invalid
     # manifest — same verify-what-you-wrote discipline as the record CLI)
