@@ -43,6 +43,13 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Card f1841553: the SDK protoc enums are PLAIN INTS (LIMIT = 2, no
+# ``.name``), so ``getattr(order_type, 'name', order_type)`` returned
+# "2" and the registry recorded nothing live. Reuse the adapter's
+# existing wire-value map instead of keeping a second copy (no import
+# cycle: broker_feed_adapter does not import stale_orders).
+from .broker_feed_adapter import PROTO_ORDER_TYPE_NAMES  # noqa: E402
+
 REGISTRY_FILENAME = "stale_order_registry.jsonl"
 
 _TERMINAL_REASONS = {
@@ -85,8 +92,48 @@ def _iso_or_none(value: Any) -> str | None:
 
 
 def _order_type_name(order_type: Any) -> str:
-    """Order-type discriminator without importing the proto enum module."""
-    return str(getattr(order_type, "name", order_type) or "").upper()
+    """Order-type discriminator (card f1841553).
+
+    Resolves plain wire ints through the adapter's cTrader map first
+    (this SDK's ``ProtoOAOrderType`` members are plain ints); enum-like
+    objects (``.name``) and raw strings fall through unchanged. An
+    unresolvable value resolves to its ``str()`` — never to LIMIT or
+    MARKET — and never raises.
+    """
+    if isinstance(order_type, bool):
+        return str(order_type).strip().upper()
+    if isinstance(order_type, int):
+        return PROTO_ORDER_TYPE_NAMES.get(order_type, str(order_type))
+    name = getattr(order_type, "name", None)
+    if name is None:
+        try:
+            return PROTO_ORDER_TYPE_NAMES.get(
+                int(order_type), str(order_type).strip().upper()
+            )
+        except (TypeError, ValueError):
+            return str(order_type).strip().upper()
+    return str(name).strip().upper()
+
+
+def _order_type_gate(order_type: Any, context: str) -> bool:
+    """Placement gate (card f1841553 scope 2-3). True only for LIMIT.
+
+    MARKET stays silent (scope 2). Any other value — resolvable
+    (STOP, ...) or unresolvable (unknown int, None) — logs ONE warning
+    naming the value and returns False: a non-MARKET order is never
+    skipped silently.
+    """
+    name = _order_type_name(order_type)
+    if name == "LIMIT":
+        return True
+    if name == "MARKET":
+        return False
+    logger.warning(
+        "stale-order registry: %s: unresolved order type %r — record skipped",
+        context,
+        order_type,
+    )
+    return False
 
 
 def _direction_str(signal: Any) -> str:
@@ -232,7 +279,7 @@ def register_stale_order(
     Returns the registry key on success, ``""`` when nothing was
     recorded (MARKET, or a failed write). Never raises.
     """
-    if _order_type_name(order_type) != "LIMIT":
+    if not _order_type_gate(order_type, "register_stale_order"):
         return ""
     placed_at = _utc_now_iso()
     registry_key = f"{intent_id or 'no-intent'}-{placed_at}-{uuid.uuid4().hex[:8]}"
@@ -271,7 +318,7 @@ def record_stale_order_for_placement(
     record was appended. A write failure is one warning line — it never
     propagates into the order path.
     """
-    if _order_type_name(order_type) != "LIMIT":
+    if not _order_type_gate(order_type, "record_stale_order_for_placement"):
         return False
     price = getattr(order, "price", None)
     if price is None:

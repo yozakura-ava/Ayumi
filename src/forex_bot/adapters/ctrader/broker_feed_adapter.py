@@ -159,7 +159,7 @@ def _first_number(value: Any) -> Optional[float]:
 # (int 1) into the string "1" and refused EVERY order ("broker surface is
 # market open/close only"). Resolve names through the wire-value map
 # first; enum-like objects and raw strings are handled as fallbacks.
-_PROTO_ORDER_TYPE_NAMES = {
+PROTO_ORDER_TYPE_NAMES = {
     1: "MARKET",
     2: "LIMIT",
     3: "STOP",
@@ -178,11 +178,11 @@ def _order_type_name(order_type: Any) -> str:
     if isinstance(order_type, bool):
         return str(order_type).strip().upper()
     if isinstance(order_type, int):
-        return _PROTO_ORDER_TYPE_NAMES.get(order_type, str(order_type).strip().upper())
+        return PROTO_ORDER_TYPE_NAMES.get(order_type, str(order_type).strip().upper())
     name = getattr(order_type, "name", None)
     if name is None:
         try:
-            return _PROTO_ORDER_TYPE_NAMES.get(int(order_type), str(order_type).strip().upper())
+            return PROTO_ORDER_TYPE_NAMES.get(int(order_type), str(order_type).strip().upper())
         except (TypeError, ValueError):
             return str(order_type).strip().upper()
     return str(name).strip().upper()

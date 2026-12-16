@@ -643,3 +643,70 @@ def test_r3f1_failed_append_keeps_mapping_until_durable(tmp_path, monkeypatch):
     assert _wait_until(lambda: len(_close_lines(path)) == 1), path.read_text() if path.exists() else "no file"
     assert len(_close_lines(path)) == 1
     assert id(order) not in mapping  # popped only at durable time
+
+
+# ---------------------------------------------------------------------------
+# Card f1841553 — plain-int SDK order types resolve through the wire map
+# ---------------------------------------------------------------------------
+
+def test_f1841553_resolver_real_ints():
+    # Scope 4(a): direct unit cases with the SDK's REAL ints.
+    from forex_bot.adapters.ctrader.forward_test_engine import ProtoOAOrderType
+    assert so._order_type_name(ProtoOAOrderType.MARKET) == "MARKET"
+    assert so._order_type_name(ProtoOAOrderType.LIMIT) == "LIMIT"
+    assert so._order_type_name(1) == "MARKET"
+    assert so._order_type_name(2) == "LIMIT"
+
+
+def test_f1841553_real_int_limit_appends_open_record(tmp_path):
+    # Scope 4(b) / AC1: through register_stale_order with the SDK's
+    # actual ProtoOAOrderType.LIMIT (imported the way the engine
+    # imports it) — exactly one open line is appended.
+    from forex_bot.adapters.ctrader.forward_test_engine import ProtoOAOrderType
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    order = _FakeOrder()
+    key = so.register_stale_order(engine, order, _FakeSignal(), "dc-rsi-1",
+                                  ProtoOAOrderType.LIMIT, path=path)
+    assert key
+    lines = [json.loads(l) for l in path.read_text().splitlines()]
+    assert len(lines) == 1
+    assert lines[0]["type"] == "open"
+    assert so.stale_order_keys(engine)[id(order)] == key
+
+
+def test_f1841553_real_int_market_silent(tmp_path, caplog):
+    # AC1: real-int MARKET appends nothing and logs nothing.
+    from forex_bot.adapters.ctrader.forward_test_engine import ProtoOAOrderType
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    with caplog.at_level(logging.WARNING):
+        key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s",
+                                      ProtoOAOrderType.MARKET, path=path)
+    assert key == ""
+    assert not path.exists()
+    assert so.stale_order_keys(engine) == {}
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_f1841553_unresolvable_value_warns_once(tmp_path, caplog):
+    # Scope 3 / AC2: an unresolvable non-MARKET value appends nothing
+    # and logs exactly ONE warning naming the value.
+    path = tmp_path / REGISTRY_FILENAME
+    engine = _FakeEngine()
+    with caplog.at_level(logging.WARNING):
+        key = so.register_stale_order(engine, _FakeOrder(), _FakeSignal(), "s",
+                                      99, path=path)
+    assert key == ""
+    assert not path.exists()
+    warns = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warns) == 1
+    assert "99" in warns[0].getMessage()
+
+
+def test_f1841553_r31_unknown_values_never_resolve_to_limit_or_market():
+    # Rule 31 boundary: out-of-range int and None must not resolve to
+    # LIMIT or MARKET, must not raise; the resolver never maps an
+    # unknown value to LIMIT.
+    for value in (99, None, "not-a-type"):
+        assert so._order_type_name(value) not in ("LIMIT", "MARKET")
