@@ -80,6 +80,7 @@ from quant.walk_forward import WalkForwardValidator, _trades_per_year_from_bars 
 from signal_engine.risk_sizer import ConfidencePositionSizer  # noqa: E402
 
 from forex_bot.factory.hygiene_triage import ENGINE_ARTIFACT_ABS_SR  # noqa: E402
+from forex_bot.factory.templates.strategies_v2 import resolve_tp_rr  # noqa: E402
 from forex_bot.factory.templates.catalog import (  # noqa: E402
     ADMISSION_MIN_BARS,
     CRYPTO_SYMBOL_ATR_BOUNDS,
@@ -461,10 +462,39 @@ def tier0_decide(n_trades: int, profit_factor: float,
     return True, None
 
 
+def _init_tp_rr_holder(template: Any) -> dict:
+    """Per-candidate holder for the active target knob (card 12e49fc7 r1).
+
+    Initialized ONCE per candidate from the template instance the family
+    factory returns — the ONLY place the template fallback is computed.
+    Every artifact write reads this holder; no write site re-derives a
+    fallback or resolves from ``cand`` dicts.
+    """
+    return {"tp_rr": resolve_tp_rr(getattr(template, "geometry", {}) or {})}
+
+
+def _construct_strategy(template: Any, params: dict, symbol: str,
+                        holder: dict) -> Any:
+    """Sole strategy-construction helper (card 12e49fc7 r1).
+
+    Builds the template strategy and OVERWRITES the holder from the built
+    V2Config at construction time, so an execution error after construction
+    still sees the value that actually ran.  If the object exposes no
+    ``config`` the holder is left unchanged.
+    """
+    strategy = template.build_strategy(params, symbol)
+    cfg = getattr(strategy, "config", None)
+    tp_rr = getattr(cfg, "tp_rr", None)
+    if tp_rr is not None:
+        holder["tp_rr"] = float(tp_rr)
+    return strategy
+
+
 def run_tier0_screen(cand: dict, bars: list, spread_info: dict,
                      fill_cfg: SlippageConfig, symbol: str,
                      min_trades: int = TIER0_MIN_TRADES,
-                     min_pf: float = TIER0_MIN_PF) -> dict:
+                     min_pf: float = TIER0_MIN_PF,
+                     holder: dict | None = None) -> dict:
     """Cheap screen: ONE IS window, no confidence scan (~15s class).
 
     Deterministic by construction: the window slice, strategy build and
@@ -479,13 +509,15 @@ def run_tier0_screen(cand: dict, bars: list, spread_info: dict,
     """
     t0 = time.perf_counter()
     template = FAMILY_GRIDS_ALL[cand["family"]].template_factory()
+    if holder is None:
+        holder = _init_tp_rr_holder(template)
     holdout_bars = int(len(bars) * HOLDOUT_FRAC)
     bars_wf = bars[: len(bars) - holdout_bars]
     window_bars = tier0_window_bars(bars_wf)
     n_trades = 0
     pf = 0.0
     if window_bars:
-        strategy = template.build_strategy(cand["params"], symbol)
+        strategy = _construct_strategy(template, cand["params"], symbol, holder)
         config = BacktestConfig(
             starting_balance=INITIAL_BALANCE,
             spread_pips=spread_info["effective_pips"],
@@ -637,15 +669,13 @@ def validate_frozen(existing: dict, fresh: dict) -> None:
 
 
 def run_candidate(cand: dict, bars: list, spread_info: dict, fill_cfg: SlippageConfig,
-                  run_cfg: dict, max_scored: int, symbol: str = SYMBOL) -> dict:
+                  run_cfg: dict, max_scored: int, symbol: str = SYMBOL,
+                  holder: dict | None = None) -> dict:
     tf = cand["timeframe"]
     family = cand["family"]
     template = FAMILY_GRIDS_ALL[family].template_factory()
-    from forex_bot.factory.templates.strategies_v2 import resolve_tp_rr
-
-    # Card 12e49fc7: record the active target knob the candidate runs with.
-    geom = cand.get("geometry") or getattr(template, "geometry", {})
-    active_tp_rr = resolve_tp_rr(geom)
+    if holder is None:
+        holder = _init_tp_rr_holder(template)
     holdout_bars = int(len(bars) * HOLDOUT_FRAC)
     bars_wf = bars[: len(bars) - holdout_bars]
     pip_size = pip_size_for(symbol)
@@ -654,7 +684,8 @@ def run_candidate(cand: dict, bars: list, spread_info: dict, fill_cfg: SlippageC
     t0 = time.perf_counter()
     wf = run_strategy_walk_forward(
         bars=bars_wf,
-        strategy_factory=lambda: template.build_strategy(cand["params"], symbol),
+        strategy_factory=lambda: _construct_strategy(
+            template, cand["params"], symbol, holder),
         pair=symbol,
         n_windows=WF_WINDOWS,
         train_ratio=TRAIN_RATIO,
@@ -697,7 +728,7 @@ def run_candidate(cand: dict, bars: list, spread_info: dict, fill_cfg: SlippageC
     ce = ConfidenceEngine(build_gate_config(tf, spread_info, symbol))
     spread_profile = hourly_spread_profile(_REPO_ROOT / samples_path_for(symbol), symbol)
     scan = bars_wf[-CONF_WINDOW_BARS:]
-    strategy = template.build_strategy(cand["params"], symbol)
+    strategy = _construct_strategy(template, cand["params"], symbol, holder)
     spread_val = spread_info["effective_pips"]
     signals: list[dict[str, Any]] = []
     scan_tf_minutes = infer_tf_minutes(scan)
@@ -804,7 +835,7 @@ def run_candidate(cand: dict, bars: list, spread_info: dict, fill_cfg: SlippageC
         "timeframe": tf,
         "symbol": symbol,
         "params": cand["params"],
-        "tp_rr": active_tp_rr,
+        "tp_rr": holder["tp_rr"],
         "geometry": cand.get("geometry", {}),
         "anchor_strategy": cand.get("anchor_strategy", ""),
         "trades_per_year": trades_per_year,
@@ -1003,11 +1034,15 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as exc:  # noqa: BLE001 — corrupt artifact → re-run
                 print(f"[{i}/{total}] {cid} resume artifact unreadable ({exc}); re-running", flush=True)
         cell = run_cfg["data"][tf]
+        # Card 12e49fc7 r1: one holder per candidate, initialized before ANY
+        # artifact write; every writer below reads it, none re-derives.
+        holder = _init_tp_rr_holder(FAMILY_GRIDS_ALL[cand["family"]].template_factory())
         if not cell["admission_pass"]:
             art = {
                 "schema": "fanout_candidate_v1", "card": CARD, "sprint": SPRINT,
                 "candidate_id": cid, "family": cand["family"], "timeframe": tf,
                 "status": "skipped_admission",
+                "tp_rr": holder["tp_rr"],
                 "admission": {"n_bars": cell["n_bars"], "min_bars": cell["admission_min_bars"]},
                 "skipped_utc": _utcnow(),
             }
@@ -1024,7 +1059,8 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 tier0_verdict = run_tier0_screen(
                     cand, bars_by_tf[tf], run_cfg["spread"]["effective"][tf],
-                    fill_cfg, symbol, TIER0_MIN_TRADES, TIER0_MIN_PF)
+                    fill_cfg, symbol, TIER0_MIN_TRADES, TIER0_MIN_PF,
+                    holder=holder)
             except Exception as exc:  # noqa: BLE001 — deferred: record-and-continue handler below
                 screen_error = exc
             if screen_error is None and not tier0_verdict["passed"]:
@@ -1035,6 +1071,7 @@ def main(argv: list[str] | None = None) -> int:
                     "family_slug": cand.get("family_slug", ""),
                     "timeframe": tf, "symbol": symbol, "params": cand["params"],
                     "status": TIER0_KILL_STATUS,
+                    "tp_rr": holder["tp_rr"],
                     "tier0_passed": False,
                     "tier0_reason": tier0_verdict["reason"],
                     "tier0": tier0_verdict,
@@ -1059,7 +1096,8 @@ def main(argv: list[str] | None = None) -> int:
                 # of aborting with a bare traceback and jamming resume.
                 raise screen_error
             art = run_candidate(cand, bars_by_tf[tf], run_cfg["spread"]["effective"][tf],
-                                fill_cfg, run_cfg, args.max_scored, symbol)
+                                fill_cfg, run_cfg, args.max_scored, symbol,
+                                holder=holder)
             if args.tier0 and tier0_verdict is not None:
                 # Screen survivor: flag + reason + full verdict land beside
                 # the existing fanout_candidate_v1 fields.  With --no-tier0
@@ -1085,7 +1123,8 @@ def main(argv: list[str] | None = None) -> int:
             art = {
                 "schema": "fanout_candidate_v1", "card": CARD, "sprint": SPRINT,
                 "candidate_id": cid, "family": cand["family"], "timeframe": tf,
-                "status": "error", "error": f"{type(exc).__name__}: {exc}",
+                "status": "error", "tp_rr": holder["tp_rr"],
+                "error": f"{type(exc).__name__}: {exc}",
                 "wall_seconds": round(time.perf_counter() - t0, 3), "failed_utc": _utcnow(),
             }
             _atomic_json(art_path, art)

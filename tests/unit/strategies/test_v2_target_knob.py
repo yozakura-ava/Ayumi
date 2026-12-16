@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import sys
+from typing import Any
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -20,6 +21,7 @@ sys.path.insert(0, str(SCRIPTS))
 import pytest  # noqa: E402
 
 import run_fanout  # noqa: E402
+from backtest.fill_model import SlippageConfig  # noqa: E402
 from backtest.types import Bar, MarketState, determine_session  # noqa: E402
 from forex_bot.factory.templates import confluence_grids, confluence_htf_grids  # noqa: E402
 from forex_bot.factory.templates.indicators import pip_size  # noqa: E402
@@ -273,3 +275,93 @@ def test_ac5_guards_removed_defect_stands_green():
         # The defect is indistinguishable from the default build here —
         # which is exactly why the guard (AC2 assertion) is required.
         assert sig["tp1"] == sig["entry"] + sign * dist
+
+
+# ---------------------------------------------------------------------------
+# Rework r1 — single-holder design: recorded tp_rr equals what ran
+# ---------------------------------------------------------------------------
+
+
+def _v2_family_template() -> Any:
+    """A real template instance whose built strategy exposes a V2Config."""
+    for name, grid in run_fanout.FAMILY_GRIDS_ALL.items():
+        template = grid.template_factory()
+        if "tp1_rr" not in getattr(template, "geometry", {}):
+            continue
+        strategy = template.build_strategy(template.default_params(), SYMBOL)
+        # Only templates that DERIVE the knob from their geometry qualify:
+        # a patched geometry must be visible in the built V2Config.
+        if (
+            hasattr(strategy, "config")
+            and hasattr(strategy.config, "tp_rr")
+            and type(template).__module__.endswith(
+                ("confluence_grids", "confluence_htf_grids"))
+        ):
+            return template
+    raise AssertionError("no v2 family with a geometry-driven tp_rr found")
+
+
+@pytest.mark.parametrize("geom_rr", [1.5, 1.0])
+def test_r1_built_config_readback_matches_holder(geom_rr, monkeypatch):
+    """Holder init comes from template geometry and is OVERWRITTEN by the
+    built V2Config at construction time — recorded == what ran (HIGH)."""
+    template = _v2_family_template()
+    monkeypatch.setattr(type(template), "geometry",
+                        dict(type(template).geometry, tp_rr=geom_rr))
+    holder = run_fanout._init_tp_rr_holder(template)
+    assert holder["tp_rr"] == geom_rr
+    strategy = run_fanout._construct_strategy(
+        template, template.default_params(), SYMBOL, holder)
+    assert strategy.config.tp_rr == geom_rr
+    assert holder["tp_rr"] == strategy.config.tp_rr
+
+
+def test_r1_stale_cand_dict_never_wins(monkeypatch):
+    """A stale ``cand`` geometry (1.5) must not be recorded when the built
+    config ran at 1.0: the holder only ever reflects template geometry +
+    the built config, never ``cand``."""
+    template = _v2_family_template()
+    monkeypatch.setattr(type(template), "geometry",
+                        dict(type(template).geometry, tp_rr=1.0))
+    holder = run_fanout._init_tp_rr_holder(template)
+    strategy = run_fanout._construct_strategy(
+        template, template.default_params(), SYMBOL, holder)
+    stale_cand = {"geometry": {"tp_rr": 1.5}}
+    # The design property: recorded value equals the built config, so the
+    # stale dict value is invisible to every artifact writer.
+    assert holder["tp_rr"] == strategy.config.tp_rr == 1.0
+    assert resolve_tp_rr(stale_cand["geometry"]) == 1.5  # dict is stale, not the holder
+
+
+def test_r1_guard_catches_cand_dict_recording_red(monkeypatch):
+    """Guard-matrix red run: a recorder that resolves from the ``cand``
+    dict instead of the built config FAILS the HIGH equality guard."""
+    template = _v2_family_template()
+    monkeypatch.setattr(type(template), "geometry",
+                        dict(type(template).geometry, tp_rr=1.0))
+    holder = run_fanout._init_tp_rr_holder(template)
+    strategy = run_fanout._construct_strategy(
+        template, template.default_params(), SYMBOL, holder)
+    cand = {"geometry": {"tp_rr": 1.5}}
+    recorded: float = resolve_tp_rr(cand["geometry"])  # DEFECT: cand-dict recording
+    with pytest.raises(AssertionError):
+        assert recorded == strategy.config.tp_rr
+
+
+def test_r1_tier0_holder_init_from_template_geometry(monkeypatch):
+    """run_tier0_screen threads the caller's holder; with no window it
+    stays at the template-geometry init value (nothing ran)."""
+    template = _v2_family_template()
+    monkeypatch.setattr(type(template), "geometry",
+                        dict(type(template).geometry, tp_rr=1.5))
+    family = next(
+        name for name, grid in run_fanout.FAMILY_GRIDS_ALL.items()
+        if grid.template_factory() is not None
+    )
+    holder = run_fanout._init_tp_rr_holder(template)
+    verdict = run_fanout.run_tier0_screen(
+        {"family": family, "params": {}, "candidate_id": "r1-t0"},
+        [], {"effective_pips": 0.1}, SlippageConfig(), SYMBOL,
+        holder=holder)
+    assert holder["tp_rr"] == 1.5
+    assert verdict["passed"] is False  # empty window -> low_trades kill
