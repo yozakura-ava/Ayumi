@@ -411,6 +411,7 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
     baseline_cells: dict[tuple, dict] = {}
     bar_windows: dict[str, dict] = {}
     loaded: dict[str, list] = {}
+    named_gaps: list[dict] = []
 
     def _loaded(tf: str):
         # Scope 1/3/4: record the run's span (first/last bar, bars used,
@@ -484,6 +485,24 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
                 metrics["verdict"] = _verdict(meta["loop_geometry"])
                 cells[key] = metrics
                 family_cells[(fam, rule, tf)] = metrics
+                if metrics["n_trades"] == 0:
+                    # Named gap (card scope 3 / Rin rework finding 1): a
+                    # family cell that emitted NO trades over the window has
+                    # no hit rate to read — it is recorded here explicitly
+                    # (artifact + report), never as a silent empty row.
+                    named_gaps.append({
+                        "kind": "zero_trade_family_cell",
+                        "family": fam,
+                        "stop_rule": rule,
+                        "timeframe": tf,
+                        "cell": key,
+                        "n_trades": 0,
+                        "reason": (
+                            f"family {fam} emitted no trades on {tf} with "
+                            f"stop rule {rule} over the window — there is no "
+                            "hit rate to read; recorded as a named gap, not "
+                            "silently dropped"),
+                    })
 
                 # -- per-side (direction-matched) halves of the same cell --
                 # Each half is simulated on its OWN so the family side can be
@@ -549,6 +568,12 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
         "cells": cells,
         "bar_windows": bar_windows,
         "direction_matched_note": DIRECTION_MATCHED_NOTE,
+        "named_gaps": named_gaps,
+        "named_gaps_note": (
+            "explicit named gaps for family cells the probe cannot evaluate "
+            "(e.g. a wave-6 family that emitted zero trades over the window); "
+            "a gap is recorded here and in the report, never a silent empty "
+            "row"),
         "family_minus_baseline_deltas": deltas,
     }
     return artifact, _report_md(artifact, families, stop_rules, timeframes)
@@ -782,6 +807,13 @@ def _report_md(artifact: dict, families, stop_rules, timeframes) -> str:
                         f"{sfmt(m.get('d_expectancy_r'))} | "
                         f"{m.get('baseline_cell', '—')} | {thin} |")
             lines.append("")
+    lines += ["## Named gaps", ""]
+    if artifact.get("named_gaps"):
+        for g in artifact["named_gaps"]:
+            lines.append(f"- {g['cell']}: ZERO-TRADE family cell — {g['reason']}")
+    else:
+        lines.append("- None.")
+    lines.append("")
     return "\n".join(lines)
 
 

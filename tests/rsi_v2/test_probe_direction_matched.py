@@ -396,3 +396,26 @@ class TestReportLabels:
         assert "DIRECTION-MATCHED" in md
         assert "d hit rate net (same-side)" in md
         assert "baseline-long|b|M15" in md
+
+
+# -- Rin rework finding 1: a zero-trade family cell is an explicit NAMED gap ---
+class TestNamedGaps:
+    def test_zero_trade_family_cell_is_a_named_gap(self, monkeypatch):
+        artifact, md = _run(monkeypatch, signals=[])
+        assert artifact["named_gaps"], \
+            "a zero-trade family cell must be recorded as a named gap"
+        g = artifact["named_gaps"][0]
+        assert g["kind"] == "zero_trade_family_cell"
+        assert (g["family"], g["stop_rule"], g["timeframe"]) == ("kz-adx", "b", "M15")
+        assert g["cell"] == "kz-adx|b|M15"
+        assert g["n_trades"] == 0
+        assert "no hit rate to read" in g["reason"]
+        assert "## Named gaps" in md
+        assert "kz-adx|b|M15" in md
+        assert "ZERO-TRADE" in md
+
+    def test_trading_family_publishes_no_named_gap(self, monkeypatch):
+        artifact, md = _run(monkeypatch)
+        assert artifact["named_gaps"] == []
+        assert "## Named gaps" in md
+        assert "- None." in md
