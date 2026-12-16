@@ -5791,14 +5791,49 @@ class ForwardTestEngine:
                             isinstance(ctrader_position_id, int)
                             and ctrader_position_id != 0
                         ):
-                            logger.info(
-                                "Late SL/TP amend disabled (late_fill_attach_sl_tp=False) "
-                                "for position %s (order %s) — order-level SL/TP is "
-                                "an ASSUMPTION: deferred server-truth SL verification "
-                                "scheduled (card 51f6e373 D4)",
-                                ctrader_position_id,
-                                current_order_id,
+                            # Follow-up 1b (card eb92edda): log the truth on
+                            # BOTH sides. With the flag ON the attach arm was
+                            # not entered because a precondition is missing
+                            # (market feed / first take-profit) — say so. With
+                            # the flag OFF the historic config-state text is
+                            # asserted byte-identical by
+                            # tests/unit/execution/test_live_roster_blend_attach.py.
+                            _lf_flag_on = getattr(
+                                getattr(self, "_config", None),
+                                "late_fill_attach_sl_tp",
+                                False,
                             )
+                            if _lf_flag_on:
+                                _lf_missing = [
+                                    label
+                                    for label, gone in (
+                                        ("market feed", self._market_feed is None),
+                                        (
+                                            "first take-profit",
+                                            signal.take_profit_1 is None,
+                                        ),
+                                    )
+                                    if gone
+                                ]
+                                logger.info(
+                                    "Late SL/TP attach NOT attempted "
+                                    "(late_fill_attach_sl_tp=true; precondition "
+                                    "missing: %s) for position %s (order %s) — "
+                                    "deferred server-truth SL verification "
+                                    "scheduled (card 51f6e373 D4)",
+                                    " and ".join(_lf_missing),
+                                    ctrader_position_id,
+                                    current_order_id,
+                                )
+                            else:
+                                logger.info(
+                                    "Late SL/TP amend disabled (late_fill_attach_sl_tp=False) "
+                                    "for position %s (order %s) — order-level SL/TP is "
+                                    "an ASSUMPTION: deferred server-truth SL verification "
+                                    "scheduled (card 51f6e373 D4)",
+                                    ctrader_position_id,
+                                    current_order_id,
+                                )
                             # Card 51f6e373 (D4): the "stands" above was the
                             # incident's root assumption — 306092629 ran naked
                             # while the log claimed protected. VERIFY instead:

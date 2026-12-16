@@ -27,7 +27,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
-
 from adapters.ctrader.forward_test_engine import ForwardTestConfig
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -256,6 +255,104 @@ def test_flag_on_amend_raises_schedules_verify(caplog):
     assert engine._verify_calls[0] == (6161, "ord-001")
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("SL/TP NOT attached" in w for w in warnings), warnings
+
+
+# ---------------------------------------------------------------------------
+# Follow-up 1b — flag ON, attach not attempted (precondition missing):
+# the truthful log + exactly one verify (Scope 6, "log the truth")
+# ---------------------------------------------------------------------------
+
+
+def test_flag_on_no_market_feed_truthful_log_and_verify(caplog):
+    """Flag ON + market feed missing: attach NOT attempted, message says why,
+    verify scheduled exactly once (never the False flag text)."""
+    engine = _make_engine(attach=True)
+    feed = MagicMock()
+    feed.resolve_symbol_id.return_value = 2
+    engine._market_feed = feed
+    # Register the callbacks through a feed, then take the feed away so the
+    # attach arm's precondition (self._market_feed is not None) fails at
+    # event time — exactly the live shape.
+    feed.register_order_callbacks_atomic = None
+    registered: dict = {}
+    feed.register_callback.side_effect = lambda name, fn: registered.update({name: fn})
+    order = MagicMock()
+    order.order_id = "ord-nofeed"
+    engine._register_late_fill_callbacks(order, _make_signal(), "test_strategy")
+    engine._market_feed = None
+
+    cb_order = MagicMock()
+    cb_order.order_id = "ord-nofeed"
+    cb_order.position_id = None
+    message = MagicMock()
+    message.order = MagicMock()
+    message.order.positionId = 31337
+    message.position = MagicMock()
+    message.position.positionId = None
+    message.deal = MagicMock()
+    message.deal.positionId = None
+
+    with caplog.at_level(logging.INFO, logger="ayumi.forward_test"):
+        registered["on_order_filled"](cb_order, message)
+
+    messages = [r.getMessage() for r in caplog.records]
+    truthful = [m for m in messages if "late_fill_attach_sl_tp=true" in m]
+    assert truthful, messages
+    assert any(
+        "NOT attempted" in m and "market feed" in m and "verification" in m
+        for m in truthful
+    ), truthful
+    assert not any("late_fill_attach_sl_tp=False" in m for m in messages), messages
+    assert len(engine._verify_calls) == 1
+
+
+def test_flag_on_no_take_profit_1_truthful_log_and_verify(caplog):
+    """Flag ON + first take-profit missing: attach NOT attempted, message
+    says the missing precondition, verify scheduled exactly once."""
+    from adapters.ctrader.models import TradeDirection
+
+    engine = _make_engine(attach=True)
+    feed = MagicMock()
+    feed.resolve_symbol_id.return_value = 2
+    feed.amend_sl_tp.return_value = True
+    engine._market_feed = feed
+
+    signal = _make_signal()
+    signal.take_profit_1 = None  # first take-profit missing
+    assert signal.stop_loss is not None  # the elif precondition
+    assert signal.direction in (TradeDirection.LONG, TradeDirection.SHORT)
+
+    feed.register_order_callbacks_atomic = None
+    registered: dict = {}
+    feed.register_callback.side_effect = lambda name, fn: registered.update({name: fn})
+    order = MagicMock()
+    order.order_id = "ord-notp"
+    engine._register_late_fill_callbacks(order, signal, "test_strategy")
+
+    cb_order = MagicMock()
+    cb_order.order_id = "ord-notp"
+    cb_order.position_id = None
+    message = MagicMock()
+    message.order = MagicMock()
+    message.order.positionId = 31338
+    message.position = MagicMock()
+    message.position.positionId = None
+    message.deal = MagicMock()
+    message.deal.positionId = None
+
+    with caplog.at_level(logging.INFO, logger="ayumi.forward_test"):
+        registered["on_order_filled"](cb_order, message)
+
+    feed.amend_sl_tp.assert_not_called()
+    messages = [r.getMessage() for r in caplog.records]
+    truthful = [m for m in messages if "late_fill_attach_sl_tp=true" in m]
+    assert truthful, messages
+    assert any(
+        "NOT attempted" in m and "first take-profit" in m and "verification" in m
+        for m in truthful
+    ), truthful
+    assert not any("late_fill_attach_sl_tp=False" in m for m in messages), messages
+    assert len(engine._verify_calls) == 1
 
 
 # ---------------------------------------------------------------------------
