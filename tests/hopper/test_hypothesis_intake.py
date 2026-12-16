@@ -189,6 +189,22 @@ def test_output_dir_is_required(tmp_path: Path):
         convert_rows(rows)  # type: ignore[call-arg]
 
 
+# --- Rework r1: keep the public wrapper wired (finding 1) -----------------
+
+
+def test_split_header_fields_public_wrapper_matches_private():
+    from forex_bot.hopper.brief_schema import _split_header_fields, split_header_fields
+
+    text = """**UUID:** abc-123
+**Source generator:** G1
+
+## HYPOTHESIS
+Body line.
+"""
+    assert split_header_fields(text) == _split_header_fields(text)
+    assert split_header_fields(text)["UUID"] == "abc-123"
+
+
 # --- D5: converter output passes the validator ----------------------------
 
 
