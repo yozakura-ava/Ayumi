@@ -1,0 +1,292 @@
+{
+  "schema": "stop-width-probe-v1",
+  "generated_utc": "2026-12-16T09:01:32.395275+00:00",
+  "symbol": "XAUUSD",
+  "window": "IS",
+  "window_bounds": {
+    "lo": "2024-09-06",
+    "hi": "2026-03-31"
+  },
+  "burnt": {
+    "burnt": false,
+    "window": "IS"
+  },
+  "truncated": false,
+  "max_bars": null,
+  "geometry": {
+    "stop_rules": {
+      "b": "b: 1 x ATR14, uncapped (the ATR14 the strategy itself used)"
+    },
+    "tp_r": 1.5,
+    "floor_met": true,
+    "target_source": "stageb.apply_loop_target -> stageb.loop_target",
+    "breakeven_note": "break-even hit rate is the GEOMETRY-implied gross rate 1/(1 + tp_r); costs are not folded in",
+    "breakeven_net_note": "breakeven_hit_rate_net = (1 + drag) / (1 + tp_r) with drag = expectancy_r_gross - expectancy_r: the hit rate the cell must reach to break even once costs are paid; the gross geometry rate breakeven_hit_rate = 1/(1 + tp_r) is kept beside it",
+    "thin_trades_threshold": 100,
+    "cost_model": "Liora FTMO table via tournament.harness.cost_model_for('XAUUSD')",
+    "cost_modeled": true
+  },
+  "atr_recovery_note": "stop rule (b) uses ATR14 recovered per entry bar via stop_width_probe.atr14_at, byte-equivalent to MarketState.atr \u2014 the exact ATR14 the strategy itself used; strategies_v2 emit only the clamped stop but the raw value is recoverable from the bars",
+  "cells": {
+    "baseline-long|b|H1": {
+      "n_trades": 9069,
+      "hit_rate_gross": 0.4391884441504025,
+      "hit_rate": 0.43907817840996805,
+      "breakeven_hit_rate": 0.4,
+      "expectancy_r_gross": 0.09767911607078054,
+      "expectancy_r": 0.0576241589365492,
+      "profit_factor_gross": 1.174265687979858,
+      "profit_factor": 1.098852164319094,
+      "time_stop_share": 0.0,
+      "trades_per_month": 483.4638035466686,
+      "cost_modeled": true,
+      "n_wins": 3982,
+      "breakeven_hit_rate_net": 0.4160219828536925,
+      "wilson_ci_95": {
+        "k": 3982,
+        "n": 9069,
+        "p": 0.43907817840996805,
+        "lo": 0.4288922290297233,
+        "hi": 0.44931571662706865,
+        "z": 1.959963984540054,
+        "level": 0.95
+      },
+      "too_thin": false,
+      "cell": "baseline-long|b|H1",
+      "kind": "baseline-long",
+      "stop_rule": "b: 1 x ATR14, uncapped (the ATR14 the strategy itself used)",
+      "timeframe": "H1",
+      "verdict": "clears the 1.5R floor geometry (tp_r=1.5, stop_rule=clamp(1.5 * ATR14, 10, 30) pips)"
+    },
+    "baseline-short|b|H1": {
+      "n_trades": 9069,
+      "hit_rate_gross": 0.3639872091741096,
+      "hit_rate": 0.3639872091741096,
+      "breakeven_hit_rate": 0.4,
+      "expectancy_r_gross": -0.08979419815472382,
+      "expectancy_r": -0.12984915528895516,
+      "profit_factor_gross": 0.8587114880715144,
+      "profit_factor": 0.8036582413370261,
+      "time_stop_share": 0.0,
+      "trades_per_month": 483.4638035466686,
+      "cost_modeled": true,
+      "n_wins": 3301,
+      "breakeven_hit_rate_net": 0.4160219828536925,
+      "wilson_ci_95": {
+        "k": 3301,
+        "n": 9069,
+        "p": 0.3639872091741096,
+        "lo": 0.35414423718607785,
+        "hi": 0.3739453573255112,
+        "z": 1.959963984540054,
+        "level": 0.95
+      },
+      "too_thin": false,
+      "cell": "baseline-short|b|H1",
+      "kind": "baseline-short",
+      "stop_rule": "b: 1 x ATR14, uncapped (the ATR14 the strategy itself used)",
+      "timeframe": "H1",
+      "verdict": "clears the 1.5R floor geometry (tp_r=1.5, stop_rule=clamp(1.5 * ATR14, 10, 30) pips)"
+    },
+    "dc-rsi|b|H1": {
+      "n_trades": 914,
+      "hit_rate_gross": 0.437636761487965,
+      "hit_rate": 0.437636761487965,
+      "breakeven_hit_rate": 0.4,
+      "expectancy_r_gross": 0.0940919037199125,
+      "expectancy_r": 0.05347764233854504,
+      "profit_factor_gross": 1.1673151750972763,
+      "profit_factor": 1.0913033089534412,
+      "time_stop_share": 0.0,
+      "trades_per_month": 48.724877763993284,
+      "cost_modeled": true,
+      "n_wins": 400,
+      "breakeven_hit_rate_net": 0.41624570455254695,
+      "wilson_ci_95": {
+        "k": 400,
+        "n": 914,
+        "p": 0.437636761487965,
+        "lo": 0.40580228401918883,
+        "hi": 0.46999325898616306,
+        "z": 1.959963984540054,
+        "level": 0.95
+      },
+      "too_thin": false,
+      "cell": "dc-rsi|b|H1",
+      "kind": "family",
+      "family": "dc-rsi",
+      "strategy_id": "dc-rsi",
+      "stop_rule": "b: 1 x ATR14, uncapped (the ATR14 the strategy itself used)",
+      "timeframe": "H1",
+      "verdict": "clears the 1.5R floor geometry (tp_r=1.5, stop_rule=clamp(1.5 * ATR14, 10, 30) pips)"
+    },
+    "dc-rsi|long|b|H1": {
+      "n_trades": 643,
+      "hit_rate_gross": 0.47433903576982894,
+      "hit_rate": 0.47433903576982894,
+      "breakeven_hit_rate": 0.4,
+      "expectancy_r_gross": 0.18584758942457225,
+      "expectancy_r": 0.1430199846562797,
+      "profit_factor_gross": 1.353550295857988,
+      "profit_factor": 1.260524262073923,
+      "time_stop_share": 0.0,
+      "trades_per_month": 34.27800481646355,
+      "cost_modeled": true,
+      "n_wins": 305,
+      "breakeven_hit_rate_net": 0.417131041907317,
+      "wilson_ci_95": {
+        "k": 305,
+        "n": 643,
+        "p": 0.47433903576982894,
+        "lo": 0.43601011906890463,
+        "hi": 0.512972742882825,
+        "z": 1.959963984540054,
+        "level": 0.95
+      },
+      "too_thin": false,
+      "cell": "dc-rsi|long|b|H1",
+      "kind": "family-side",
+      "family": "dc-rsi",
+      "side": "long",
+      "strategy_id": "dc-rsi",
+      "stop_rule": "b: 1 x ATR14, uncapped (the ATR14 the strategy itself used)",
+      "timeframe": "H1",
+      "verdict": "clears the 1.5R floor geometry (tp_r=1.5, stop_rule=clamp(1.5 * ATR14, 10, 30) pips)"
+    },
+    "dc-rsi|short|b|H1": {
+      "n_trades": 271,
+      "hit_rate_gross": 0.3505535055350554,
+      "hit_rate": 0.3505535055350554,
+      "breakeven_hit_rate": 0.4,
+      "expectancy_r_gross": -0.12361623616236135,
+      "expectancy_r": -0.1589789115740136,
+      "profit_factor_gross": 0.8096590909090914,
+      "profit_factor": 0.76373961410031,
+      "time_stop_share": 0.0,
+      "trades_per_month": 14.446872947529737,
+      "cost_modeled": true,
+      "n_wins": 95,
+      "breakeven_hit_rate_net": 0.4141450701646609,
+      "wilson_ci_95": {
+        "k": 95,
+        "n": 271,
+        "p": 0.3505535055350554,
+        "lo": 0.2961936958861196,
+        "hi": 0.4090909422192101,
+        "z": 1.959963984540054,
+        "level": 0.95
+      },
+      "too_thin": false,
+      "cell": "dc-rsi|short|b|H1",
+      "kind": "family-side",
+      "family": "dc-rsi",
+      "side": "short",
+      "strategy_id": "dc-rsi",
+      "stop_rule": "b: 1 x ATR14, uncapped (the ATR14 the strategy itself used)",
+      "timeframe": "H1",
+      "verdict": "clears the 1.5R floor geometry (tp_r=1.5, stop_rule=clamp(1.5 * ATR14, 10, 30) pips)"
+    }
+  },
+  "bar_windows": {
+    "H1": {
+      "first_bar_utc": "2024-09-06T00:00:00+00:00",
+      "last_bar_utc": "2026-03-30T23:00:00+00:00",
+      "bars_used": 9098,
+      "months_covered": 18.758384668035593,
+      "inside_window": true,
+      "coverage_ok": true
+    }
+  },
+  "direction_matched_note": "every family cell is split into a long half and a short half and is compared with the population cell of the SAME side (baseline-long / baseline-short); the POOLED baseline delta is kept alongside it so the previous comparison is not lost",
+  "family_minus_baseline_deltas": {
+    "dc-rsi|b|H1": {
+      "family_cell": "dc-rsi|b|H1",
+      "baseline_pooled": {
+        "kind": "baseline-long+short pooled (n-weighted)",
+        "n_trades": 18138,
+        "hit_rate": 0.4015326937920388,
+        "expectancy_r": -0.03611249817620298,
+        "trades_per_month": 966.9276070933372
+      },
+      "d_n_trades": -17224,
+      "d_hit_rate": 0.03610406769592617,
+      "d_expectancy_r": 0.08959014051474802,
+      "d_profit_factor": null,
+      "d_trades_per_month": -918.2027293293439,
+      "direction_matched": {
+        "long": {
+          "available": true,
+          "cell": "dc-rsi|long|b|H1",
+          "published_as_cell": true,
+          "baseline_cell": "baseline-long|b|H1",
+          "n_trades": 643,
+          "n_wins": 305,
+          "hit_rate": 0.47433903576982894,
+          "hit_rate_gross": 0.47433903576982894,
+          "wilson_ci_95": {
+            "k": 305,
+            "n": 643,
+            "p": 0.47433903576982894,
+            "lo": 0.43601011906890463,
+            "hi": 0.512972742882825,
+            "z": 1.959963984540054,
+            "level": 0.95
+          },
+          "breakeven_hit_rate_net": 0.417131041907317,
+          "too_thin": false,
+          "baseline_n_trades": 9069,
+          "baseline_hit_rate": 0.43907817840996805,
+          "baseline_hit_rate_gross": 0.4391884441504025,
+          "d_hit_rate": 0.0352608573598609,
+          "d_expectancy_r": 0.08539582571973048,
+          "d_profit_factor": 0.16167209775482894,
+          "d_trades_per_month": -449.1857987302051
+        },
+        "short": {
+          "available": true,
+          "cell": "dc-rsi|short|b|H1",
+          "published_as_cell": true,
+          "baseline_cell": "baseline-short|b|H1",
+          "n_trades": 271,
+          "n_wins": 95,
+          "hit_rate": 0.3505535055350554,
+          "hit_rate_gross": 0.3505535055350554,
+          "wilson_ci_95": {
+            "k": 95,
+            "n": 271,
+            "p": 0.3505535055350554,
+            "lo": 0.2961936958861196,
+            "hi": 0.4090909422192101,
+            "z": 1.959963984540054,
+            "level": 0.95
+          },
+          "breakeven_hit_rate_net": 0.4141450701646609,
+          "too_thin": false,
+          "baseline_n_trades": 9069,
+          "baseline_hit_rate": 0.3639872091741096,
+          "baseline_hit_rate_gross": 0.3639872091741096,
+          "d_hit_rate": -0.013433703639054217,
+          "d_expectancy_r": -0.029129756285058428,
+          "d_profit_factor": -0.03991862723671613,
+          "d_trades_per_month": -469.01693059913885
+        }
+      },
+      "long_short_split": {
+        "long": 643,
+        "short": 271
+      },
+      "hit_rate_gross": 0.437636761487965,
+      "wilson_ci_95": {
+        "k": 400,
+        "n": 914,
+        "p": 0.437636761487965,
+        "lo": 0.40580228401918883,
+        "hi": 0.46999325898616306,
+        "z": 1.959963984540054,
+        "level": 0.95
+      },
+      "breakeven_hit_rate_net": 0.41624570455254695,
+      "too_thin": false
+    }
+  }
+}
