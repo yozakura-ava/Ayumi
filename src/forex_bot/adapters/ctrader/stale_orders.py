@@ -539,3 +539,48 @@ def rehydrate_stale_orders(engine: Any = None, *, path: Any = None) -> dict:
         if acquired:
             lock.release()
     return {"open": still_open, "closed": sorted(k for k in closed_keys if k)}
+
+
+def list_open_stale_records(path: Any) -> list[dict]:
+    """Card a41fe19f: READ-ONLY scan of a registry file listing open records.
+
+    Open means: the ``registry_key`` has an OPEN line and NO close line in
+    the same file. Pure file read: no lock, no write, no in-memory state
+    change, never calls ``rehydrate_stale_orders``. Returns records in
+    file order (first open line wins per key). A blank or unparseable
+    line (e.g. a truncated last line) is skipped without raising; an
+    unreadable file logs one warning and returns [].
+    """
+    resolved = Path(path)
+    if not resolved.exists():
+        return []
+    opens: dict[str, dict] = {}
+    closed: set[str] = set()
+    try:
+        with open(resolved, "r", encoding="utf-8") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                key = str(record.get("registry_key", "") or "")
+                if not key:
+                    continue
+                rtype = record.get("type")
+                if rtype == "close":
+                    closed.add(key)
+                elif rtype == "open" and key not in opens and key not in closed:
+                    opens[key] = record
+    except OSError as exc:
+        logger.warning(
+            "stale-order registry read of %s failed: %s — treated as empty",
+            resolved,
+            exc,
+        )
+        return []
+    return [rec for key, rec in opens.items() if key not in closed]

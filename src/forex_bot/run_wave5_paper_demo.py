@@ -622,6 +622,10 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
         strategies.append(_NamedStrategy(strat, label, symbols=[symbol]))
         if entry_tf_minutes != bar_minutes:
             strategy_timeframes[label] = entry_tf_minutes
+        # Card a41fe19f: carry the family on the wrapper; the LAUNCHER
+        # builds strategy_families[label] = family for EVERY entry (the
+        # builder's return shape is frozen by regression tests).
+        strategies[-1].family = family
         if symbol not in symbols:
             symbols.append(symbol)
         logger.info("staged: %s", label)
@@ -798,6 +802,8 @@ def _run(args: argparse.Namespace) -> int:
         starting_balance = 10_000.0
         transport = "direct"  # legacy staged path predates the broker seam
         roster_cfg = {}
+        strategy_timeframes = None
+        strategy_families = {}  # card a41fe19f: no roster family map on the legacy path
     else:
         roster_cfg = _load_roster_config(args.config)
         transport = _resolve_transport(args.transport, roster_cfg)
@@ -805,6 +811,13 @@ def _run(args: argparse.Namespace) -> int:
             _build_strategies_roster(roster_cfg)
         )
         starting_balance = float(roster_cfg.get("starting_balance", 10_000.0))
+        # Card a41fe19f: family map for EVERY roster entry (launcher-built,
+        # same labels as strategy_timeframes; getattr keeps stubbed
+        # strategies in regression tests working).
+        strategy_families = {
+            (getattr(s, "name", None) or str(s)): str(getattr(s, "family", "") or "")
+            for s in strategies
+        }
     if not strategies:
         print("FATAL: no enabled staged candidates", flush=True)
         return 2
@@ -845,6 +858,15 @@ def _run(args: argparse.Namespace) -> int:
         # XAUUSD); None → BrokerSpotFeed's loud 100_000 defaults.
         symbol_lot_sizes=_load_symbol_lot_sizes(),
         strategy_timeframes=dict(strategy_timeframes) if strategy_timeframes else None,
+        # Card a41fe19f: stale-order hourly check flag + mode, plus the
+        # roster family map (label -> family) for the signal check.
+        stale_order_check_enabled=bool(
+            (roster_cfg.get("stale_order_check") or {}).get("enabled", False)
+        ),
+        stale_order_check_mode=str(
+            (roster_cfg.get("stale_order_check") or {}).get("mode", "dry")
+        ),
+        strategy_families=dict(strategy_families) if strategy_families else None,
         # Card 4ae2b460: the roster yaml's `account:` (or `account_id:`)
         # must reach the engine — otherwise ForwardTestConfig.account stays
         # None and the broker feed subscribes + routes to the broker

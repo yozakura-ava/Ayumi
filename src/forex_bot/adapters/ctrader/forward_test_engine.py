@@ -195,6 +195,49 @@ def _safe_attr(obj: object, attr: str, default):
 from .market_hours import is_forex_market_closed
 
 
+class _OwnedRLock:
+    """Card a41fe19f rework R2/F2: engine-owned RLock WITH a public
+    ownership query.
+
+    A standard ``threading.RLock`` exposes no ownership query, so
+    ``acquire(False)`` cannot tell "owned by me" from "unlocked" — the
+    ownership detection Rin rejected. This wrapper composes a real RLock
+    (identical blocking/re-entrancy semantics for every existing user:
+    all engine uses are ``with self._lock:``; a scoped search found NO
+    ``threading.Condition`` built on it) and records the owning thread id
+    when the recursion depth goes 0 → 1, clearing it on the outermost
+    release. ONE public query: ``is_owned_by_current_thread()``.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._owner: Optional[int] = None
+        self._depth = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        got = self._lock.acquire(blocking, timeout)
+        if got:
+            if self._depth == 0:
+                self._owner = threading.get_ident()
+            self._depth += 1
+        return got
+
+    def release(self) -> None:
+        self._depth -= 1
+        if self._depth == 0:
+            self._owner = None
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.release()
+
+    def is_owned_by_current_thread(self) -> bool:
+        return self._owner == threading.get_ident()
+
+
 @dataclass
 class ForwardTestConfig:
     symbol: str = "GBPUSD"
@@ -297,6 +340,28 @@ class ForwardTestConfig:
     # rung override from the roster yaml. ``ladder_rungs`` is a list of
     # {trigger_r, close_pct, sl_r} dicts replacing the selected variant's
     # rungs (LadderConfig invariants re-validated fail-loud);
+    # ── Stale-order hourly check (card a41fe19f, child 2/3) ──────────────
+    # Default OFF preserves today's behavior exactly: no thread, no
+    # registry read, no log line, no jsonl row, no cancel. When enabled,
+    # ``stale_order_check_mode`` must be exactly "dry" or "enforce"
+    # (validated fail-loud below); when disabled the mode is not checked.
+    stale_order_check_enabled: bool = False
+    stale_order_check_mode: str = "dry"
+    # Card a41fe19f rework R2/F2: bounded wait for the ONE shared
+    # engine-owned evaluate worker (seconds). Default 30.0 s — the slowest
+    # roster strategy is the HTF family at about 328 closed bars, whose
+    # evaluate is pure-python indicator arithmetic measured in
+    # milliseconds; 30 s is ~2 orders of magnitude of headroom while
+    # bounding how long a hung evaluator delays ONE record (never the
+    # engine lock — the worker never touches it). On timeout the record is
+    # an irrevocable keep (`evaluate_timeout`).
+    stale_order_evaluate_timeout: float = 30.0
+    # Roster family map: label -> family string, built for EVERY roster
+    # entry in run_wave5_paper_demo (same key shape as
+    # strategy_timeframes). Consumed by the stale-order check to resolve
+    # each record's family minimum; validated against registered strategy
+    # names in ForwardTestEngine.__init__.
+    strategy_families: Optional[dict] = None
     # ``ladder_far_tp_r`` overrides the tail TP level. Both require
     # ladder_variant to be set; ignored otherwise.
     ladder_rungs: Optional[list] = None
@@ -326,6 +391,19 @@ class ForwardTestConfig:
             self.strategy_timeframes = {}
         if self.symbols is None:
             self.symbols = [self.symbol]
+        # Card a41fe19f: fail-loud on an enabled stale-order check with a
+        # mode that is not exactly "dry" or "enforce". Disabled → not
+        # validated (the mode is inert).
+        if self.stale_order_check_enabled and self.stale_order_check_mode not in (
+            "dry",
+            "enforce",
+        ):
+            raise ValueError(
+                f"stale_order_check_enabled=true requires mode 'dry' or 'enforce', "
+                f"got {self.stale_order_check_mode!r}"
+            )
+        if self.strategy_families is None:
+            self.strategy_families = {}
 
 
 @dataclass
@@ -678,7 +756,7 @@ class ForwardTestEngine:
         # stop(), which previously early-returned and skipped teardown.
         self._ever_started = False
         self._stopped = False
-        self._lock = threading.RLock()
+        self._lock = _OwnedRLock()
         self._eval_semaphore = threading.Semaphore(1)
 
         # Derive required timeframes. Card 2079fe09 F1 (Rin r1): the base
@@ -687,6 +765,15 @@ class ForwardTestEngine:
         # the base bars, so a map that only carries e.g. an M15 entry must
         # not starve the base-tf bar builder/evaluator.
         self._strategy_timeframes: dict[str, int] = config.strategy_timeframes or {}
+        # Card a41fe19f: roster family map (label -> family), stored beside
+        # the timeframe map and validated the same way below.
+        self._strategy_families: dict[str, str] = config.strategy_families or {}
+        self._stale_order_check_thread: Optional[threading.Thread] = None
+        self._stop_stale_order_check = threading.Event()
+        # Card a41fe19f rework R2/F2: the ONE shared evaluate worker is
+        # created lazily by the checker ONLY when the stale-order check is
+        # enabled; stop() releases it (bounded join, daemon thread).
+        self._stale_evaluate_worker = None
         self._required_timeframes: set[int] = (
             set(self._strategy_timeframes.values()) | {config.bar_period_minutes}
             if self._strategy_timeframes
@@ -715,7 +802,23 @@ class ForwardTestEngine:
                         f"strategy .name property. Registered: {sorted(registered_names)}"
                     )
 
+        # Card a41fe19f: same fail-fast for the family map.
+        if self._strategy_families:
+            registered_names_f = {s.name for s in strategies}
+            for fam_name in self._strategy_families:
+                if fam_name not in registered_names_f:
+                    raise ValueError(
+                        f"strategy_families key '{fam_name}' does not match any registered "
+                        f"strategy .name property. Registered: {sorted(registered_names_f)}"
+                    )
+
         self._bars: dict[str, list[Bar]] = {}  # key = _bar_key(symbol, period_minutes)
+        # Card a41fe19f rework F2: non-repeating identity of the bar cache.
+        # Bumped under ``self._lock`` on EVERY accepted cache write (live
+        # ``_store_bar`` and ``preload_bars``); readers capture it in the
+        # same critical section as their snapshot so a stale snapshot can
+        # never produce a stale-order cancel.
+        self._bar_cache_generation = 0
         self._current_bar: dict[str, Optional[Bar]] = {}  # same key scheme
         self._paper_trader: Optional[PaperTrader] = None
         self._position_monitor: Optional[PositionMonitor] = None
@@ -1406,6 +1509,11 @@ class ForwardTestEngine:
         )
         self._health_monitor_thread.start()
 
+        # Card a41fe19f: hourly stale-order check thread — only when the
+        # flag is enabled (off: no thread at all). Daemon; never blocks or
+        # delays this start path.
+        self._maybe_start_stale_order_check()
+
         try:
             sig_module.signal(sig_module.SIGINT, self._on_shutdown)
             sig_module.signal(sig_module.SIGTERM, self._on_shutdown)
@@ -1595,6 +1703,10 @@ class ForwardTestEngine:
         self._stopped = True
         self._running = False
         self._stop_health_monitor.set()
+
+        # Card a41fe19f: stop the stale-order check thread (best-effort,
+        # same shape as the health monitor).
+        self._stop_stale_order_check_thread()
 
         if self._health_monitor_thread is not None:
             self._health_monitor_thread.join(timeout=10.0)
@@ -3784,21 +3896,25 @@ class ForwardTestEngine:
 
     def _store_bar(self, key: str, bar: Bar):
         self._assert_bar_integrity(bar)
-        if key not in self._bars:
-            self._bars[key] = []
-        self._bars[key].append(bar)
-        self._health.bars_built += 1
-        # Card dcc7817d (3/3): Update the bars-static watchdog timestamp
-        # under the same lock the bars_built counter lives under. Paired
-        # with ``_ticks_at_last_bar_built`` this is what the health
-        # monitor uses to detect "ticks-flow-but-bars-static ≥20 min"
-        # (M15 boundary safe per Satsuki correction). The lock keeps the
-        # pair consistent against concurrent ``_on_tick`` updates.
+        # Card a41fe19f rework F2: the bar cache is guarded by ``self._lock``
+        # for EVERY writer, not only the readers. The generation bump and
+        # the bound trim share the critical section with the append.
         with self._lock:
+            if key not in self._bars:
+                self._bars[key] = []
+            self._bars[key].append(bar)
+            self._health.bars_built += 1
+            self._bar_cache_generation += 1
+            # Card dcc7817d (3/3): Update the bars-static watchdog timestamp
+            # under the same lock the bars_built counter lives under. Paired
+            # with ``_ticks_at_last_bar_built`` this is what the health
+            # monitor uses to detect "ticks-flow-but-bars-static ≥20 min"
+            # (M15 boundary safe per Satsuki correction). The lock keeps the
+            # pair consistent against concurrent ``_on_tick`` updates.
             self._last_bar_built_at = time.monotonic()
             self._ticks_at_last_bar_built = self._health.ticks_received
-        if len(self._bars[key]) > self._config.max_bars_per_symbol:
-            self._bars[key] = self._bars[key][-self._config.max_bars_per_symbol :]
+            if len(self._bars[key]) > self._config.max_bars_per_symbol:
+                self._bars[key] = self._bars[key][-self._config.max_bars_per_symbol :]
 
     def _finalize_and_store_bar(self, key: str) -> Optional[Bar]:
         finalized = self._finalize_current_bar(key)
@@ -6508,6 +6624,58 @@ class ForwardTestEngine:
             )
         return ticks
 
+    def _maybe_start_stale_order_check(self):
+        """Card a41fe19f: start the daemon check thread ONLY when the flag
+        is enabled. Flag off → no thread, no file read, no log line."""
+        if not self._config.stale_order_check_enabled:
+            return
+        self._stop_stale_order_check.clear()
+        self._stale_order_check_thread = threading.Thread(
+            target=self._stale_order_check_loop,
+            name="forward-test-stale-order-check",
+            daemon=True,
+        )
+        self._stale_order_check_thread.start()
+        logger.info(
+            "stale-order check thread started (mode=%s)",
+            self._config.stale_order_check_mode,
+        )
+
+    def _stop_stale_order_check_thread(self):
+        self._stop_stale_order_check.set()
+        # Card a41fe19f rework R2/F2: end the shared evaluate worker
+        # WITHOUT blocking on a hung evaluator (bounded join; daemon).
+        worker = getattr(self, "_stale_evaluate_worker", None)
+        if worker is not None:
+            try:
+                worker.stop(join_timeout=2.0)
+            except Exception as exc:  # noqa: BLE001 — best-effort teardown
+                logger.warning("stale-order evaluate worker stop failed: %s", exc)
+            self._stale_evaluate_worker = None
+        thread = getattr(self, "_stale_order_check_thread", None)
+        if thread is not None:
+            thread.join(timeout=10.0)
+            self._stale_order_check_thread = None
+
+    @staticmethod
+    def _seconds_to_next_hour(now: Optional[datetime] = None) -> float:
+        """Seconds until the next whole hour on the UTC clock (card a41fe19f)."""
+        now = now or datetime.now(timezone.utc)
+        elapsed = now.minute * 60 + now.second + now.microsecond / 1e6
+        return max(3600.0 - elapsed, 0.05)
+
+    def _stale_order_check_loop(self):
+        """Card a41fe19f: wait until the next whole hour (UTC), run one
+        pass, repeat. Every pass is wrapped: an exception is one warning
+        line and the loop continues — the engine is never disturbed."""
+        while not self._stop_stale_order_check.wait(self._seconds_to_next_hour()):
+            try:
+                from .stale_order_check import run_stale_order_pass
+
+                run_stale_order_pass(self)
+            except Exception as exc:  # noqa: BLE001 — a failing pass is one warning line
+                logger.warning("stale-order check pass failed: %s", exc)
+
     def _health_monitor_loop(self):
         # B5: Periodic diagnostic tracking
         _last_diagnostic_log = time.monotonic()
@@ -7449,7 +7617,12 @@ class ForwardTestEngine:
     def preload_bars(self, symbol: str, period_minutes: int, bars: list[Bar]):
         """Preload historical bars for a specific symbol+timeframe."""
         key = self._bar_key(symbol, period_minutes)
-        self._bars[key] = bars[-self._config.max_bars_per_symbol :]
+        # Card a41fe19f rework F2: preload is a bar-cache writer, so it
+        # holds the same lock as the live ``_store_bar`` path and bumps
+        # the generation the stale-order check's identity recheck reads.
+        with self._lock:
+            self._bars[key] = bars[-self._config.max_bars_per_symbol :]
+            self._bar_cache_generation += 1
         logger.info("Preloaded %d bars into key '%s'", len(self._bars[key]), key)
 
     def get_bars_including_forming(self, symbol: str, period_minutes: int) -> list[Bar]:
