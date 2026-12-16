@@ -12,8 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
-
-from signal_engine.data_types import Swing, SwingType
+from signal_engine.data_types import Swing
 from signal_engine.swing_detector import SwingDetector
 
 ZONE_TOLERANCE = 0.0025

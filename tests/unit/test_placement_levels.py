@@ -11,7 +11,6 @@ import math
 
 import pandas as pd
 import pytest
-
 from placement import (
     ZONE_TOLERANCE,
     PlacementLevel,
