@@ -1,0 +1,323 @@
+{
+  "schema": "fanout_candidate_v1",
+  "card": "323564c1-752e-4bb6-a12f-b50e28e34348",
+  "sprint": "2026-10-26-strategy-production",
+  "candidate_id": "row-tp15-fixture",
+  "family": "donchian_rsi_grid_v5",
+  "family_slug": "dc-rsi",
+  "timeframe": "M5",
+  "symbol": "EURUSD",
+  "params": {
+    "donchian_period": 26
+  },
+  "tp_rr": 1.5,
+  "geometry": {
+    "tp_rr": 1.5
+  },
+  "anchor_strategy": "forex_bot.factory.templates.strategies_confluence.DonchianRsiRegimeStrategy",
+  "trades_per_year": 276.6890085178876,
+  "status": "completed",
+  "engine_artifact": {
+    "suspect": false,
+    "bound_abs_mean_sharpe": 100.0,
+    "observed_mean_sharpe": -5.946788,
+    "action": "none",
+    "checked_at_stage": "runner_post_wf"
+  },
+  "data": {
+    "n_bars_total": 62936,
+    "holdout_bars": 12587,
+    "wf_bars": 50349,
+    "wf_first": "2025-08-29T14:45:00+00:00",
+    "wf_last": "2026-05-11T09:20:00+00:00",
+    "holdout_first": "2026-05-11T09:25:00+00:00",
+    "holdout_last": "2026-07-11T00:25:00+00:00"
+  },
+  "spread": {
+    "effective_pips": 0.5123,
+    "stats_p90_pips": 0.5123,
+    "provisional_floor_pips": 0.0,
+    "n_samples": 0,
+    "applied_to": [
+      "SpreadGate",
+      "cost_model",
+      "confidence_ctx"
+    ]
+  },
+  "walk_forward": {
+    "n_windows": 5,
+    "windows": [
+      {
+        "idx": 0,
+        "trades": 62,
+        "win_rate": 0.435484,
+        "profit_factor": 1.063257,
+        "sharpe": 1.229625,
+        "pnl": 47.74,
+        "passed_go_nogo": false
+      },
+      {
+        "idx": 1,
+        "trades": 22,
+        "win_rate": 0.318182,
+        "profit_factor": 0.629434,
+        "sharpe": -7.424699,
+        "pnl": -297.75,
+        "passed_go_nogo": false
+      },
+      {
+        "idx": 2,
+        "trades": 65,
+        "win_rate": 0.430769,
+        "profit_factor": 1.127537,
+        "sharpe": 2.379162,
+        "pnl": 99.36,
+        "passed_go_nogo": false
+      },
+      {
+        "idx": 3,
+        "trades": 22,
+        "win_rate": 0.227273,
+        "profit_factor": 0.399334,
+        "sharpe": -14.92057,
+        "pnl": -540.75,
+        "passed_go_nogo": false
+      },
+      {
+        "idx": 4,
+        "trades": 22,
+        "win_rate": 0.272727,
+        "profit_factor": 0.498317,
+        "sharpe": -10.997456,
+        "pnl": -436.43,
+        "passed_go_nogo": false
+      }
+    ],
+    "aggregated": {
+      "mean_sharpe": -5.946788,
+      "mean_win_rate": 0.336887,
+      "mean_pf": 0.743576,
+      "mean_max_drawdown": 0.046356,
+      "windows_passed": 0,
+      "total_windows": 5
+    },
+    "go_nogo": false
+  },
+  "confidence_scores": {
+    "producer": "confidence.engine.ConfidenceEngine (SignalAxis)",
+    "scan_window_bars": 10000,
+    "max_scored": 5000,
+    "n_signals_scored": 954,
+    "distribution": {
+      "mid": 802,
+      "blocked": 57,
+      "high": 5,
+      "move_filtered": 90
+    },
+    "blocked_count": 147,
+    "first10": [
+      {
+        "ts": "2026-03-23T03:20:00+00:00",
+        "raw": 0.5593,
+        "final": 0.5593,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 63.884547,
+          "mfi": 72.53956,
+          "bb_z": 1.155575,
+          "bandwidth_pct": 0.280709,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 0.0
+        }
+      },
+      {
+        "ts": "2026-03-23T04:35:00+00:00",
+        "raw": 0.6294,
+        "final": 0.6294,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 32.29741,
+          "mfi": 25.767354,
+          "bb_z": -3.550612,
+          "bandwidth_pct": 0.149692,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 0.0
+        }
+      },
+      {
+        "ts": "2026-03-23T04:40:00+00:00",
+        "raw": 0.573,
+        "final": 0.573,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 29.402724,
+          "mfi": 24.176636,
+          "bb_z": -3.00096,
+          "bandwidth_pct": 0.206357,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 0.0
+        }
+      },
+      {
+        "ts": "2026-03-23T09:15:00+00:00",
+        "raw": 0.55,
+        "final": 0.55,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 34.949035,
+          "mfi": 58.937198,
+          "bb_z": -3.196709,
+          "bandwidth_pct": 0.064847,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 1.0
+        }
+      },
+      {
+        "ts": "2026-03-23T09:20:00+00:00",
+        "raw": 0.5776,
+        "final": 0.5776,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 32.239714,
+          "mfi": 51.201538,
+          "bb_z": -2.903964,
+          "bandwidth_pct": 0.086893,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 1.0
+        }
+      },
+      {
+        "ts": "2026-03-23T09:30:00+00:00",
+        "raw": 0.5902,
+        "final": 0.5902,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 28.241913,
+          "mfi": 43.402985,
+          "bb_z": -2.777483,
+          "bandwidth_pct": 0.127338,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 1.0
+        }
+      },
+      {
+        "ts": "2026-03-23T09:45:00+00:00",
+        "raw": 0.5631,
+        "final": 0.5631,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 31.114818,
+          "mfi": 42.41131,
+          "bb_z": -1.950443,
+          "bandwidth_pct": 0.172297,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 1.0
+        }
+      },
+      {
+        "ts": "2026-03-23T09:55:00+00:00",
+        "raw": 0.553,
+        "final": 0.553,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 30.995741,
+          "mfi": 47.065955,
+          "bb_z": -1.835211,
+          "bandwidth_pct": 0.192484,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 1.0
+        }
+      },
+      {
+        "ts": "2026-03-23T10:00:00+00:00",
+        "raw": 0.5939,
+        "final": 0.5939,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 27.638914,
+          "mfi": 38.821138,
+          "bb_z": -2.032646,
+          "bandwidth_pct": 0.209858,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 1.0
+        }
+      },
+      {
+        "ts": "2026-03-23T10:05:00+00:00",
+        "raw": 0.5611,
+        "final": 0.5611,
+        "blocked": false,
+        "gates_failed": [],
+        "bucket": "mid",
+        "features": {
+          "rsi": 25.795007,
+          "mfi": 31.698113,
+          "bb_z": -1.983886,
+          "bandwidth_pct": 0.231454,
+          "htf_trend_score": 0.0,
+          "killzone_flag": 1.0
+        }
+      }
+    ],
+    "wave3_tuning": {
+      "gate_config": "per-symbol price-domain ATR bounds + spread ceiling = ONE-table effective",
+      "min_move_spread_mult": 3.0,
+      "hourly_spread_profile_hours": [],
+      "move_filtered_count": 90
+    }
+  },
+  "confidence_features": {
+    "producer": "strategy FeatureSignal (v2 families) or runner-side compute_feature_vector fallback",
+    "definition": [
+      "rsi",
+      "mfi",
+      "bb_z",
+      "bandwidth_pct",
+      "htf_trend_score",
+      "killzone_flag"
+    ],
+    "n_signals_scored": 954,
+    "n_signals_with_features": 954,
+    "means": {
+      "rsi": 49.826784,
+      "mfi": 49.857391,
+      "bb_z": 0.016564,
+      "bandwidth_pct": 0.14237,
+      "htf_trend_score": 0.001048,
+      "killzone_flag": 0.549266
+    },
+    "learner_note": "feature plumbing only \u2014 no learner wiring in this card"
+  },
+  "cost_model": {
+    "applied": true,
+    "trades_wf": 193,
+    "trades_costed": 193,
+    "walk_forward_wall_seconds": 3.179,
+    "semantics": "replace (flat slippage_pips zeroed; per-trade model slippage deducted)",
+    "source_card": "323564c1-752e-4bb6-a12f-b50e28e34348"
+  },
+  "timing": {
+    "wall_seconds": 34.77,
+    "completed_utc": "2026-12-16T05:19:52.464655+00:00"
+  },
+  "git_tip": "e49db9a2b68be261d1368200acbc0bf3237048df",
+  "run_config_md5": "75c898aa23b16cd372e3c5929cdbcbe1"
+}

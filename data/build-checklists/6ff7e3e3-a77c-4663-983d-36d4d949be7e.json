@@ -1,0 +1,44 @@
+{
+  "card_id": "6ff7e3e3-a77c-4663-983d-36d4d949be7e",
+  "title": "[BUILD] factory applies a grid row's tp_rr to the strategy it tests; stops if traded differs from requested",
+  "labels": ["BUILD", "AYUMI"],
+  "sp_estimate": 1.0,
+  "pipeline": "BQES-light",
+  "branch": "tsubaki/6ff7e3e3-row-tp-rr",
+  "base": "main 13eac2e89fb6e148e69c3207341701201f882529",
+  "allowed_files": [
+    "scripts/factory/run_fanout.py",
+    "src/forex_bot/factory/templates/confluence_grids.py",
+    "src/forex_bot/factory/templates/confluence_htf_grids.py",
+    "src/tournament/harness.py",
+    "tests/factory/test_fanout_row_tp_rr.py",
+    "tests/factory/test_fanout_trial_rows.py",
+    "data/build-checklists/6ff7e3e3-a77c-4663-983d-36d4d949be7e.json",
+    "data/bqes2/6ff7e3e3-a77c-4663-983d-36d4d949be7e/**"
+  ],
+  "acceptance_criteria": [
+    "AC1: row without tp_rr builds template-value strategy (1.0); records carry that value; existing scoped tests unchanged",
+    "AC2: row tp_rr 1.5 builds strategy with first target = 1.5x stop distance to 1e-9, long and short, on the built strategy",
+    "AC3: resolved-vs-built mismatch stops the run before any window is scored, naming candidate_id and both values, nothing written for the candidate",
+    "AC4: real run_fanout on two-row fixture grid (1.5 / none) gives trials rows 1.5 and 1.0 with artifacts differing accordingly",
+    "AC5: guard matrix red runs: AC2 with defect alone; AC3 with check absent while mismatch present",
+    "AC6: every delivered path in scope fence"
+  ],
+  "rin_review_brief_items": {
+    "a": "AC2 measured on the BUILT strategy object through _construct_strategy, the same function run_fanout's tier0 screen and walk-forward use (test_ac2_row_tp_rr_applied_long_and_short calls strategy._signal on the built object)",
+    "b": "AC4 is a real run_fanout CLI invocation on the fixture grid (ac4-run-command.sh; ac4-run/ trials rows 1.5 and 1.0)",
+    "c": "AC3 guard lives inside _construct_strategy, which runs before the WF window loop and before any artifact write; TpRrMismatchError subclasses SystemExit so the night-run resilience handlers cannot record an error artifact (test_ac3_mismatch_error_escapes_exception_handlers)",
+    "d": "row without tp_rr: _candidate_tp_rr falls back to resolve_tp_rr(template.geometry) — pre-card behaviour byte-equivalent; AC1 tests pin it",
+    "e": "no other geometry field is newly applied: build_strategy still reads self.geometry only; the fix touches only config.tp_rr post-build (test_no_other_geometry_field_is_applied)"
+  },
+  "tests_plan": [
+    "scripts/run_test_scope.sh tests/factory/test_fanout_row_tp_rr.py",
+    "scripts/run_test_scope.sh tests/factory/test_fanout_trial_rows.py",
+    "scripts/run_test_scope.sh tests/unit/strategies/test_v2_target_knob.py"
+  ],
+  "no_touch": [
+    "scripts/rsi_v2/*", "scripts/rsi_cycle_runner_stageb.py", "tests/rsi_v2/*",
+    "data/rsi/v2-anchor-set*", "worktree tsubaki-card438e44cd", "branch tsubaki/card438e44cd"
+  ],
+  "created_utc": "2026-12-16T05:12Z"
+}

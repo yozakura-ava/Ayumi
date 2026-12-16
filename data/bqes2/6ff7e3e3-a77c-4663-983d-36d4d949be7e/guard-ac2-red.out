@@ -1,0 +1,2 @@
+requested(row)=1.5  holder=1.0  built.config.tp_rr=1.0
+FAIL: row tp_rr ignored — built strategy does not trade 1.5R

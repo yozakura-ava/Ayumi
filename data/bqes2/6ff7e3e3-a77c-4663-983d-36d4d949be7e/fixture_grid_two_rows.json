@@ -1,0 +1,31 @@
+{
+ "version": "card_6ff7e3e3_row_tp_rr_fixture",
+ "symbol": "EURUSD",
+ "grid_math": {
+  "bounding_rule": "hand-built two-row fixture: one row carries geometry.tp_rr 1.5, one row carries none (template fallback); single family, single TF so the run exercises ONLY the per-candidate tp_rr channel",
+  "family_count": 1,
+  "candidate_count": 2,
+  "walk_forward_windows": 5,
+  "total_trials": 10
+ },
+ "candidates": [
+  {
+   "candidate_id": "row-tp15-fixture",
+   "family": "donchian_rsi_grid_v5",
+   "family_slug": "dc-rsi",
+   "timeframe": "M5",
+   "params": {"donchian_period": 26},
+   "geometry": {"tp_rr": 1.5},
+   "anchor_strategy": "forex_bot.factory.templates.strategies_confluence.DonchianRsiRegimeStrategy"
+  },
+  {
+   "candidate_id": "row-default-fixture",
+   "family": "donchian_rsi_grid_v5",
+   "family_slug": "dc-rsi",
+   "timeframe": "M5",
+   "params": {"donchian_period": 26},
+   "geometry": {},
+   "anchor_strategy": "forex_bot.factory.templates.strategies_confluence.DonchianRsiRegimeStrategy"
+  }
+ ]
+}
