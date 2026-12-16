@@ -290,6 +290,43 @@ def _enabled_candidates() -> list[dict]:
     return out
 
 
+def _roster_entry_v2config(cid: str, symbol: str, params: dict | None):
+    """Card f1f5dbad: the SINGLE V2Config builder for every strategy this
+    runner constructs (legacy staged cluster and roster path alike).
+
+    Returns the symbol plus ``tp_rr`` taken from the entry's ``params``
+    when present, else the V2Config default (1.0 — bit-identical to the
+    pre-card geometry). A present ``tp_rr`` that is not a finite number
+    > 0 makes the builder return None; the caller SKIPS the entry with
+    one log line (candidate_id, field, value) BEFORE any order is
+    placed — never ``_fatal`` (skip-and-continue, card requirement).
+    """
+    import math
+
+    from forex_bot.factory.templates.strategies_v2 import V2Config
+
+    if not isinstance(params, dict):
+        params = {}
+    raw = params.get("tp_rr")
+    if raw is None:
+        return V2Config(symbol=symbol)
+    tp_rr = None
+    if not isinstance(raw, bool):
+        try:
+            candidate = float(raw)
+            if math.isfinite(candidate) and candidate > 0:
+                tp_rr = candidate
+        except (TypeError, ValueError):
+            tp_rr = None
+    if tp_rr is None:
+        logger.error(
+            "roster entry %s: params.tp_rr invalid value %r — SKIPPED "
+            "(must be a finite number > 0)", cid, raw,
+        )
+        return None
+    return V2Config(symbol=symbol, tp_rr=tp_rr)
+
+
 def _build_strategies() -> list:
     """Instantiate one live-engine strategy per ENABLED staged candidate.
 
@@ -304,7 +341,6 @@ def _build_strategies() -> list:
         KillzoneAdxConfluenceStrategy,
         SqueezeVolumeConfluenceStrategy,
     )
-    from forex_bot.factory.templates.strategies_v2 import V2Config
 
     strategies: list = []
     seen_names: set[str] = set()
@@ -318,14 +354,18 @@ def _build_strategies() -> list:
             strat = KillzoneMomentumStrategy(kcfg)
         elif cid.startswith("kz-adx-"):
             thr = float(cid.rsplit("adx", 1)[-1])
-            strat = KillzoneAdxConfluenceStrategy(V2Config(symbol=SYMBOL), adx_threshold=thr)
+            strat = KillzoneAdxConfluenceStrategy(
+                _roster_entry_v2config(cid, SYMBOL, {}), adx_threshold=thr
+            )
         elif cid.startswith("dc-rsi-"):
             period = int(cid.rsplit("dc", 1)[-1])
-            strat = DonchianRsiRegimeStrategy(V2Config(symbol=SYMBOL), donchian_period=period)
+            strat = DonchianRsiRegimeStrategy(
+                _roster_entry_v2config(cid, SYMBOL, {}), donchian_period=period
+            )
         elif cid.startswith("sq-vol-"):
             floor = float(cid.rsplit("mfl", 1)[-1])
             strat = SqueezeVolumeConfluenceStrategy(
-                V2Config(symbol=SYMBOL), mfi_floor=floor
+                _roster_entry_v2config(cid, SYMBOL, {}), mfi_floor=floor
             )
         else:
             logger.error("unknown staged family for %s — SKIPPED", cid)
@@ -550,7 +590,6 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
     from forex_bot.factory.templates.strategies_htf import (
         DonchianRsiHtfAlignedStrategy,
     )
-    from forex_bot.factory.templates.strategies_v2 import V2Config
 
     bar_minutes = int(cfg.get("bar_period_minutes", 5))
     strategies: list = []
@@ -567,6 +606,12 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
         params = entry.get("params") or {}
         if not cid or not symbol:
             _fatal(f"roster entry missing candidate_id/symbol: {entry!r}")
+        # Card f1f5dbad: validate the entry's tp_rr (via the single V2Config
+        # builder) BEFORE the family dispatch — an invalid tp_rr skips the
+        # entry (one log line) before any order can be placed.
+        cfg_v2 = _roster_entry_v2config(cid, symbol, params)
+        if cfg_v2 is None:
+            continue
         # Base engine bar period stays M{bar_minutes} for every entry; an
         # entry may run on a DIFFERENT whitelisted timeframe via the engine's
         # per-strategy timeframe map (card 2079fe09: M15 HTF-alignment
@@ -587,7 +632,7 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
                 _fatal(f"roster entry {cid}: kz-adx requires numeric "
                        f"params.adx_threshold, got {params!r}")
             strat = KillzoneAdxConfluenceStrategy(
-                V2Config(symbol=symbol), adx_threshold=threshold
+                cfg_v2, adx_threshold=threshold
             )
         elif family in ("donchian_rsi_grid_v5", "dc-rsi"):
             try:
@@ -596,7 +641,7 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
                 _fatal(f"roster entry {cid}: dc-rsi requires int "
                        f"params.donchian_period, got {params!r}")
             strat = DonchianRsiRegimeStrategy(
-                V2Config(symbol=symbol), donchian_period=period
+                cfg_v2, donchian_period=period
             )
         elif family in ("donchian_rsi_htf_grid_v7", "dc-rsi-htf"):
             try:
@@ -606,7 +651,7 @@ def _build_strategies_roster(cfg: dict) -> tuple[list, list[str], int]:
                 _fatal(f"roster entry {cid}: dc-rsi-htf requires int "
                        f"params.donchian_period + params.htf_ema_period, got {params!r}")
             strat = DonchianRsiHtfAlignedStrategy(
-                V2Config(symbol=symbol), donchian_period=period,
+                cfg_v2, donchian_period=period,
                 htf_ema_period=htf_period,
             )
         else:
