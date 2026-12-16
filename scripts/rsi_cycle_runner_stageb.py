@@ -1039,6 +1039,81 @@ FAMILIES: dict[str, dict[str, Any]] = {
              "hypothesis": "Breakout buffer 3->5 pips demands conviction beyond the range edge; fewer stop-run entries."},
         ],
     },
+    # -- wave-6 families (ADDITIVE, card c09ae7b8) ---------------------------
+    # The eight wave-6 templates already exist in main at
+    # src/forex_bot/factory/templates/ (their slugs and grid rows live in
+    # catalog_wave6.py).  They are wired HERE so the probe can measure them
+    # against the every-bar baseline.  Every entry below is NEW: no existing
+    # FAMILIES entry was edited, removed or reordered, and the certified
+    # anchor cells (kz-adx / dc-rsi / sq-vol / lbo) are untouched.
+    #
+    # All eight strategies take a V2Config (V2StrategyBase) plus their own
+    # constructor kwargs with DEFAULTS, so the probe's baseline cell (empty
+    # diff) constructs each one with `cls(config=V2Config())` — no
+    # config_module/config_class is needed for any of them.
+    #
+    # `proposals` is deliberately EMPTY: the wave-6 grid axes
+    # (breakout_period, opening_range_bars, roc_threshold_pct, ...) are
+    # FACTORY GRID parameters, not cycle proposals, and tuning them is out of
+    # scope for this card.  `factors` are the existing module-level factor
+    # series (no new factor functions were added) and exist so the runner's
+    # factor-independence block can measure each family.
+    "tf-donchian-h1": {
+        "module": "forex_bot.factory.templates.donchian_trend_h1",
+        "class": "DonchianTrendH1Strategy",
+        "strategy_id": "tf-donchian-h1-v6",
+        "factors": {"donchian_break": _f_donch, "rsi": _f_rsi},
+        "proposals": [],
+    },
+    "session-london-bo": {
+        "module": "forex_bot.factory.templates.session_breakout_london",
+        "class": "LondonOpeningRangeBreakoutStrategy",
+        "strategy_id": "session-london-bo-v6",
+        "factors": {"lbo_session": _f_lbo_session, "adx": _f_adx},
+        "proposals": [],
+    },
+    "mom-roc-ma": {
+        "module": "forex_bot.factory.templates.momentum_roc_ma",
+        "class": "RocMaMomentumStrategy",
+        "strategy_id": "mom-roc-ma-v6",
+        "factors": {"rsi": _f_rsi, "adx": _f_adx},
+        "proposals": [],
+    },
+    "pullback-htf": {
+        "module": "forex_bot.factory.templates.pullback_htf",
+        "class": "HtfPullbackStrategy",
+        "strategy_id": "pullback-htf-v6",
+        "factors": {"donchian_break": _f_donch, "adx": _f_adx},
+        "proposals": [],
+    },
+    "mr-quiet-h1": {
+        "module": "forex_bot.factory.templates.meanrev_quiet_h1",
+        "class": "QuietMeanRevH1Strategy",
+        "strategy_id": "mr-quiet-h1-v6",
+        "factors": {"bandwidth_pct": _f_bw, "rsi": _f_rsi},
+        "proposals": [],
+    },
+    "session-ny-fade": {
+        "module": "forex_bot.factory.templates.session_fade_ny",
+        "class": "NyOpeningRangeFadeStrategy",
+        "strategy_id": "session-ny-fade-v6",
+        "factors": {"lbo_session": _f_lbo_session, "rsi": _f_rsi},
+        "proposals": [],
+    },
+    "bo-atr-confirm": {
+        "module": "forex_bot.factory.templates.breakout_atr_confirm",
+        "class": "AtrConfirmedBreakoutStrategy",
+        "strategy_id": "bo-atr-confirm-v6",
+        "factors": {"donchian_break": _f_donch, "mfi": _f_mfi},
+        "proposals": [],
+    },
+    "mr-prev-day-range": {
+        "module": "forex_bot.factory.templates.meanrev_prev_day_range",
+        "class": "PrevDayRangeMeanRevStrategy",
+        "strategy_id": "mr-prev-day-range-v6",
+        "factors": {"bandwidth_pct": _f_bw, "mfi": _f_mfi},
+        "proposals": [],
+    },
 }
 
 

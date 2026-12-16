@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from datetime import datetime, timedelta, timezone
@@ -54,6 +55,15 @@ STOP_RULE_B = "b: 1 x ATR14, uncapped (the ATR14 the strategy itself used)"
 STOP_RULES = {"a": STOP_RULE_A, "b": STOP_RULE_B}
 BREAKEVEN_NOTE = ("break-even hit rate is the GEOMETRY-implied gross rate "
                   "1/(1 + tp_r); costs are not folded in")
+#: two-sided 95% normal quantile (Wilson score interval)
+WILSON_Z = 1.959963984540054
+#: a cell with fewer trades than this is marked "too thin to read"
+THIN_TRADES_THRESHOLD = 100
+DIRECTION_MATCHED_NOTE = (
+    "every family cell is split into a long half and a short half and is "
+    "compared with the population cell of the SAME side (baseline-long / "
+    "baseline-short); the POOLED baseline delta is kept alongside it so the "
+    "previous comparison is not lost")
 
 
 # -- AC8 recovery: the ATR14 the strategy itself used -------------------------
@@ -176,6 +186,7 @@ def cell_metrics(trades: list, tp_r: float, months: float) -> dict:
     n = len(trades)
     return {
         "n_trades": n,
+        "n_wins": len(wins),
         "hit_rate": (len(wins) / n) if n else None,
         "breakeven_hit_rate": 1.0 / (1.0 + tp_r),
         "expectancy_r": (statistics.mean(outcomes_r) if outcomes_r else None),
@@ -184,6 +195,108 @@ def cell_metrics(trades: list, tp_r: float, months: float) -> dict:
         if n else None,
         "trades_per_month": (n / months) if months > 0 else None,
     }
+
+
+def wilson_ci(k: int, n: int, z: float = WILSON_Z) -> dict | None:
+    """Wilson score interval for a binomial proportion (95% by default).
+
+    Returns None when there are no trades (no interval is defined).  The
+    interval is on the NET hit rate unless the caller says otherwise.
+    """
+    if n is None or n <= 0:
+        return None
+    p = k / n
+    denom = 1.0 + z * z / n
+    center = (p + z * z / (2.0 * n)) / denom
+    half = z * math.sqrt(p * (1.0 - p) / n + z * z / (4.0 * n * n)) / denom
+    return {"k": int(k), "n": int(n), "p": p,
+            "lo": max(0.0, center - half), "hi": min(1.0, center + half),
+            "z": z, "level": 0.95}
+
+
+def breakeven_hit_rate_net(expectancy_r_gross, expectancy_r,
+                           target_r: float | None = None) -> float | None:
+    """Cost-inclusive break-even hit rate for one cell.
+
+    With a 1.5R target the gross expectancy of a cell is exactly
+    (1 + tp_r) * hit_rate - 1, so the NET expectancy is
+    (1 + tp_r) * hit_rate - 1 - drag with drag = expectancy_r_gross -
+    expectancy_r.  Setting the net expectancy to zero gives the hit rate the
+    cell must reach to break even once costs are paid:
+
+        breakeven_hit_rate_net = (1 + drag) / (1 + tp_r)
+
+    The GEOMETRY-implied gross break-even (1/(1 + tp_r)) is kept as
+    ``breakeven_hit_rate`` on every cell — both are published.
+    """
+    if expectancy_r_gross is None or expectancy_r is None:
+        return None
+    denom = (1.0 + target_r) if target_r is not None else (1.0 + stageb.RR_FLOOR)
+    drag = expectancy_r_gross - expectancy_r
+    return (1.0 + drag) / denom
+
+
+def split_signals_by_side(signals: list) -> dict:
+    """Split one family's emitted signals into long / short halves.
+
+    Any signal whose direction is neither +1 nor -1 is reported under
+    ``unknown`` — the probe refuses to publish a direction-matched delta for
+    a cell it cannot split (no silent pooled fallback).
+    """
+    out = {"long": [], "short": [], "unknown": []}
+    for s in signals:
+        d = int(s[3])
+        if d == 1:
+            out["long"].append(s)
+        elif d == -1:
+            out["short"].append(s)
+        else:
+            out["unknown"].append(s)
+    return out
+
+
+def require_direction_split(fam: str, rule: str, tf: str, sides: dict,
+                             pooled_n: int, split: dict | None = None) -> None:
+    """AC4: fail LOUD when a family cell has no usable per-side split.
+
+    A pooled comparison of a one-sided family misreads the result, so the
+    probe refuses to run (non-zero exit, clear message) instead of silently
+    falling back to the pooled baseline.  A side with ZERO trades is not a
+    failure — that is a genuine one-sided family; what fails is a side whose
+    metrics are missing/undefined while it has trades, a side cell that was
+    never produced, a signal with an unknown direction, or a split whose
+    trade counts do not sum to the family cell's own count.
+    """
+    problems = []
+    if split and split.get("unknown"):
+        problems.append(
+            f"{len(split.get('unknown', []))} signal(s) carry a direction that is "
+            "neither long (+1) nor short (-1)")
+    total = 0
+    for side in ("long", "short"):
+        m = sides.get(side)
+        if m is None:
+            problems.append(f"the {side} side cell was not produced")
+            continue
+        if "n_trades" not in m or "hit_rate" not in m:
+            problems.append(f"the {side} side cell lacks per-side metrics")
+            continue
+        n = m["n_trades"]
+        total += n
+        if n and m["hit_rate"] is None:
+            problems.append(f"the {side} side hit rate is unavailable")
+        if n and m.get("hit_rate_gross") is None:
+            problems.append(f"the {side} side gross hit rate is unavailable")
+    if pooled_n is not None and total != pooled_n:
+        problems.append(
+            f"the side trade counts ({total}) do not sum to the family cell's "
+            f"own count ({pooled_n})")
+    if problems:
+        raise SystemExit(
+            f"direction split UNAVAILABLE for family cell {fam}|{rule}|{tf}: "
+            + "; ".join(problems)
+            + " — refusing to fall back to the POOLED baseline (a pooled "
+              "comparison misreads a one-sided family; no silent fallback)")
 
 
 def run_probe_cell(bars, signals: list, timeframe: str, window: str,
@@ -227,6 +340,11 @@ def run_probe_cell(bars, signals: list, timeframe: str, window: str,
         "time_stop_share": gross["time_stop_share"],
         "trades_per_month": net["trades_per_month"],
         "cost_modeled": cost_model is not None,
+        "n_wins": net["n_wins"],
+        "breakeven_hit_rate_net": breakeven_hit_rate_net(
+            gross["expectancy_r"], net["expectancy_r"]),
+        "wilson_ci_95": wilson_ci(net["n_wins"], net["n_trades"]),
+        "too_thin": net["n_trades"] < THIN_TRADES_THRESHOLD,
     }
     return metrics, {"loop_geometry": loop_geometry, "signal_count": len(signals)}
 
@@ -289,6 +407,7 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
     whi = datetime.strptime(hi, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     cells: dict[str, dict] = {}
     family_cells: dict[tuple, dict] = {}
+    family_side_cells: dict[tuple, dict] = {}
     baseline_cells: dict[tuple, dict] = {}
     bar_windows: dict[str, dict] = {}
     loaded: dict[str, list] = {}
@@ -366,7 +485,38 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
                 cells[key] = metrics
                 family_cells[(fam, rule, tf)] = metrics
 
-    deltas = _deltas(families, stop_rules, timeframes, family_cells, baseline_cells)
+                # -- per-side (direction-matched) halves of the same cell --
+                # Each half is simulated on its OWN so the family side can be
+                # compared with the population cell of the SAME side
+                # (baseline-long / baseline-short).  AC4: if the split cannot
+                # be computed the run REFUSES (no silent pooled fallback).
+                split = split_signals_by_side(sigs)
+                side_metrics = {}
+                for side in ("long", "short"):
+                    skey = f"{fam}|{side}|{rule}|{tf}"
+                    s_metrics, s_meta = run_probe_cell(
+                        bars, split[side], tf, window, months_covered, cost_model)
+                    s_metrics["cell"] = skey
+                    s_metrics["kind"] = "family-side"
+                    s_metrics["family"] = fam
+                    s_metrics["side"] = side
+                    s_metrics["strategy_id"] = strategy_id
+                    s_metrics["stop_rule"] = STOP_RULES[rule]
+                    s_metrics["timeframe"] = tf
+                    s_metrics["verdict"] = _verdict(s_meta["loop_geometry"])
+                    # A side with NO trades is not published as a cell: a cell
+                    # with no trades has no hit rate to read (and no
+                    # expectancy).  It is still recorded in the delta table
+                    # (n_trades = 0, reason) so the split stays auditable.
+                    if s_metrics["n_trades"] > 0:
+                        cells[skey] = s_metrics
+                    side_metrics[side] = s_metrics
+                require_direction_split(fam, rule, tf, side_metrics,
+                                        metrics["n_trades"], split=split)
+                family_side_cells[(fam, rule, tf)] = side_metrics
+
+    deltas = _deltas(families, stop_rules, timeframes, family_cells,
+                     baseline_cells, family_side_cells)
     artifact = {
         "schema": SCHEMA,
         "generated_utc": datetime.now(timezone.utc).isoformat(),
@@ -382,6 +532,12 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
             "floor_met": stageb.TARGET_FLOOR_ON and stageb.RR_FLOOR >= 1.5,
             "target_source": "stageb.apply_loop_target -> stageb.loop_target",
             "breakeven_note": BREAKEVEN_NOTE,
+            "breakeven_net_note": (
+                "breakeven_hit_rate_net = (1 + drag) / (1 + tp_r) with drag = "
+                "expectancy_r_gross - expectancy_r: the hit rate the cell must "
+                "reach to break even once costs are paid; the gross geometry "
+                "rate breakeven_hit_rate = 1/(1 + tp_r) is kept beside it"),
+            "thin_trades_threshold": THIN_TRADES_THRESHOLD,
             "cost_model": COST_MODEL_NAME,
             "cost_modeled": True,
         },
@@ -392,6 +548,7 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
             "the clamped stop but the raw value is recoverable from the bars"),
         "cells": cells,
         "bar_windows": bar_windows,
+        "direction_matched_note": DIRECTION_MATCHED_NOTE,
         "family_minus_baseline_deltas": deltas,
     }
     return artifact, _report_md(artifact, families, stop_rules, timeframes)
@@ -421,7 +578,19 @@ def _pooled_baseline(baseline_cells: dict, rule: str, tf: str) -> dict:
             "trades_per_month": long_m["trades_per_month"] + short_m["trades_per_month"]}
 
 
-def _deltas(families, stop_rules, timeframes, family_cells, baseline_cells) -> dict:
+def _deltas(families, stop_rules, timeframes, family_cells, baseline_cells,
+            family_side_cells=None) -> dict:
+    """Delta table.
+
+    Every family cell publishes BOTH comparisons:
+      * the POOLED baseline delta (kept from the previous card — nothing is
+        lost), and
+      * the DIRECTION-MATCHED delta: each side of the family against the
+        population cell of the SAME side (baseline-long / baseline-short),
+        with the long/short trade split, each side's hit rate and a Wilson
+        95% CI.
+    """
+    family_side_cells = family_side_cells or {}
     out = {}
     for tf in timeframes:
         for rule in stop_rules:
@@ -432,6 +601,54 @@ def _deltas(families, stop_rules, timeframes, family_cells, baseline_cells) -> d
                     if fm[field] is None or base[field] is None:
                         return None
                     return fm[field] - base[field]
+                sides = family_side_cells.get((fam, rule, tf), {})
+                matched = {}
+                for side in ("long", "short"):
+                    sm = sides.get(side)
+                    bm = baseline_cells[(rule, tf, side)]
+                    if sm is None:
+                        matched[side] = {
+                            "available": False,
+                            "reason": "no per-side cell was produced for this side",
+                            "baseline_cell": bm["cell"]}
+                        continue
+
+                    def _d(a, b):
+                        if a is None or b is None:
+                            return None
+                        return a - b
+
+                    matched[side] = {
+                        "available": True,
+                        "cell": sm["cell"],
+                        "published_as_cell": sm["n_trades"] > 0,
+                        "baseline_cell": bm["cell"],
+                        "n_trades": sm["n_trades"],
+                        "n_wins": sm.get("n_wins"),
+                        "hit_rate": sm["hit_rate"],
+                        "hit_rate_gross": sm.get("hit_rate_gross"),
+                        "wilson_ci_95": sm.get("wilson_ci_95"),
+                        "breakeven_hit_rate_net": sm.get("breakeven_hit_rate_net"),
+                        "too_thin": sm.get("too_thin"),
+                        "baseline_n_trades": bm["n_trades"],
+                        "baseline_hit_rate": bm["hit_rate"],
+                        "baseline_hit_rate_gross": bm.get("hit_rate_gross"),
+                        "d_hit_rate": _d(sm["hit_rate"], bm["hit_rate"]),
+                        "d_expectancy_r": _d(sm["expectancy_r"], bm["expectancy_r"]),
+                        "d_profit_factor": _d(sm["profit_factor"], bm["profit_factor"]),
+                        "d_trades_per_month": _d(sm["trades_per_month"],
+                                                bm["trades_per_month"]),
+                    }
+                    if sm["n_trades"] == 0:
+                        # a genuine one-sided family: the side has no trades,
+                        # so it has no hit rate to compare.  Recorded (not
+                        # hidden), and the run already refused if the split
+                        # itself was unavailable.
+                        matched[side]["available"] = False
+                        matched[side]["reason"] = (
+                            "the family emitted no trades on this side "
+                            "(one-sided family) — there is no hit rate to "
+                            "compare with the same-side baseline cell")
                 out[f"{fam}|{rule}|{tf}"] = {
                     "family_cell": fm["cell"],
                     "baseline_pooled": {
@@ -445,6 +662,16 @@ def _deltas(families, stop_rules, timeframes, family_cells, baseline_cells) -> d
                     "d_expectancy_r": d("expectancy_r"),
                     "d_profit_factor": d("profit_factor"),
                     "d_trades_per_month": d("trades_per_month"),
+                    # -- direction-matched block (AC1) --
+                    "direction_matched": matched,
+                    "long_short_split": {
+                        "long": sides.get("long", {}).get("n_trades", 0),
+                        "short": sides.get("short", {}).get("n_trades", 0),
+                    },
+                    "hit_rate_gross": fm.get("hit_rate_gross"),
+                    "wilson_ci_95": fm.get("wilson_ci_95"),
+                    "breakeven_hit_rate_net": fm.get("breakeven_hit_rate_net"),
+                    "too_thin": fm.get("too_thin"),
                 }
     return out
 
@@ -480,19 +707,30 @@ def _report_md(artifact: dict, families, stop_rules, timeframes) -> str:
                       f"{bw['months_covered']:.2f} months covered.",
                       ""]
             keys = [c for c in artifact["cells"] if c.endswith(f"|{rule}|{tf}")]
-            lines += ["| cell | n | hit rate | BE hit rate | exp R gross | exp R net | "
-                      "PF gross | PF net | time-stop | trades/mo | verdict |",
-                      "|---|---|---|---|---|---|---|---|---|---|---|"]
+            lines += ["| cell | n | hit rate net | hit rate gross | BE hit rate gross | "
+                      "BE hit rate net | exp R gross | exp R net | "
+                      "PF gross | PF net | Wilson 95% CI (hit rate net) | "
+                      "time-stop share gross | trades/mo net | verdict | readability |",
+                      "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
             for k in keys:
                 c = artifact["cells"][k]
                 fmt = lambda v: ("—" if v is None else f"{v:.4f}")
+                ci = c.get("wilson_ci_95")
+                ci_txt = ("—" if not ci else
+                          f"[{ci['lo']:.4f}, {ci['hi']:.4f}]")
+                thin = ("too thin to read (n < "
+                        f"{artifact.get('thin_trades_threshold', THIN_TRADES_THRESHOLD)})"
+                        if c.get("too_thin") else "ok")
                 lines.append(
                     f"| {k} | {c['n_trades']} | {fmt(c['hit_rate'])} | "
+                    f"{fmt(c.get('hit_rate_gross'))} | "
                     f"{fmt(c['breakeven_hit_rate'])} | "
+                    f"{fmt(c.get('breakeven_hit_rate_net'))} | "
                     f"{fmt(c['expectancy_r_gross'])} | {fmt(c['expectancy_r'])} | "
                     f"{fmt(c['profit_factor_gross'])} | {fmt(c['profit_factor'])} | "
+                    f"{ci_txt} | "
                     f"{fmt(c['time_stop_share'])} | "
-                    f"{fmt(c['trades_per_month'])} | {c['verdict']} |")
+                    f"{fmt(c['trades_per_month'])} | {c['verdict']} | {thin} |")
             lines += ["", "Family minus pooled baseline:",
                       ""]
             dkeys = [k for k in artifact["family_minus_baseline_deltas"]
@@ -506,6 +744,43 @@ def _report_md(artifact: dict, families, stop_rules, timeframes) -> str:
                     f"| {k} | {d['d_n_trades']:+d} | {fmt(d['d_hit_rate'])} | "
                     f"{fmt(d['d_expectancy_r'])} | {fmt(d['d_profit_factor'])} | "
                     f"{fmt(d['d_trades_per_month'])} |")
+            lines += ["",
+                      "Family minus DIRECTION-MATCHED (same-side) baseline:",
+                      "",
+                      "Each family side is compared with the population cell of "
+                      "the SAME side (baseline-long / baseline-short); the "
+                      "pooled delta above is kept for continuity.",
+                      ""]
+            lines += ["| family | side | n | hit rate net | hit rate gross | "
+                      "Wilson 95% CI (hit rate net) | BE hit rate net | "
+                      "d hit rate net (same-side) | d expectancy R net (same-side) | "
+                      "baseline cell | readability |",
+                      "|---|---|---|---|---|---|---|---|---|---|---|"]
+            for k in dkeys:
+                d = artifact["family_minus_baseline_deltas"][k]
+                for side in ("long", "short"):
+                    m = d.get("direction_matched", {}).get(side, {})
+                    if not m.get("available"):
+                        lines.append(
+                            f"| {k} | {side} | — | — | — | — | — | — | — | "
+                            f"{m.get('baseline_cell', '—')} | "
+                            f"no per-side split ({m.get('reason', 'unavailable')}) |")
+                        continue
+                    fmt = lambda v: ("—" if v is None else f"{v:.4f}")
+                    sfmt = lambda v: ("—" if v is None else f"{v:+.4f}")
+                    ci = m.get("wilson_ci_95")
+                    ci_txt = ("—" if not ci else
+                              f"[{ci['lo']:.4f}, {ci['hi']:.4f}]")
+                    thin = ("too thin to read (n < "
+                            f"{artifact.get('thin_trades_threshold', THIN_TRADES_THRESHOLD)})"
+                            if m.get("too_thin") else "ok")
+                    lines.append(
+                        f"| {k} | {side} | {m['n_trades']} | {fmt(m['hit_rate'])} | "
+                        f"{fmt(m.get('hit_rate_gross'))} | {ci_txt} | "
+                        f"{fmt(m.get('breakeven_hit_rate_net'))} | "
+                        f"{sfmt(m.get('d_hit_rate'))} | "
+                        f"{sfmt(m.get('d_expectancy_r'))} | "
+                        f"{m.get('baseline_cell', '—')} | {thin} |")
             lines.append("")
     return "\n".join(lines)
 
