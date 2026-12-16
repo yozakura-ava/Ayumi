@@ -532,6 +532,52 @@ def compare(baseline: dict[str, Any], v2_cell: dict[str, Any]) -> dict[str, Any]
     return {"recorded": baseline, "v2": got, "match": exact, "deltas": deltas}
 
 
+class AnchorWindowGuardError(RuntimeError):
+    """Card 5f62d261 design (b): the imported stageb module's WINDOWS do
+    not equal the manifest's anchor windows (IS and OOS, both bounds).
+    Fail-closed BEFORE any bar is replayed — never fall back to module
+    defaults."""
+
+
+def assert_stageb_windows_match_anchors(stageb: Any,
+                                        anchors: dict[str, tuple[str, str, int]]
+                                        ) -> None:
+    """Card 5f62d261 design (b) — the fail-closed window guard.
+
+    WINDOWS binds at stageb import; the env pin in
+    ``pin_windows_from_anchors`` is a silent no-op when the module was
+    already imported (e.g. by any pre-gate code path), which is exactly
+    how the 2026-12-16T1241Z run replayed the four OOS anchor cells over
+    the ACTIVE HOLDOUT. This guard refuses, with a named error listing
+    both windows' both bounds, unless the imported module's effective
+    WINDOWS equal the manifest anchor windows. Call it BEFORE any bar is
+    replayed."""
+    expected: dict[str, tuple[str, str]] = {}
+    for window in ("IS", "OOS"):
+        if window not in anchors:
+            raise AnchorWindowGuardError(
+                f"no recorded anchor for window {window} — refusing to "
+                "replay (card 5f62d261 window guard)")
+        expected[window] = (str(anchors[window][0]), str(anchors[window][1]))
+    actual: dict[str, tuple[str, str]] = {}
+    for window in ("IS", "OOS"):
+        bounds = stageb.WINDOWS.get(window)
+        if not (isinstance(bounds, tuple) and len(bounds) == 2):
+            raise AnchorWindowGuardError(
+                f"stageb WINDOWS has no well-formed bounds for {window}: "
+                f"{bounds!r} — refusing to replay (card 5f62d261 window "
+                "guard)")
+        actual[window] = (str(bounds[0]), str(bounds[1]))
+    if actual != expected:
+        raise AnchorWindowGuardError(
+            "stageb WINDOWS do not match the manifest anchor windows — "
+            "refusing to replay a single bar (card 5f62d261 design (b); "
+            "WINDOWS binds at import, so the env pin after any earlier "
+            "import is a no-op): "
+            f"IS expected={expected['IS']} actual={actual['IS']}; "
+            f"OOS expected={expected['OOS']} actual={actual['OOS']}")
+
+
 def run(out_dir: Path, live_db: str | None = None, market_factory: Any = None,
         anchor_manifest_path: Path | None = None) -> dict:
     from rsi_v2.b0_gate import ANCHOR_CELL_IDS
@@ -565,6 +611,10 @@ def run(out_dir: Path, live_db: str | None = None, market_factory: Any = None,
     # 2. pin + import + one market source
     emission.pin_windows_from_anchors(anchors)
     stageb = emission.get_stageb()
+    # Fail-closed window guard (card 5f62d261 design (b)): refuse BEFORE
+    # any bar is replayed unless the imported module's WINDOWS equal the
+    # manifest anchor windows. No fallback to module defaults.
+    assert_stageb_windows_match_anchors(stageb, anchors)
     market = (market_factory() if market_factory is not None
               else stageb.MarketBars(live_db=live_db or None))
     stageb.init_market_source(market)
