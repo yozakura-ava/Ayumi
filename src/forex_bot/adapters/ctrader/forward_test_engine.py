@@ -2883,9 +2883,37 @@ class ForwardTestEngine:
             risk_dist = abs(entry - float(sl))
             if risk_dist <= 0:
                 return (False, "sl_missing", None, 0)  # E3: geometry
+            # Card 75ed54f7: take_profit_1 must EXIST on the signal-like
+            # namespace. The periodic read-opt sweep used to build one
+            # WITHOUT the field, and this direct dereference raised
+            # AttributeError — which the generic except below swallowed
+            # into a "gate_error" DEFERRED, so the defect ran silently
+            # for hours. A MISSING field is now its own loud, specific
+            # DEFERRED (never a GRANTED); a field that is present but
+            # None keeps the far_tp_r fallback (rehydrate semantics
+            # unchanged).
+            if not hasattr(signal, "take_profit_1"):
+                logger.warning(
+                    "ladder gate: position %s has NO take_profit_1 on the "
+                    "signal-like namespace — fail-closed DEFERRED "
+                    "(missing take_profit_1)",
+                    position_id,
+                )
+                return (False, "take_profit_1_missing", None, 0)
+            tp1_raw = getattr(signal, "take_profit_1", None)
+            try:
+                tp1 = float(tp1_raw) if tp1_raw is not None else None
+            except (TypeError, ValueError):
+                logger.warning(
+                    "ladder gate: position %s has an unreadable "
+                    "take_profit_1 (%r) — fail-closed DEFERRED "
+                    "(invalid take_profit_1)",
+                    position_id, tp1_raw,
+                )
+                return (False, "take_profit_1_invalid", None, 0)
             target_r = (
-                abs(float(signal.take_profit_1) - entry) / risk_dist
-                if signal.take_profit_1 is not None
+                abs(tp1 - entry) / risk_dist
+                if tp1 is not None
                 else controller.config.far_tp_r
             )
             far_tp = price_at_r(entry, risk_dist, side, target_r)
@@ -3031,13 +3059,25 @@ class ForwardTestEngine:
                         "E2 recheck promotes after two clean reads)",
                         pid_int, reason, far_tp, wire_tp,
                     )
+                # Card 75ed54f7: attribute-safe target_r derivation — the
+                # signal-like namespace may lack take_profit_1 (the
+                # read-opt sweep used to build one without it), so read it
+                # defensively: a missing/unreadable field degrades to
+                # None (the ladder default), never raises.
+                tp1_raw = getattr(signal, "take_profit_1", None)
+                try:
+                    target_r = (
+                        abs(float(tp1_raw) - entry) / risk_dist
+                        if tp1_raw is not None else None
+                    )
+                except (TypeError, ValueError):
+                    target_r = None
                 controller.register(
                     str(pid_int), entry, risk_dist, side, volume,
                     symbol=getattr(signal, "symbol", None),
                     ladder_managed=ladder_managed,
                     gate_e2_clean_reads=gate_reads,
-                    target_r=(abs(float(signal.take_profit_1) - entry) / risk_dist
-                              if signal.take_profit_1 is not None else None),
+                    target_r=target_r,
                 )
                 # A fill event is not guaranteed for rehydrated/late-fill
                 # positions.  Seed the broker adapter's reconcile identity so
@@ -3271,6 +3311,13 @@ class ForwardTestEngine:
                 direction=direction,
                 volume=volume,
                 symbol=symbol,
+                # Card 75ed54f7: the read-opt namespace must carry
+                # take_profit_1 exactly like the rehydrate branch does.
+                # The row's broker TP is already read as gate_snapshot_tp
+                # below; carry the same value here so the field ALWAYS
+                # EXISTS (None when the row has no TP) and the gate's
+                # target_r derivation matches the rehydrate branch.
+                take_profit_1=row.get("take_profit"),
             )
             try:
                 self._register_ladder_position_live(
