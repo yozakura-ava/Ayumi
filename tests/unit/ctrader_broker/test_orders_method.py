@@ -51,6 +51,16 @@ from ctrader_broker.errors import (
 )
 from ctrader_broker.service import build_multi_account_dispatcher
 from ctrader_broker.session_owner import BrokerSessionOwner
+from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+    ProtoOAReconcileReq,
+    ProtoOAReconcileRes,
+    ProtoOATraderRes,
+)
+from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
+    ProtoOAOrder,
+    ProtoOATradeData,
+    ProtoOATrader,
+)
 
 from tests.fixtures.synthetic_ids import SYNTHETIC_ACCOUNT_A, SYNTHETIC_ACCOUNT_B  # noqa: F401 (synthetic namespace, card 62fd6b7c)
 
@@ -131,56 +141,75 @@ def drive(owner: BrokerSessionOwner, seconds: float) -> None:
         time.sleep(0.01)
 
 
-def _limit_order(order_id: int, *, created_ms: int) -> SimpleNamespace:
-    """Duck-typed ProtoOAOrder: a resting LIMIT BUY with SL/TP and comment."""
-    return SimpleNamespace(
-        orderId=order_id,
-        positionId=0,
-        tradeData=SimpleNamespace(symbolId=3, volume=100_000, tradeSide=1),
-        orderType=2,  # ORDER_TYPE_LIMIT
-        limitPrice=1.0850,
-        stopPrice=0,
-        stopLoss=1.0800,
-        takeProfit=1.0990,
-        creationTimestamp=created_ms,
-        orderStatus=2,  # ORDER_STATUS_ACCEPTED
-        comment="stale-order probe",
+def _pb_trade_data(*, symbol_id: int = 3, volume: int = 100_000, side: int = 1,
+                   open_ms: int = 0, comment: str | None = None) -> ProtoOATradeData:
+    """REAL generated tradeData (P2): comment/openTimestamp live HERE."""
+    td = ProtoOATradeData()
+    td.symbolId = symbol_id
+    td.volume = volume
+    td.tradeSide = side
+    if open_ms:
+        td.openTimestamp = open_ms
+    if comment:
+        td.comment = comment
+    return td
+
+
+def _pb_limit_order(order_id: int, *, created_ms: int) -> ProtoOAOrder:
+    """REAL ProtoOAOrder (P2): a resting LIMIT BUY with SL/TP and comment."""
+    o = ProtoOAOrder()
+    o.orderId = order_id
+    o.orderType = 2  # ORDER_TYPE_LIMIT
+    o.orderStatus = 2  # ORDER_STATUS_ACCEPTED
+    o.limitPrice = 1.0850
+    o.stopLoss = 1.0800
+    o.takeProfit = 1.0990
+    o.tradeData.CopyFrom(_pb_trade_data(open_ms=created_ms, comment="stale-order probe"))
+    return o
+
+
+def _pb_stop_order(order_id: int, *, created_ms: int) -> ProtoOAOrder:
+    """REAL ProtoOAOrder (P2): a resting STOP SELL, no SL/TP, no comment."""
+    o = ProtoOAOrder()
+    o.orderId = order_id
+    o.orderType = 3  # ORDER_TYPE_STOP
+    o.orderStatus = 2
+    o.stopPrice = 1.0700
+    o.tradeData.CopyFrom(
+        _pb_trade_data(volume=50_000, side=2, open_ms=created_ms)
     )
+    return o
 
 
-def _stop_order(order_id: int, *, created_ms: int) -> SimpleNamespace:
-    """Duck-typed ProtoOAOrder: a resting STOP SELL, no SL/TP, no comment."""
-    return SimpleNamespace(
-        orderId=order_id,
-        positionId=0,
-        tradeData=SimpleNamespace(symbolId=3, volume=50_000, tradeSide=2),
-        orderType=3,  # ORDER_TYPE_STOP
-        limitPrice=0,
-        stopPrice=1.0700,
-        stopLoss=0,
-        takeProfit=0,
-        creationTimestamp=created_ms,
-        orderStatus=2,
-        comment="",
-    )
+def _reconcile_reply(orders) -> ProtoOAReconcileRes:
+    """A REAL ProtoOAReconcileRes (payloadType 2125) carrying ``orders``."""
+    res = ProtoOAReconcileRes()
+    res.payloadType = 2125
+    res.ctidTraderAccountId = ACCT_SLOT_A
+    for o in orders:
+        res.order.append(o)
+    return res
 
 
-class _FakeTraderClient:
-    """Fake cTrader client: records every sent message, answers canned data.
+class _FakeReconcileClient:
+    """Fake cTrader client: records every sent message, answers ONE canned
+    reply object. The default reply is a REAL generated ProtoOAReconcileRes;
+    wire-shape tests pass REAL ProtoOATraderRes / shapeless replies instead.
 
-    ``sent`` is the read-only-wire evidence: exactly ONE ProtoOATraderReq,
+    ``sent`` is the read-only-wire evidence: exactly ONE ProtoOAReconcileReq,
     never a new-order/amend request.
     """
 
-    def __init__(self, trader: SimpleNamespace | None) -> None:
-        self.trader = trader
+    def __init__(self, orders=None, reply=None, *, timeout: bool = False) -> None:
+        self.reply = reply if reply is not None else _reconcile_reply(orders or [])
+        self.timeout = timeout
         self.sent: list[object] = []
 
     def send(self, message, client_msg_id=None, timeout=None):
         self.sent.append(message)
-        if self.trader is None:
+        if self.timeout:
             return None  # timeout semantics
-        return SimpleNamespace(trader=self.trader)
+        return self.reply
 
 
 # ── AC1 + AC7: two pending orders → two rows, right names and times ────────
@@ -188,21 +217,18 @@ class _FakeTraderClient:
 
 def test_two_pending_orders_parse_to_two_rows() -> None:
     created = datetime(2026, 12, 10, 9, 30, 0, tzinfo=timezone.utc)
-    client = _FakeTraderClient(
-        SimpleNamespace(
-            balance=1_000_000, moneyDigits=2,
-            order=[_limit_order(5001, created_ms=int(created.timestamp() * 1000)),
-                   _stop_order(5002, created_ms=int(created.timestamp() * 1000) + 90_000)],
-        )
-    )
+    client = _FakeReconcileClient([
+        _pb_limit_order(5001, created_ms=int(created.timestamp() * 1000)),
+        _pb_stop_order(5002, created_ms=int(created.timestamp() * 1000) + 90_000),
+    ])
     catalog = {3: ("EURUSD", 100_000)}
     rows = get_pending_orders(client, ACCT_SLOT_A, timeout=1.0, symbol_catalog=catalog)
 
-    # Read-only wire (AC3): exactly one trader query request, nothing else.
+    # P1 read-only wire: exactly ONE reconcile request — the same request
+    # class get_open_positions sends — and nothing else.
     assert len(client.sent) == 1
-    assert getattr(client.sent[0], "ctidTraderAccountId", None) == ACCT_SLOT_A
-    assert all("NewOrder" not in type(m).__name__ and "Amend" not in type(m).__name__
-               for m in client.sent)
+    assert isinstance(client.sent[0], ProtoOAReconcileReq)
+    assert client.sent[0].ctidTraderAccountId == ACCT_SLOT_A
 
     assert len(rows) == 2
     limit_row, stop_row = rows
@@ -230,10 +256,26 @@ def test_two_pending_orders_parse_to_two_rows() -> None:
     assert stop_row.creation_time == created + timedelta(seconds=90)
 
 
+def test_row_comment_and_creation_time_come_from_trade_data() -> None:
+    """P4 (guard G7): comment and creation_time are read off tradeData —
+    the generated ProtoOAOrder itself carries neither field."""
+    created = datetime(2026, 12, 10, 9, 30, 0, tzinfo=timezone.utc)
+    o = _pb_limit_order(5010, created_ms=int(created.timestamp() * 1000))
+    # The broker's own generated classes prove the fields don't exist
+    # at order level — a parser reading them there can only fabricate.
+    assert not hasattr(o, "comment")
+    assert not hasattr(o, "creationTimestamp")
+
+    client = _FakeReconcileClient([o])
+    rows = get_pending_orders(client, ACCT_SLOT_A, timeout=1.0,
+                              symbol_catalog={3: ("EURUSD", 100_000)})
+    assert len(rows) == 1
+    assert rows[0].comment == "stale-order probe"  # o.tradeData.comment
+    assert rows[0].creation_time == created        # o.tradeData.openTimestamp
+
+
 def test_unresolved_symbol_carries_raw_id_never_a_guessed_name() -> None:
-    client = _FakeTraderClient(
-        SimpleNamespace(balance=1, moneyDigits=2, order=[_limit_order(7, created_ms=1_000)])
-    )
+    client = _FakeReconcileClient([_pb_limit_order(7, created_ms=1_000)])
     rows = get_pending_orders(client, ACCT_SLOT_A, timeout=1.0, symbol_catalog=None)
     assert len(rows) == 1
     # Rule 31: not in the map → raw id placeholder, never a guessed name.
@@ -241,26 +283,49 @@ def test_unresolved_symbol_carries_raw_id_never_a_guessed_name() -> None:
 
 
 def test_response_with_no_orders_is_an_honest_empty_list() -> None:
-    client = _FakeTraderClient(SimpleNamespace(balance=1, moneyDigits=2, order=[]))
+    # [] means exactly one thing: a REAL reconcile reply carrying zero orders.
+    client = _FakeReconcileClient([])
     rows = get_pending_orders(client, ACCT_SLOT_A, timeout=1.0)
     assert rows == []
 
 
 def test_timeout_raises_never_returns_empty_list() -> None:
-    client = _FakeTraderClient(trader=None)  # send → None (timeout)
+    client = _FakeReconcileClient(timeout=True)  # send → None (timeout)
     with pytest.raises(OrdersQueryError, match="timed out"):
         get_pending_orders(client, ACCT_SLOT_A, timeout=0.5)
 
 
-def test_malformed_response_raises_never_returns_empty_list() -> None:
-    """A response without the trader envelope is UNKNOWN, never []."""
-    class _EnvelopeOnlyClient(_FakeTraderClient):
-        def send(self, message, client_msg_id=None, timeout=None):
-            self.sent.append(message)
-            return SimpleNamespace()  # no .trader → malformed
+def test_trader_reply_is_never_a_source_of_orders() -> None:
+    """P5 (guard G5, Rin r1 blocker regression): a REAL generated
+    ProtoOATraderRes — the balance reply, whose ProtoOATrader carries no
+    order field — raises on the orders path; it is never read for orders
+    and never turned into []."""
+    res = ProtoOATraderRes()
+    res.payloadType = 2122
+    res.ctidTraderAccountId = ACCT_SLOT_A
+    res.trader.CopyFrom(ProtoOATrader())
+    res.trader.balance = 1_000_000
+    res.trader.moneyDigits = 2
+    client = _FakeReconcileClient(reply=res)
+    with pytest.raises(OrdersQueryError, match="ProtoOAReconcileRes"):
+        get_pending_orders(client, ACCT_SLOT_A, timeout=0.5)
 
-    client = _EnvelopeOnlyClient(trader=None)
-    with pytest.raises(OrdersQueryError, match="missing 'trader' field"):
+
+def test_shapeless_order_raises_never_a_default_row() -> None:
+    """P3 (guard G6): a REAL reconcile reply whose order entry has nothing
+    on it raises — no row is ever built from defaults."""
+    res = _reconcile_reply([])
+    res.order.add()  # a real ProtoOAOrder with every field unset
+    client = _FakeReconcileClient(reply=res)
+    with pytest.raises(OrdersQueryError, match="shapeless"):
+        get_pending_orders(client, ACCT_SLOT_A, timeout=1.0,
+                           symbol_catalog={3: ("EURUSD", 100_000)})
+
+
+def test_unexpected_reply_shape_raises_never_returns_empty_list() -> None:
+    """A reply that is not a reconcile reply at all is UNKNOWN, never []."""
+    client = _FakeReconcileClient(reply=SimpleNamespace())  # no payloadType field
+    with pytest.raises(OrdersQueryError, match="expected ProtoOAReconcileRes"):
         get_pending_orders(client, ACCT_SLOT_A, timeout=0.5)
 
 
@@ -354,8 +419,8 @@ def test_dispatch_orders_passes_timeout_to_orders_fn(tmp_path) -> None:
     assert captured["timeout"] == 8.0
 
 
-def test_default_orders_fn_is_the_adapter_trader_query(tmp_path, monkeypatch) -> None:
-    """Unwired seam → the module-default get_pending_orders (balance-path posture)."""
+def test_default_orders_fn_is_the_adapter_reconcile_read(tmp_path, monkeypatch) -> None:
+    """Unwired seam → the module-default get_pending_orders (reconcile-path posture)."""
     called: dict = {}
 
     def fake_get_pending_orders(session, account_id, timeout=8.0):

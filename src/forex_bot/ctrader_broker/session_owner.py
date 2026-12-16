@@ -681,13 +681,15 @@ class BrokerSessionOwner:
         }
 
     def orders_snapshot(self, *, timeout: float | None = None) -> dict:
-        """Live pending orders via the adapter trader-query path (a87d5bc6).
+        """Live pending orders via the adapter reconcile path (a87d5bc6 r3).
 
-        Calls ``get_pending_orders`` (``ProtoOATraderReq`` →
-        ``ProtoOATraderRes`` — the same round trip the balance query
-        uses) on THE owned session through the injected ``orders_fn``
-        seam. READ-ONLY: one trader query request; no order or amend
-        request can be built on this path.
+        Calls ``get_pending_orders`` (``ProtoOAReconcileReq`` →
+        ``ProtoOAReconcileRes`` — the same round trip the positions read
+        uses; the reply's ``order`` list is the only wire source of
+        resting orders) on THE owned session through the injected
+        ``orders_fn`` seam. READ-ONLY: one reconcile request and the
+        symbol-name catalog reads; no order or amend request can be
+        built on this path.
 
         Fail-closed: a non-operational session raises
         :class:`BrokerNotConnectedError` — never a stale list, never an

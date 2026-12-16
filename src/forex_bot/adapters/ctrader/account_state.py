@@ -7,6 +7,8 @@ state from the cTrader Open API:
 * :func:`get_open_positions` — query open positions (``ProtoOAReconcileReq``)
 * :func:`subscribe_balance_updates` — register a callback for streaming
   balance updates (``ProtoOATraderUpdatedEvent``)
+* :func:`get_pending_orders` — query pending orders (``ProtoOAReconcileReq``,
+  card a87d5bc6 round 3)
 
 The module is **pure functions + dataclasses** — it instantiates nothing
 on import. The caller passes a ``client`` object that exposes the
@@ -216,9 +218,12 @@ class Position:
 class PendingOrder:
     """A pending (resting) order reported by cTrader.
 
-    Card a87d5bc6: read from the ``ProtoOATraderRes`` order list (the
-    same round trip :func:`get_balance` uses). Fields the wire does not
-    carry stay ``None`` — never fabricated.
+    Card a87d5bc6 (round 3): read from the ``ProtoOAReconcileRes`` order
+    list — the ONLY reply the wire carries orders on (``ProtoOATrader``
+    has no order field). ``comment``, ``symbol``, ``side`` and
+    ``volume`` come from ``tradeData``; ``creation_time`` from
+    ``tradeData.openTimestamp``. Fields the wire does not carry stay
+    ``None`` — never fabricated.
     """
 
     order_id: str
@@ -433,27 +438,32 @@ def get_pending_orders(
     lot_size_lookup: Callable[[int], int] | None = None,
     symbol_id_map: dict[int, tuple[str, int]] | None = None,
 ) -> list[PendingOrder]:
-    """Query the account's pending orders via ``ProtoOATraderReq``.
+    """Query the account's pending orders via ``ProtoOAReconcileReq``.
 
-    Card a87d5bc6: the SAME ``ProtoOATraderReq`` → ``ProtoOATraderRes``
-    round trip :func:`get_balance` uses — the response's ``order`` list
-    carries the resting orders. READ-ONLY on the wire: this function
-    builds and sends exactly ONE trader query request and never an
-    order/amend request.
+    Card a87d5bc6 round 3: the SAME ``ProtoOAReconcileReq`` →
+    ``ProtoOAReconcileRes`` round trip :func:`get_open_positions` uses
+    — the reply's ``order`` list is the only wire source of resting
+    orders (``ProtoOATrader`` carries no order field). READ-ONLY on
+    the wire: this builds and sends exactly ONE reconcile request (plus
+    the symbol-name catalog reads :func:`get_open_positions` also
+    makes, never a write) and never an order/amend request.
 
     Returns a list of :class:`PendingOrder`. An EMPTY list means the
-    response explicitly carried no orders. A timeout or parse failure
-    raises :class:`OrdersQueryError` — never an empty list in place of
-    an unknown one (fail-closed, rule 31).
+    reconcile response explicitly carried zero orders — and nothing
+    else. A timeout, a reply that is not a reconcile reply, or a
+    reconcile reply whose required content is absent or of an
+    unexpected shape raises :class:`OrdersQueryError` — never an empty
+    list in place of an unknown one, and never a row built from
+    defaults (fail-closed, rule 31).
     """
     from ctrader_open_api.messages.OpenApiMessages_pb2 import (
-        ProtoOATraderReq,
+        ProtoOAReconcileReq,
     )
 
-    req = ProtoOATraderReq()
+    req = ProtoOAReconcileReq()
     req.ctidTraderAccountId = ctid_trader_account_id
 
-    response = _safe_send(client, req, prefix="trader_query", timeout=timeout)
+    response = _safe_send(client, req, prefix="reconcile", timeout=timeout)
     if response is None:
         logger.warning(
             "get_pending_orders: no response from cTrader (timeout=%.1fs) account=%d",
@@ -461,47 +471,38 @@ def get_pending_orders(
             ctid_trader_account_id,
         )
         raise OrdersQueryError(
-            f"get_pending_orders: cTrader trader query timed out after "
+            f"get_pending_orders: cTrader reconcile timed out after "
             f"{timeout:.1f}s (account={ctid_trader_account_id})"
         )
 
-    return _parse_trader_orders_response(
-        response,
-        ctid_trader_account_id=ctid_trader_account_id,
-        symbol_catalog=symbol_catalog,
-        lot_size_lookup=lot_size_lookup,
-        symbol_id_map=symbol_id_map,
-    )
+    # Validate the wire shape BEFORE anything is read off the reply.
+    _validate_orders_reconcile_response(response)
 
+    payload = _orders_payload(response)
 
-def _parse_trader_orders_response(
-    response: Any,
-    *,
-    ctid_trader_account_id: int,
-    symbol_catalog: dict[int, tuple[str, int]] | None = None,
-    lot_size_lookup: Callable[[int], int] | None = None,
-    symbol_id_map: dict[int, tuple[str, int]] | None = None,
-) -> list[PendingOrder]:
-    """Extract the pending-order list from a ``ProtoOATraderRes``.
-
-    Tolerates duck-typed mock objects so tests don't need real protobuf.
-    A missing ``trader`` envelope is a protocol error (UNKNOWN); a
-    present trader with no order entries is an honest ``[]``.
-    """
-    payload = response
-    if hasattr(payload, "DESCRIPTOR") and not hasattr(payload, "trader"):
+    # Same per-symbol catalog read the positions read performs (card
+    # d6f9384d): symbol names and lot sizes need the SymbolsList
+    # authority; a caller may pass the already-warm catalog. Best-effort
+    # — an unresolved catalog degrades to raw-id placeholders and
+    # unproven lot sizes, never a failure of the orders read.
+    if symbol_catalog is None:
         try:
-            from ctrader_open_api.protobuf import Protobuf
+            symbol_catalog = _fetch_symbol_catalog(
+                client,
+                ctid_trader_account_id,
+                timeout=timeout,
+                extra_ids=_extract_order_symbol_ids(payload, Protobuf=None),
+            )
+        except Exception as exc:
+            logger.warning(
+                "get_pending_orders: symbol catalog unresolved (account=%d): %s "
+                "— falling back to raw-id placeholders and unproven lot sizes",
+                ctid_trader_account_id,
+                exc,
+            )
+            symbol_catalog = None
 
-            payload = Protobuf.extract(response)
-        except Exception:  # noqa: S110 — best-effort unwrap; unknown shape propagates below
-            pass
-
-    trader = getattr(payload, "trader", None)
-    if trader is None:
-        raise OrdersQueryError("ProtoOATraderRes missing 'trader' field")
-
-    raw_orders = getattr(trader, "order", None) or []
+    raw_orders = _required_order_list(payload)
     return [
         _parse_one_order(
             raw,
@@ -514,6 +515,71 @@ def _parse_trader_orders_response(
     ]
 
 
+def _orders_payload(response: Any) -> Any:
+    """Unwrap a protobuf envelope (best-effort) — never a source of defaults."""
+    if hasattr(response, "DESCRIPTOR") and not hasattr(response, "order"):
+        try:
+            from ctrader_open_api.protobuf import Protobuf
+
+            return Protobuf.extract(response)
+        except Exception:
+            return response
+    return response
+
+
+def _validate_orders_reconcile_response(response: Any) -> None:
+    """Reject every reply that is not the broker's reconcile response.
+
+    Card a87d5bc6 round 3 (Rin r1 blocker): a ``ProtoOATraderRes`` —
+    or any other reply — is NEVER a source of orders. ``[]`` means
+    exactly one thing: a reconcile reply carrying zero orders.
+    """
+    payload_type = getattr(response, "payloadType", None)
+    if payload_type != _RECONCILE_RES_PAYLOAD_TYPE:
+        raise OrdersQueryError(
+            "get_pending_orders: expected ProtoOAReconcileRes "
+            f"(payloadType={_RECONCILE_RES_PAYLOAD_TYPE}), received "
+            f"{type(response).__name__} (payloadType={payload_type!r}) — "
+            "the trader/balance reply carries no orders"
+        )
+
+
+def _required_order_list(payload: Any) -> Any:
+    """Return the reconcile reply's ``order`` list, fail-closed.
+
+    Absent or non-list content is a shape violation — raised, never
+    defaulted to an empty list (P3: no row is ever built from defaults).
+    """
+    if not hasattr(payload, "order"):
+        raise OrdersQueryError(
+            "get_pending_orders: reconcile reply missing 'order' field"
+        )
+    raw_orders = payload.order
+    try:
+        iter(raw_orders)
+    except (TypeError, ValueError) as exc:
+        raise OrdersQueryError(
+            "get_pending_orders: reconcile reply 'order' field is not a list "
+            f"({type(raw_orders).__name__})"
+        ) from None
+    return raw_orders
+
+
+def _extract_order_symbol_ids(payload: Any, *, Protobuf: Any) -> list[int]:
+    """Collect symbolIds from a reconcile reply's ``order`` list.
+
+    Best-effort twin of :func:`_extract_position_symbol_ids` for the
+    orders read; wire/parse trouble here must never degrade the read.
+    """
+    ids: list[int] = []
+    for raw in getattr(payload, "order", None) or []:
+        try:
+            ids.append(int(getattr(getattr(raw, "tradeData"), "symbolId")))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return ids
+
+
 def _parse_one_order(
     raw: Any,
     *,
@@ -522,9 +588,41 @@ def _parse_one_order(
     lot_size_lookup: Callable[[int], int] | None = None,
     symbol_id_map: dict[int, tuple[str, int]] | None = None,
 ) -> PendingOrder:
-    """Convert one ``ProtoOAOrder`` to a :class:`PendingOrder` (a87d5bc6)."""
+    """Convert one ``ProtoOAOrder`` to a :class:`PendingOrder` (a87d5bc6 r3).
+
+    Fail-closed on shape (P3): an order missing ``tradeData``, its
+    ``orderId``, its ``tradeData.symbolId``, or carrying a tradeSide
+    the wire does not define raises :class:`OrdersQueryError` — no row
+    is ever built from defaults. ``comment``, ``symbol``, ``side`` and
+    ``volume`` come from ``tradeData``; ``creation_time`` from
+    ``tradeData.openTimestamp`` (P4). Fields the wire does not carry
+    for that order become ``None`` — never substituted.
+    """
+    raw_order_id = getattr(raw, "orderId", None)
+    if raw_order_id is None or int(raw_order_id or 0) <= 0:
+        raise OrdersQueryError(
+            "get_pending_orders: order missing/zero 'orderId' — shapeless"
+        )
+
     td = getattr(raw, "tradeData", None)
-    raw_symbol_id = getattr(td, "symbolId", None) if td is not None else None
+    has_td = True
+    if td is None:
+        has_td = False
+    elif hasattr(raw, "HasField"):
+        try:
+            has_td = raw.HasField("tradeData")
+        except (ValueError, TypeError):
+            has_td = td is not None
+    if not has_td:
+        raise OrdersQueryError(
+            "get_pending_orders: order missing 'tradeData' — shapeless"
+        )
+
+    raw_symbol_id = getattr(td, "symbolId", None)
+    if raw_symbol_id is None or int(raw_symbol_id or 0) <= 0:
+        raise OrdersQueryError(
+            "get_pending_orders: order tradeData missing 'symbolId' — shapeless"
+        )
 
     # Symbol name: proven catalog entry first, then the OPTIONAL config
     # symbol_id_map; otherwise the raw-id placeholder — never a guessed
@@ -544,20 +642,16 @@ def _parse_one_order(
     if symbol_name is None:
         symbol_name = _symbol_id_to_name(raw_symbol_id, account_id=ctid_trader_account_id)
 
-    side_value = getattr(td, "tradeSide", None) if td is not None else None
-    side: str | None
-    if side_value == _TRADE_SIDE_BUY:
-        side = "BUY"
-    elif side_value == _TRADE_SIDE_SELL:
-        side = "SELL"
-    else:
-        logger.warning(
-            "TraderRes orders: unknown tradeSide=%r for orderId=%s (account=%d)",
-            side_value,
-            getattr(raw, "orderId", "?"),
-            ctid_trader_account_id,
+    side_value = getattr(td, "tradeSide", None)
+    if side_value not in (_TRADE_SIDE_BUY, _TRADE_SIDE_SELL):
+        # An undefined tradeSide is an unexpected wire shape (P3) —
+        # raised, never defaulted to a guessed or null side.
+        raise OrdersQueryError(
+            "get_pending_orders: order tradeData carries undefined "
+            f"tradeSide={side_value!r} (orderId={raw_order_id}, "
+            f"account={ctid_trader_account_id})"
         )
-        side = None  # never guessed
+    side = "BUY" if side_value == _TRADE_SIDE_BUY else "SELL"
 
     order_type_raw = getattr(raw, "orderType", None)
     order_type = _ORDER_TYPE_NAMES.get(int(order_type_raw)) if order_type_raw is not None else None
@@ -574,7 +668,7 @@ def _parse_one_order(
     # projected through a guessed scale.
 
 
-    raw_volume = getattr(td, "volume", 0) if td is not None else 0
+    raw_volume = getattr(td, "volume", 0) or 0
     contract_size: int | None = None
     resolved_lot_size = (
         lot_size_lookup(int(raw_symbol_id))
@@ -587,7 +681,7 @@ def _parse_one_order(
         contract_size = int(catalog_entry[1])
     volume_lots = (
         Decimal(int(raw_volume)) / Decimal(contract_size)
-        if contract_size is not None
+        if contract_size is not None and int(raw_volume) > 0
         else None
     )
 
@@ -596,7 +690,8 @@ def _parse_one_order(
     if status_raw is not None:
         status = _ORDER_STATUS_NAMES.get(int(status_raw), str(status_raw))
 
-    comment = getattr(raw, "comment", None)
+    # P4: comment and creation time live on tradeData, NOT on the order.
+    comment = getattr(td, "comment", None)
     comment = str(comment) if comment else None
 
     return PendingOrder(
@@ -610,7 +705,7 @@ def _parse_one_order(
         volume_lots_proven=contract_size is not None,
         stop_loss=_optional_price(getattr(raw, "stopLoss", 0)),
         take_profit=_optional_price(getattr(raw, "takeProfit", 0)),
-        creation_time=_timestamp_to_datetime(getattr(raw, "creationTimestamp", None)),
+        creation_time=_timestamp_to_datetime(getattr(td, "openTimestamp", None)),
         status=status,
         comment=comment,
     )
