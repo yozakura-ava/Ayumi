@@ -27,6 +27,7 @@ never touched.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -323,3 +324,212 @@ def test_run_re_record_dry_run_writes_nothing(tmp_path):
         replay_fn=lambda d: _replay_report(), now=NOW, dry_run=True)
     assert summary["dry_run"] is True
     assert not out.exists()
+
+
+# ---------------------------------------------------------------------------
+# authorized second re-record path (card 600e2823)
+# ---------------------------------------------------------------------------
+import rsi_cycle_runner_stageb as stageb  # noqa: E402
+
+INSTRUCTION_CARD = "600e2823-03ab-42bd-ad69-c5307cae3e5c"
+INSTRUCTION_NOTE = ("owner instruction 2026-12-16: second supersession "
+                    "behind the f573b7e9 flip (never hand-pinned)")
+
+
+def _no_replay(_dir):
+    raise AssertionError("replay must not run — refused before any replay")
+
+
+def _v2_fixture(tmp_path: Path) -> Path:
+    path = tmp_path / "v2-anchor-set.json"
+    path.write_text(json.dumps(_build_v2_payload()), encoding="utf-8")
+    return path
+
+
+def _flip_geometry_on(monkeypatch):
+    """Simulate the f573b7e9 flip (TARGET_FLOOR_ON True) in the live
+    module — read fresh by BOTH the recorder and the validator."""
+    monkeypatch.setattr(stageb, "TARGET_FLOOR_ON", True)
+
+
+# AC1: the default path still refuses a v2 target (nothing opened)
+def test_default_path_refuses_v2_target_without_instruction(tmp_path,
+                                                            monkeypatch):
+    v2 = _v2_fixture(tmp_path)
+    out = tmp_path / "out.json"
+    with pytest.raises(RR.ReRecordRefused, match="ALREADY v2"):
+        RR.run_re_record(manifest_out=out, run_dir_base=tmp_path / "rr",
+                         current_manifest_path=v2, replay_fn=_no_replay)
+    assert not out.exists()
+    assert not RR.archive_path_for(v2).exists()
+    # half-specified instruction is also refused before any replay
+    with pytest.raises(RR.ReRecordRefused, match="REQUIRED TOGETHER"):
+        RR.run_re_record(manifest_out=out, run_dir_base=tmp_path / "rr",
+                         current_manifest_path=v2, replay_fn=_no_replay,
+                         instruction_card=INSTRUCTION_CARD)
+    assert not out.exists()
+
+
+# AC3: malformed UUID / empty note refuse before any replay or write
+def test_malformed_instruction_refused_before_any_write(tmp_path):
+    v2 = _v2_fixture(tmp_path)
+    out = tmp_path / "out.json"
+    for card, note in [("not-a-uuid", "note"), (INSTRUCTION_CARD, ""),
+                       (INSTRUCTION_CARD, "   "),
+                       ("600e2823_03ab_42bd_ad69_c5307cae3e5c", "note"),
+                       (INSTRUCTION_CARD.upper(), "note")]:
+        with pytest.raises(RR.ReRecordRefused):
+            RR.run_re_record(manifest_out=out, run_dir_base=tmp_path / "rr",
+                             current_manifest_path=v2, replay_fn=_no_replay,
+                             instruction_card=card, instruction_note=note)
+    assert not out.exists()
+    assert not RR.archive_path_for(v2).exists()
+    assert not list(tmp_path.glob("rr-a*")) and not list(tmp_path.glob("rr-b*"))
+
+
+# AC2: with both arguments the authorized path runs and persists every
+# Scope-3 field
+def test_authorized_second_re_record_end_to_end(tmp_path, monkeypatch):
+    _flip_geometry_on(monkeypatch)
+    v2 = _v2_fixture(tmp_path)
+    out = tmp_path / "next-anchor-set.json"
+    summary = RR.run_re_record(
+        manifest_out=out, run_dir_base=tmp_path / "rr",
+        current_manifest_path=v2, replay_fn=lambda d: _replay_report(),
+        now=NOW, instruction_card=INSTRUCTION_CARD,
+        instruction_note=INSTRUCTION_NOTE,
+        git_status_fn=lambda _root: None)  # clean-tree injected (AC5 covers dirty)
+    written = json.loads(out.read_text(encoding="utf-8"))
+    AS.validate_manifest(written)  # intake-valid, incl. the count-2 checks
+    sre = written["re_record_evidence"]
+    assert sre["supersession_count"] == 2
+    assert sre["instruction_card"] == INSTRUCTION_CARD
+    assert sre["instruction_note"] == INSTRUCTION_NOTE
+    assert sre["supersedes_manifest_sha256"] == \
+        _build_v2_payload()["manifest_sha256"]
+    assert sre["archive_path"] == str(RR.archive_path_for(v2))
+    assert sre["archive_sha256"] == sha256_file(RR.archive_path_for(v2))
+    assert re.fullmatch(r"[0-9a-f]{40}", sre["code_commit"])
+    assert sre["geometry"] == {"target_floor_on": True, "rr_floor": 1.5,
+                               "stop_rule": stageb.STOP_RULE_NAME}
+    # archive: byte-identical copy of the superseded record
+    archive = RR.archive_path_for(v2)
+    assert archive.read_bytes() == v2.read_bytes()
+    assert sha256_file(archive) == sre["archive_sha256"]
+    assert summary["manifest_sha256"] == written["manifest_sha256"]
+
+
+# AC4: the archive is exclusive; a second run refuses BEFORE any replay
+def test_archive_collision_refuses_before_replay(tmp_path, monkeypatch):
+    _flip_geometry_on(monkeypatch)
+    v2 = _v2_fixture(tmp_path)
+    out = tmp_path / "out.json"
+    RR.run_re_record(manifest_out=out, run_dir_base=tmp_path / "rr1",
+                     current_manifest_path=v2,
+                     replay_fn=lambda d: _replay_report(), now=NOW,
+                     instruction_card=INSTRUCTION_CARD,
+                     instruction_note=INSTRUCTION_NOTE,
+                     git_status_fn=lambda _root: None)
+    assert RR.archive_path_for(v2).exists()
+    with pytest.raises(RR.ReRecordRefused, match="archive already exists"):
+        RR.run_re_record(manifest_out=tmp_path / "out2.json",
+                         run_dir_base=tmp_path / "rr2",
+                         current_manifest_path=v2, replay_fn=_no_replay,
+                         instruction_card=INSTRUCTION_CARD,
+                         instruction_note=INSTRUCTION_NOTE)
+    assert not (tmp_path / "out2.json").exists()
+
+
+# AC5: dirty tracked code under scripts/ or src/ refuses before replay
+def test_dirty_tracked_code_refused_before_replay(tmp_path, monkeypatch):
+    v2 = _v2_fixture(tmp_path)
+    out = tmp_path / "out.json"
+    for dirty in ("scripts/foo.py", "src/bar.py",
+                  "scripts/rsi_v2/anchor_set.py"):
+        with pytest.raises(RR.ReRecordRefused, match="dirty"):
+            RR.run_re_record(manifest_out=out, run_dir_base=tmp_path / "rr",
+                             current_manifest_path=v2, replay_fn=_no_replay,
+                             instruction_card=INSTRUCTION_CARD,
+                             instruction_note=INSTRUCTION_NOTE,
+                             git_status_fn=lambda _root, d=dirty: d)
+    assert not out.exists()
+    # untracked files do NOT block (the fn reports tracked changes only);
+    # geometry flipped ON so the authorized intake accepts the record
+    _flip_geometry_on(monkeypatch)
+    RR.run_re_record(manifest_out=out, run_dir_base=tmp_path / "rr",
+                     current_manifest_path=v2,
+                     replay_fn=lambda d: _replay_report(), now=NOW,
+                     instruction_card=INSTRUCTION_CARD,
+                     instruction_note=INSTRUCTION_NOTE,
+                     git_status_fn=lambda _root: None)
+    assert out.exists()
+
+
+# AC6: the validator ENFORCES the supersession fields (naming the field)
+# and refuses recorded geometry that differs from live geometry
+_BAD_FIELD = {
+    "supersession_count": lambda s: s.__setitem__("supersession_count", 3),
+    "supersedes_manifest_sha256":
+        lambda s: s.__setitem__("supersedes_manifest_sha256", "zz"),
+    "instruction_card": lambda s: s.__setitem__("instruction_card", "nope"),
+    "instruction_note": lambda s: s.__setitem__("instruction_note", "  "),
+    "archive_sha256": lambda s: s.pop("archive_sha256"),
+    "archive_path": lambda s: s.__setitem__("archive_path", ""),
+    "code_commit": lambda s: s.__setitem__("code_commit", "abc123"),
+    "geometry.target_floor_on":
+        lambda s: s["geometry"].__setitem__("target_floor_on", False),
+    "geometry.rr_floor":
+        lambda s: s["geometry"].__setitem__("rr_floor", 1.0),
+    "geometry.stop_rule": lambda s: s["geometry"].pop("stop_rule"),
+}
+
+
+@pytest.mark.parametrize("field,break_fn", sorted(_BAD_FIELD.items()))
+def test_validator_enforces_supersession_2_fields(field, break_fn):
+    payload = _authorized_payload()
+    break_fn(payload["re_record_evidence"])
+    payload["manifest_sha256"] = AS.manifest_hash(payload)
+    with pytest.raises(AS.AnchorSetError, match=field.split(".")[-1]):
+        AS.validate_manifest(payload)
+
+
+def test_validator_refuses_geometry_drift_from_live(tmp_path, monkeypatch):
+    payload = _authorized_payload()
+    _flip_geometry_on(monkeypatch)
+    AS.validate_manifest(payload)  # geometry agrees with live: green
+    monkeypatch.setattr(stageb, "TARGET_FLOOR_ON", False)  # live drifted
+    with pytest.raises(AS.AnchorSetError, match="differs from the live"):
+        AS.validate_manifest(payload)
+
+
+# count-1 / first-record manifests validate exactly as before
+def test_count_1_and_legacy_manifests_validate_as_before():
+    legacy = _build_v2_payload()
+    assert "supersession_count" not in legacy["re_record_evidence"]
+    AS.validate_manifest(legacy)
+    count1 = _build_v2_payload()
+    count1["re_record_evidence"]["supersession_count"] = 1
+    count1["manifest_sha256"] = AS.manifest_hash(count1)
+    AS.validate_manifest(count1)
+    bad = _build_v2_payload()
+    bad["re_record_evidence"]["supersession_count"] = 9
+    bad["manifest_sha256"] = AS.manifest_hash(bad)
+    with pytest.raises(AS.AnchorSetError, match="supersession_count"):
+        AS.validate_manifest(bad)
+
+
+def _authorized_payload() -> dict:
+    """A well-formed supersession-2 manifest body (not yet self-hashed)."""
+    payload = _build_v2_payload()
+    payload["re_record_evidence"].update({
+        "supersession_count": 2,
+        "instruction_card": INSTRUCTION_CARD,
+        "instruction_note": INSTRUCTION_NOTE,
+        "archive_path": "data/rsi/v2-anchor-set.archive-1.json",
+        "archive_sha256": "a" * 64,
+        "code_commit": "b" * 40,
+        "geometry": {"target_floor_on": True, "rr_floor": 1.5,
+                     "stop_rule": "clamp(1.5 * ATR14, 10, 30) pips"},
+    })
+    payload["manifest_sha256"] = AS.manifest_hash(payload)
+    return payload

@@ -39,8 +39,13 @@ forces a cycle and never consumes an ordinal.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import re
+import subprocess
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -89,7 +94,107 @@ class ReRecordRefused(RuntimeError):
     """A guard refused the re-record (fail-loud, never a silent skip)."""
 
 
-def load_superseded_record(manifest_path: Path) -> dict[str, Any]:
+#: guard-removal hook for the AC7 guard matrix ONLY (never set in
+#: production): True enforces the exclusive archive collision refusal.
+_ENFORCE_ARCHIVE_EXCLUSIVE = True
+
+
+def validate_instruction(instruction_card: str | None,
+                         instruction_note: str | None) -> tuple[str, str]:
+    """Card 600e2823 Scope 1: a full canonical UUID and a non-empty note
+    are REQUIRED TOGETHER before any authorized replay or write. Returns
+    the (card, note) pair; raises ReRecordRefused naming the defect."""
+    if (instruction_card is None) != (instruction_note is None):
+        raise ReRecordRefused(
+            "--instruction-card and --instruction-note are REQUIRED "
+            "TOGETHER for an authorized second re-record — refusing a "
+            "half-specified instruction")
+    if instruction_card is None or instruction_note is None:
+        raise ReRecordRefused(
+            "the authorized second re-record requires both --instruction-card "
+            "(full UUID) and --instruction-note (non-empty text)")
+    card = instruction_card.strip()
+    try:
+        parsed = uuid.UUID(card)
+    except ValueError:
+        raise ReRecordRefused(
+            f"--instruction-card is not a parsable UUID: {card!r} — "
+            "refusing before any replay or write")
+    if str(parsed) != card or len(card) != 36:
+        raise ReRecordRefused(
+            f"--instruction-card must be the canonical full UUID form "
+            f"(xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx), got {card!r}")
+    note = instruction_note.strip()
+    if not note:
+        raise ReRecordRefused(
+            "--instruction-note must be non-empty — refusing before any "
+            "replay or write")
+    return card, note
+
+
+def archive_path_for(manifest_path: Path) -> Path:
+    """The exclusive archive path for the superseded v2 record (a sibling
+    of the manifest, never inside a data-folder mutation beyond creation
+    on the authorized path itself)."""
+    manifest_path = Path(manifest_path)
+    return manifest_path.with_name(manifest_path.stem + ".archive-1.json")
+
+
+def _git_dirty_code_path(repo_root: Path) -> str | None:
+    """Card 600e2823 Scope 2(b): the first changed TRACKED file under
+    scripts/ or src/ per `git status --porcelain`, or None if clean
+    (untracked ?? lines do not count)."""
+    out = subprocess.run(
+        ["git", "-C", str(repo_root), "status", "--porcelain"],
+        capture_output=True, text=True)
+    if out.returncode != 0:
+        raise ReRecordRefused(
+            f"git status failed in {repo_root}: {out.stderr.strip()} — "
+            "refusing an authorized re-record without a clean-tree proof")
+    for line in out.stdout.splitlines():
+        status, path = line[:2], line[3:].strip()
+        if status == "??":
+            continue
+        if path.startswith(("scripts/", "src/")):
+            return path
+    return None
+
+
+def _code_commit(repo_root: Path) -> str:
+    """HEAD of the checkout at record time (Scope 3 provenance)."""
+    out = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+        capture_output=True, text=True)
+    if out.returncode != 0:
+        raise ReRecordRefused(
+            f"git rev-parse HEAD failed in {repo_root}: {out.stderr.strip()}")
+    return out.stdout.strip()
+
+
+def _create_archive_exclusive(current_path: Path, archive_path: Path) -> str:
+    """Card 600e2823 Scope 2(d): create the archive EXCLUSIVELY as a
+    byte-identical copy of the current manifest; fsync; read back; compare
+    sha256. Returns the archive digest. The existence check + O_EXCL make
+    the archive exclusive (a second run refuses before this runs)."""
+    raw = current_path.read_bytes()
+    fd = os.open(archive_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        os.write(fd, raw)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    read_back = archive_path.read_bytes()
+    if read_back != raw:
+        raise ReRecordRefused(
+            f"archive read-back at {archive_path} is not byte-identical to "
+            "the superseded manifest — refusing (verify-what-you-wrote)")
+    return hashlib.sha256(read_back).hexdigest()
+
+
+def load_superseded_record(manifest_path: Path,
+                           instruction_card: str | None = None,
+                           instruction_note: str | None = None
+                           ) -> dict[str, Any]:
     """Read the CURRENT manifest; refuse if it is already v2 (one-shot:
     a second re-record needs a NEW owner/defect-card decision)."""
     manifest_path = Path(manifest_path)
@@ -100,12 +205,15 @@ def load_superseded_record(manifest_path: Path) -> dict[str, Any]:
             "recorded chain")
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if payload.get("schema") == AS.MANIFEST_SCHEMA_V2:
-        raise ReRecordRefused(
-            f"anchor manifest at {manifest_path} is ALREADY v2 "
-            f"(recorded {payload.get('created_at_utc')}) — the re-record "
-            "is one-shot under the owner decision; a further re-record "
-            "requires a new defect-card instruction (never re-pin "
-            "in-cycle)")
+        if instruction_card is None and instruction_note is None:
+            raise ReRecordRefused(
+                f"anchor manifest at {manifest_path} is ALREADY v2 "
+                f"(recorded {payload.get('created_at_utc')}) — the re-record "
+                "is one-shot under the owner decision; a further re-record "
+                "requires a new defect-card instruction passed as "
+                "--instruction-card + --instruction-note (never re-pin "
+                "in-cycle)")
+        validate_instruction(instruction_card, instruction_note)
     return payload
 
 
@@ -193,10 +301,17 @@ def build_baseline_cells(replay_report: dict[str, Any]) -> dict[str, dict[str, A
 def assemble_re_record(*, superseded: dict[str, Any],
                        report_a: dict[str, Any], report_b: dict[str, Any],
                        run_dir_base: Path,
+                       instruction_card: str | None = None,
+                       instruction_note: str | None = None,
+                       archive_path: str | None = None,
+                       archive_sha256: str | None = None,
+                       code_commit: str | None = None,
                        now: datetime | None = None) -> dict[str, Any]:
     """Assemble the v2 manifest from the fresh evidence (pure; boundary +
     first-record evidence carried over from the superseded record and
-    re-proven by ``build_manifest_v2``)."""
+    re-proven by ``build_manifest_v2``). On the authorized second path
+    (card 600e2823) the instruction + archive + geometry provenance of
+    Scope 3 is carried inside the hashed body."""
     baseline_cells = build_baseline_cells(report_a)
     re_record_evidence = {
         "executed_at_utc": (now or datetime.now(timezone.utc)).strftime(
@@ -211,6 +326,16 @@ def assemble_re_record(*, superseded: dict[str, Any],
         "replay_report_a_sha256": _report_digest(Path(str(run_dir_base) + "-a")),
         "replay_report_b_sha256": _report_digest(Path(str(run_dir_base) + "-b")),
     }
+    if superseded.get("schema") == AS.MANIFEST_SCHEMA_V2:
+        re_record_evidence.update({
+            "supersession_count": 2,
+            "instruction_card": instruction_card,
+            "instruction_note": instruction_note,
+            "archive_path": archive_path,
+            "archive_sha256": archive_sha256,
+            "code_commit": code_commit,
+            "geometry": AS.live_geometry(),
+        })
     return AS.build_manifest_v2(
         boundary_evidence=superseded.get("boundary_evidence"),
         first_record_evidence=superseded.get("first_record_evidence"),
@@ -230,20 +355,69 @@ def run_re_record(*, manifest_out: Path, run_dir_base: Path,
                   current_manifest_path: Path | None = None,
                   replay_fn: Callable[[Path], dict[str, Any]] | None = None,
                   now: datetime | None = None,
-                  dry_run: bool = False) -> dict[str, Any]:
+                  dry_run: bool = False,
+                  instruction_card: str | None = None,
+                  instruction_note: str | None = None,
+                  archive_path: Path | None = None,
+                  git_status_fn: Callable[[Path], str | None] | None = None,
+                  ) -> dict[str, Any]:
     """Execute the re-record end-to-end and return the summary. With
     ``replay_fn`` injected (tests) the heavy replays are skipped; the
-    real path runs ``AR.run`` twice (determinism gate)."""
+    real path runs ``AR.run`` twice (determinism gate).
+
+    Authorized second re-record (card 600e2823): when the target manifest
+    is already v2, BOTH --instruction-card (full UUID) and
+    --instruction-note (non-empty) are required; then, in order: the
+    archive must not exist (refused before any replay/write), the tracked
+    code under scripts/ or src/ must be clean, the double replay runs,
+    the archive is created exclusively + verified byte-identical, and
+    only then is the new manifest assembled + written as today."""
     manifest_out = Path(manifest_out)
     run_dir_base = Path(run_dir_base)
     current_path = (Path(current_manifest_path) if current_manifest_path
                     else manifest_out)
-    superseded = load_superseded_record(current_path)
+    card, note = validate_instruction(instruction_card, instruction_note) \
+        if (instruction_card is not None or instruction_note is not None) \
+        else (None, None)
+    superseded = load_superseded_record(
+        current_path, instruction_card=instruction_card,
+        instruction_note=instruction_note)
+    authorized = superseded.get("schema") == AS.MANIFEST_SCHEMA_V2
+    archive_digest: str | None = None
+    archive_str: str | None = None
+    commit: str | None = None
+    if authorized:
+        repo_root = Path(__file__).resolve().parents[2]
+        apath = Path(archive_path) if archive_path else archive_path_for(
+            current_path)
+        archive_str = str(apath)
+        # (a) the archive is exclusive and refused BEFORE any replay/write
+        if apath.exists() and _ENFORCE_ARCHIVE_EXCLUSIVE:
+            raise ReRecordRefused(
+                f"archive already exists at {apath} — a supersession-2 "
+                "re-record refuses an already-archived manifest (the "
+                "archive is exclusive; a further re-record needs a new "
+                "instruction)")
+        # (b) tracked code under scripts/ or src/ must be clean
+        dirty = (git_status_fn or _git_dirty_code_path)(repo_root)
+        if dirty:
+            raise ReRecordRefused(
+                f"tracked code under scripts/ or src/ is dirty ({dirty!r}) "
+                "— refusing an authorized re-record over an unclean tree "
+                "(card 600e2823 Scope 2b)")
     report_a, report_b = deterministic_double_replay(
         run_dir_base, live_db=live_db, replay_fn=replay_fn)
+    if authorized:
+        # (d) exclusive byte-identical archive, fsynced + read back
+        commit = _code_commit(repo_root)
+        archive_digest = _create_archive_exclusive(current_path,
+                                                   Path(archive_str))
     payload = assemble_re_record(
         superseded=superseded, report_a=report_a, report_b=report_b,
-        run_dir_base=run_dir_base, now=now)
+        run_dir_base=run_dir_base, now=now,
+        instruction_card=card, instruction_note=note,
+        archive_path=archive_str, archive_sha256=archive_digest,
+        code_commit=commit)
     # intake-validate what we are about to write (never write an invalid
     # manifest — same verify-what-you-wrote discipline as the record CLI)
     AS.validate_manifest(payload)
@@ -300,12 +474,23 @@ def main(argv: list[str] | None = None) -> int:
                          "copy-then-read; default resolves the engine DB)")
     ap.add_argument("--dry-run", action="store_true",
                     help="assemble + validate + summarize; write nothing")
+    ap.add_argument("--instruction-card", default=None,
+                    help="AUTHORIZED SECOND RE-RECORD ONLY (card 600e2823): "
+                         "the defect-card instruction UUID, canonical full "
+                         "form; REQUIRED TOGETHER with --instruction-note "
+                         "when the target manifest is already v2")
+    ap.add_argument("--instruction-note", default=None,
+                    help="AUTHORIZED SECOND RE-RECORD ONLY: the non-empty "
+                         "instruction text; REQUIRED TOGETHER with "
+                         "--instruction-card")
     args = ap.parse_args(argv)
     try:
         summary = run_re_record(manifest_out=Path(args.manifest_out),
                                 run_dir_base=Path(args.run_dir),
                                 live_db=args.live_db,
-                                dry_run=args.dry_run)
+                                dry_run=args.dry_run,
+                                instruction_card=args.instruction_card,
+                                instruction_note=args.instruction_note)
     except (ReRecordRefused, AS.AnchorSetError) as exc:
         print(f"[re-record] REFUSED: {exc}", file=sys.stderr)
         return 1
