@@ -28,7 +28,7 @@ allowed_files: [scripts/rsi_v2/stop_width_probe.py, tests/rsi_v2/test_stop_width
 ---BUILD-METADATA---
 card_id: 1abba3cf-312a-448d-b3ed-7fd8640dd590
 build_commit: 5b70d25b
-merge_commit: PENDING-REMERGE
+merge_commit: 036844fe8842dbb62451dcf28a75e97d680fbcee
 base_commit: 7e87269b
 verified_by: "rin (iter 2/4 APPROVE)"
 review_rounds: 2
