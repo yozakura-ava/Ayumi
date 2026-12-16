@@ -1,0 +1,14 @@
+{
+  "symbol": "GBPUSD",
+  "timeframe": "M15",
+  "n_bars": 11356,
+  "n_atr": 11342,
+  "atr14": {
+    "min": 0.000161,
+    "p01": 0.000286,
+    "p50": 0.000601,
+    "p99": 0.001509,
+    "max": 0.002423
+  },
+  "purpose": "evidence for run_fanout.SYMBOL_ATR_BOUNDS price-domain sanity bounds (card 929ae3b9)"
+}

@@ -1,0 +1,14 @@
+{
+  "symbol": "XAUUSD",
+  "timeframe": "H1",
+  "n_bars": 13327,
+  "n_atr": 13313,
+  "atr14": {
+    "min": 2.883571,
+    "p01": 4.169286,
+    "p50": 13.525,
+    "p99": 60.558571,
+    "max": 142.977143
+  },
+  "purpose": "evidence for run_fanout.SYMBOL_ATR_BOUNDS price-domain sanity bounds (card 929ae3b9)"
+}

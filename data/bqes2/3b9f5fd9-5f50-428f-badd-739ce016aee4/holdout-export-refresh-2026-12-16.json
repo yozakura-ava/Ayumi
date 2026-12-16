@@ -1,0 +1,50 @@
+{
+  "schema": "holdout-export-refresh-v1",
+  "card_id": "3b9f5fd9-5f50-428f-badd-739ce016aee4",
+  "lane": "ops",
+  "agent": "reina",
+  "generated_utc": "2026-12-16T08:55:00Z",
+  "source": {
+    "kind": "local",
+    "path": "data/ayumi_market.duckdb",
+    "producer": "scripts/factory/export_bars_csv.py:318 main(); :353 duckdb.connect(read_only=True); :73 fetch_bars() SELECT ... FROM bars",
+    "snapshot_helper": "scripts/rsi_cycle_runner_stageb.py:396 snapshot_market_db (torn-guarded db+wal copy, WAL-replayed, CHECKPOINTed)",
+    "needs_craig": false
+  },
+  "snapshot": {
+    "path": "/tmp/l-snapshot-2026-12-16/ayumi_market.duckdb",
+    "sha256": "98b2ca36bdecdb5858d0d19bd8fd444fb9f47f79a8f2a2a42c9b51713d2b8ff1",
+    "bytes": 109850624,
+    "taken_at": "2026-12-16T08:51:36.427740+00:00",
+    "torn": false,
+    "checkpointed": true
+  },
+  "refreshed_files": [
+    {"file": "data/exports/market_bars_deep/refresh-2026-12-16/XAUUSD_M15_full.csv", "rows": 11099, "first_ts": "2026-06-29 23:30:00", "last_ts": "2026-12-16 08:30:00", "rows_from_2026-10-28": 3209, "sha256": "4f054f98732768fb5adfd302fac8a69c37e02e924dbb31f8ed3235a2fed61b81"},
+    {"file": "data/exports/market_bars_deep/refresh-2026-12-16/XAUUSD_H1_full.csv", "rows": 13327, "first_ts": "2024-09-05 22:00:00", "last_ts": "2026-12-16 07:00:00", "rows_from_2026-10-28": 785, "sha256": "0a26f72f744f27d8aa8f45de490e39d3d957bc66d7d126d597ce7bf3ad484f76"},
+    {"file": "data/exports/market_bars_deep/refresh-2026-12-16/EURUSD_M15_full.csv", "rows": 11361, "first_ts": "2026-06-30 08:45:00", "last_ts": "2026-12-16 08:30:00", "rows_from_2026-10-28": 3312, "sha256": "3447ae6356c7aadabebc84891da0beb040052fbc4f52018bc222b216d3b00e4c"},
+    {"file": "data/exports/market_bars_deep/refresh-2026-12-16/GBPUSD_M15_full.csv", "rows": 11356, "first_ts": "2026-06-30 08:45:00", "last_ts": "2026-12-16 08:30:00", "rows_from_2026-10-28": 3307, "sha256": "37fde2a425393344123746ca1bc38a79528f7c645f9e109e5b828e3b9bce5f24"},
+    {"file": "data/exports/market_bars_deep/refresh-2026-12-16/USDJPY_M15_full.csv", "rows": 11359, "first_ts": "2026-06-30 08:45:00", "last_ts": "2026-12-16 08:30:00", "rows_from_2026-10-28": 3311, "sha256": "e87981292e819a6effc356799e0e23e66c3d36b01fb44be9d5f149f665084109"}
+  ],
+  "old_exports_unchanged": {
+    "XAUUSD_M15_full.csv": "749e6a676f4371ad65f5284a64e23f4f57fd76f323ea63e68d5d9f14d948be8d",
+    "XAUUSD_H1_full.csv": "26934576a2f1fecf22b72b1e708353ead8058c5952539bb616bed3afd0299416",
+    "EURUSD_M15_full.csv": "26fc7d92c75742760421a12ed6c27dd0775f2984f24303b97186f45918ad6deb",
+    "GBPUSD_M15_full.csv": "c0825deaaa4adad9a1749da54dea509565a3c6b9e9cf487fdd6770d39977b94a",
+    "USDJPY_M15_full.csv": "ac359f2b2acce5acd46c87469c269203744d36a83a4e5cccd8e5f0e429fc156a"
+  },
+  "old_export_last_timestamps": {
+    "XAUUSD_M15_full.csv": "2026-10-26 20:45:00",
+    "XAUUSD_H1_full.csv": "2026-10-26 20:00:00",
+    "EURUSD_M15_full.csv": "2026-07-10 20:45:00",
+    "GBPUSD_M15_full.csv": "2026-07-10 19:45:00",
+    "USDJPY_M15_full.csv": "2026-09-15 23:45:00"
+  },
+  "holdout_window": {
+    "opens": "2026-10-28",
+    "XAUUSD_M15_bars_from_2026-10-28": 3209,
+    "exists": true
+  },
+  "caveat": "Refreshed M15 files carry ~11.0k bars from 2026-06-29 (below the M15 bar-count admission floor of 20000, src/forex_bot/factory/templates/catalog.py:150). The tracked export the runner reads keeps the long IS history. Wiring the holdout into the runner (a separate holdout CSV read by the runner, or a merged tracked export) is a separate decision and was NOT taken here: the loop, ledger, roster and grids were not touched.",
+  "data_folder_rule": "add-only; nothing under any data/ folder was deleted, moved, cleaned or renamed"
+}

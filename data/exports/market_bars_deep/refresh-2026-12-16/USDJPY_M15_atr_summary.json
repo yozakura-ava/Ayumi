@@ -1,0 +1,14 @@
+{
+  "symbol": "USDJPY",
+  "timeframe": "M15",
+  "n_bars": 11359,
+  "n_atr": 11345,
+  "atr14": {
+    "min": 0.019786,
+    "p01": 0.031286,
+    "p50": 0.077214,
+    "p99": 0.297,
+    "max": 0.715786
+  },
+  "purpose": "evidence for run_fanout.SYMBOL_ATR_BOUNDS price-domain sanity bounds (card 929ae3b9)"
+}
