@@ -41,6 +41,10 @@ kill_switch_enforce: true
 # global.state and cross-kill. Path is under the slot-B service root the
 # port card (07525fa6) will deploy to; nothing is created before deploy.
 kill_switch_state_dir: /home/ava-agent/services/ayumi-engine-slot-b/data/kill_switches/slot-b
+# Card eb92edda: late fills attach the signal's SL/TP (a failed attach
+# falls through to the deferred server-truth SL verify). Takes effect at
+# the owner-gated roster restart only.
+late_fill_attach_sl_tp: true
 strategies:
   - candidate_id: kz-adx-m5-usdjpy-rnd20261107-47
     family: killzone_adx_grid_v5

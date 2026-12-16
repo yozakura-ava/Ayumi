@@ -974,6 +974,21 @@ class ForwardTestEngine:
         else:
             logger.info("STARTUP: Kill switch CLEAR — enforcement active")
 
+        # Card eb92edda: one startup line per roster — LATE-FILL ATTACH ON
+        # or OFF — so the late-fill SL/TP attach posture is visible at
+        # boot the same way the kill-switch arming is.
+        if self._config.late_fill_attach_sl_tp:
+            logger.info(
+                "STARTUP: LATE-FILL ATTACH ON (roster late_fill_attach_sl_tp=true — "
+                "late fills attach the signal's SL/TP; a failed attach falls through "
+                "to the deferred server-truth SL verify)"
+            )
+        else:
+            logger.info(
+                "STARTUP: LATE-FILL ATTACH OFF (roster late_fill_attach_sl_tp unset/false — "
+                "deferred server-truth SL verify only, card 51f6e373 D4)"
+            )
+
         # Heartbeat writer
         self._heartbeat_file = _HEARTBEAT_FILE
         # Card 8a5394f9: wave-5 demo-judge subsystem (trades.jsonl + demotion
@@ -5733,17 +5748,37 @@ class ForwardTestEngine:
                                             ctrader_position_id,
                                         )
                             else:
+                                # Card eb92edda: every amend attempt was
+                                # refused — the position has NO SL/TP on the
+                                # server. A late fill has no TP1 to "remain
+                                # on"; fall through to the deferred
+                                # server-truth SL verify (same seam as the
+                                # flag-OFF path).
                                 logger.warning(
-                                    "F2: late amend_sl_tp returned False after 3 attempts for position %s — "
-                                    "TP2/TP3 NOT stored (position remains on TP1 only, non-fatal)",
+                                    "Late SL/TP attach FAILED for position %s (order %s) — "
+                                    "amend_sl_tp returned False after 3 attempts; SL/TP NOT "
+                                    "attached, TP2/TP3 NOT stored; deferred server-truth SL "
+                                    "verification scheduled (card 51f6e373 D4)",
                                     ctrader_position_id,
+                                    current_order_id,
+                                )
+                                self._schedule_post_fill_sl_verify(
+                                    ctrader_position_id, current_order_id
                                 )
                         except Exception as amend_err:
+                            # Card eb92edda: an attach exception still means
+                            # NO SL/TP on the server — fall through to the
+                            # deferred verify instead of only logging.
                             logger.warning(
-                                "Late SL/TP amend error for position %s (order %s): %s (non-fatal)",
+                                "Late SL/TP attach ERROR for position %s (order %s): %r — "
+                                "SL/TP NOT attached; deferred server-truth SL verification "
+                                "scheduled (card 51f6e373 D4)",
                                 ctrader_position_id,
                                 current_order_id,
                                 amend_err,
+                            )
+                            self._schedule_post_fill_sl_verify(
+                                ctrader_position_id, current_order_id
                             )
                     elif rv_status == LiveExecutionStatus.FILLED and signal.stop_loss is not None:
                         # Card 79b6a92a secondary: the attach branch above is
