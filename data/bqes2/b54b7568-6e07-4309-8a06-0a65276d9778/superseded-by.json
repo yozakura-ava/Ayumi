@@ -1,0 +1,5 @@
+{"card_id": "b54b7568-6e07-4309-8a06-0a65276d9778",
+ "superseded_by_card": "3d6ed333-7eb8-4fd6-8cb7-103ffc2a78a2",
+ "merge_commit_on_main": "98adc68cbebc540c8eda5b6d52b464be4bb01703",
+ "reason": "ops card, no build: the rerun this card asked for was executed from the main checkout at b9b22a28 (merge 98adc68c ancestor-verified) using the corrected probe merged under card 3d6ed333; no branch of its own exists by design",
+ "evidence": ["data/rsi/spot-checks/stop-width-probe-full-r2-2026-12-16.json", "data/rsi/spot-checks/stop-width-report-r2-2026-12-16.md", "data/rsi/spot-checks/stop-width-probe-full-r2-2026-12-16.CHECKS.txt", "data/rsi/spot-checks/stop-width-probe-full-2026-12-16.INVALID.md"]}
