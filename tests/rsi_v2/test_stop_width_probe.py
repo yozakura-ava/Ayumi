@@ -18,6 +18,9 @@ for _p in (str(REPO_ROOT / "src"), str(REPO_ROOT / "src" / "forex_bot"),
 
 swp = importlib.import_module("stop_width_probe")
 import rsi_cycle_runner_stageb as stageb  # noqa: E402
+from tournament.harness import cost_model_for  # noqa: E402
+
+XAU_COST = cost_model_for("XAUUSD")
 
 
 # -- synthetic bar builders ----------------------------------------------------
@@ -269,7 +272,9 @@ class TestWindowGuard:
         artifact, _md = swp.run_probe(
             families=[], stop_rules=["b"], timeframes=["M15"],
             window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
-            lo="2024-09-06", hi="2026-03-31", cost_model=None)
+            lo="2024-09-06", hi="2026-03-31", cost_model=XAU_COST,
+            allow_partial=True)  # fixture span misses the real IS end; AC on
+            # window geometry is separate from the coverage guard here
         bw = artifact["bar_windows"]["M15"]
         assert bw["inside_window"] is True
         assert bw["first_bar_utc"].startswith("2024-09-06")
@@ -324,7 +329,7 @@ class TestH1Path:
         artifact, _md = swp.run_probe(
             families=["kz-adx"], stop_rules=["b"], timeframes=["H1"],
             window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
-            lo="2024-09-06", hi="2024-09-08", cost_model=None)
+            lo="2024-09-06", hi="2024-09-08", cost_model=XAU_COST)
         assert artifact["cells"]["kz-adx|b|H1"]["timeframe"] == "H1"
         assert artifact["cells"]["baseline-long|b|H1"]["timeframe"] == "H1"
 
@@ -347,7 +352,7 @@ class TestGeometryAndVerdict:
         return swp.run_probe(
             families=["kz-adx"], stop_rules=["b"], timeframes=["M15"],
             window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
-            lo="2024-09-06", hi="2024-09-08", cost_model=None)
+            lo="2024-09-06", hi="2024-09-08", cost_model=XAU_COST)
 
     def test_geometry_block(self, patched_probe):
         artifact, _md = self._artifact(patched_probe)
@@ -385,8 +390,143 @@ class TestReport:
         artifact, md = swp.run_probe(
             families=["kz-adx"], stop_rules=["b"], timeframes=["M15"],
             window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
-            lo="2024-09-06", hi="2024-09-08", cost_model=None)
+            lo="2024-09-06", hi="2024-09-08", cost_model=XAU_COST)
         for key in artifact["cells"]:
             assert f"| {key} |" in md
         for col in ("d hit rate", "d expectancy R", "d PF", "d trades/mo"):
             assert col in md
+
+
+# -- card 3d6ed333 rework: full window, costed, span, coverage guard ------------
+class TestRework3d6ed333:
+    """Scope 1-4 of card 3d6ed333: no cap by default, costed cells, span per
+    cell, coverage guard."""
+
+    def _patch(self, monkeypatch, bars=None, record=None):
+        bars = bars if bars is not None else known_outcome_bars()
+
+        def fake_load_bars(tf, lo, hi, cap):
+            if record is not None:
+                record["load_bars_cap"] = cap
+            return bars, {"window": lo}
+
+        monkeypatch.setattr(swp.stageb, "load_bars", fake_load_bars)
+        monkeypatch.setattr(swp.stageb, "FAMILIES", {"kz-adx": {
+            "strategy_id": "kz-adx-v5"}})
+        monkeypatch.setattr(swp.stageb, "walk_signals",
+                            lambda sid, label, diff, bars: ([(40, 100.0, 104.0, 1)],
+                                                            {"walk": 1}))
+        return bars
+
+    def test_default_max_bars_is_none(self):
+        """Scope 1: no bar cap unless --max-bars is passed explicitly."""
+        assert swp._parse_args(["--out", "x.json"]).max_bars is None
+        assert swp._parse_args(["--out", "x.json"]).max_bars is None
+        assert swp._parse_args(["--max-bars", "8000", "--out", "x"]).max_bars == 8000
+
+    def test_uncapped_run_not_truncated_and_passes_cap_none(self, monkeypatch):
+        record = {}
+        self._patch(monkeypatch, record=record)
+        artifact, _md = swp.run_probe(
+            families=[], stop_rules=["b"], timeframes=["M15"],
+            window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
+            lo="2024-09-06", hi="2024-09-08", cost_model=XAU_COST)
+        assert artifact["truncated"] is False
+        assert record["load_bars_cap"] is None
+
+    def test_capped_run_truncated_in_artifact_and_report(self, monkeypatch):
+        self._patch(monkeypatch)
+        artifact, md = swp.run_probe(
+            families=[], stop_rules=["b"], timeframes=["M15"],
+            window="IS", burnt={"burnt": False, "window": "IS"}, cap=50,
+            lo="2024-09-06", hi="2024-09-08", cost_model=XAU_COST)
+        assert artifact["truncated"] is True
+        assert artifact["max_bars"] == 50
+        assert md.splitlines()[0].startswith("TRUNCATED RUN")
+        assert "50" in md.splitlines()[0]
+
+    def test_span_per_cell_from_bars_actually_run(self, monkeypatch):
+        """Scope 3: months covered and trades_per_month derive from the bars
+        actually run (91 M15 bars = 90 intervals = 22.5 h)."""
+        bars = self._patch(monkeypatch)
+        artifact, md = swp.run_probe(
+            families=[], stop_rules=["b"], timeframes=["M15"],
+            window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
+            lo="2024-09-06", hi="2024-09-08", cost_model=XAU_COST)
+        bw = artifact["bar_windows"]["M15"]
+        expected_months = (90 * 15 * 60.0) / (30.4375 * 86400.0)
+        assert bw["bars_used"] == len(bars)
+        assert bw["months_covered"] == pytest.approx(expected_months, abs=1e-12)
+        for key, cell in artifact["cells"].items():
+            assert cell["trades_per_month"] == pytest.approx(
+                cell["n_trades"] / expected_months, abs=1e-9)
+        assert "months covered" in md
+
+    def test_coverage_guard_refuses_short_span(self, monkeypatch):
+        """Scope 4: last bar far before window end - 7d => refused."""
+        self._patch(monkeypatch)
+        with pytest.raises(SystemExit, match="coverage guard REFUSED"):
+            swp.run_probe(
+                families=[], stop_rules=["b"], timeframes=["M15"],
+                window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
+                lo="2024-09-06", hi="2026-03-31", cost_model=XAU_COST)
+
+    def test_coverage_guard_allow_partial_passes(self, monkeypatch):
+        self._patch(monkeypatch)
+        artifact, _md = swp.run_probe(
+            families=[], stop_rules=["b"], timeframes=["M15"],
+            window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
+            lo="2024-09-06", hi="2026-03-31", cost_model=XAU_COST,
+            allow_partial=True)
+        bw = artifact["bar_windows"]["M15"]
+        assert bw["coverage_ok"] is False
+        assert bw["coverage_partial_allowed"] is True
+
+    def test_none_cost_model_refuses_before_any_bar_read(self, monkeypatch):
+        """Scope 2: a None model refuses the run before any bar read."""
+        def boom(*a, **k):
+            raise AssertionError("bars were read despite None cost model")
+        monkeypatch.setattr(swp.stageb, "load_bars", boom)
+        monkeypatch.setattr(swp.stageb, "FAMILIES", {})
+        with pytest.raises(SystemExit, match="refusing"):
+            swp.run_probe(
+                families=[], stop_rules=["b"], timeframes=["M15"],
+                window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
+                lo="2024-09-06", hi="2026-03-31", cost_model=None)
+
+    def test_cells_costed_gross_and_net_stored(self, monkeypatch):
+        """Scope 2 + AC7: cost_modeled true, model named, gross AND net
+        expectancy/PF stored per cell; net differs from gross under a real
+        cost model; report columns label them."""
+        self._patch(monkeypatch)
+        artifact, md = swp.run_probe(
+            families=["kz-adx"], stop_rules=["b"], timeframes=["M15"],
+            window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
+            lo="2024-09-06", hi="2024-09-08", cost_model=XAU_COST)
+        assert artifact["geometry"]["cost_model"] == swp.COST_MODEL_NAME
+        for key, cell in artifact["cells"].items():
+            assert cell["cost_modeled"] is True
+            for f in ("expectancy_r_gross", "expectancy_r",
+                      "profit_factor_gross", "profit_factor"):
+                assert f in cell
+            # expectancies always defined; PF may be undefined (no losses)
+            assert cell["expectancy_r_gross"] is not None
+            assert cell["expectancy_r"] is not None
+            assert cell["expectancy_r_gross"] != pytest.approx(
+                cell["expectancy_r"], abs=1e-12)  # costs bite on this fixture
+        assert "exp R gross" in md and "exp R net" in md
+        assert "PF gross" in md and "PF net" in md
+
+    def test_baseline_counts_consistent_with_span(self, monkeypatch):
+        """AC3-ish: baseline counts per direction cannot exceed the bars in
+        the run's own span minus the warm-up."""
+        bars = self._patch(monkeypatch)
+        artifact, _md = swp.run_probe(
+            families=[], stop_rules=["b"], timeframes=["M15"],
+            window="IS", burnt={"burnt": False, "window": "IS"}, cap=None,
+            lo="2024-09-06", hi="2024-09-08", cost_model=XAU_COST)
+        max_signals = artifact["bar_windows"]["M15"]["bars_used"] - swp.WARMUP_BARS + 1
+        n_long = artifact["cells"]["baseline-long|b|M15"]["n_trades"]
+        n_short = artifact["cells"]["baseline-short|b|M15"]["n_trades"]
+        assert n_long <= max_signals and n_short <= max_signals
+        assert n_long > 0 and n_short > 0

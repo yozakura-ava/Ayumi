@@ -32,7 +32,7 @@ import argparse
 import json
 import statistics
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -162,11 +162,10 @@ class _Frame:
 
 
 def cell_metrics(trades: list, tp_r: float, months: float) -> dict:
-    """Cell metrics from closed trades (same conventions as stageb.run_cell).
+    """Metrics from one trade list (same conventions as stageb.run_cell).
 
-    expectancy_r and profit_factor are GROSS of any cost model — run_probe
-    passes cost_model=None, so no costs are applied; family-vs-baseline
-    deltas share the same gross treatment.
+    Called twice per cell: once GROSS (cost_model=None) and once NET (the
+    loop's own cost model).  ``months`` is the span actually run.
     time-stop share counts exit_reason == 'max_hold'.
     """
     outcomes_r = [t["pnl_fraction"] / stageb.RISK_PER_TRADE for t in trades]
@@ -194,24 +193,59 @@ def run_probe_cell(bars, signals: list, timeframe: str, window: str,
     The target is 1.5R via stageb.apply_loop_target ONLY — never recomputed
     here (AC3).  rr_target passed to _simulate_trades matches stageb's
     run_cell call.
+
+    COSTED (card 3d6ed333 scope 2 / AC7): the cell is simulated TWICE —
+    once gross (cost_model=None) and once net (the loop's own cost model,
+    tournament.harness.cost_model_for(SYMBOL) — exactly what stageb.run_cell
+    passes).  Both are stored: expectancy_r_gross/profit_factor_gross AND
+    expectancy_r/profit_factor (net).  ``months`` is the span of the bars
+    actually run, so trades_per_month divides by it (scope 3 / AC4).
     """
     frame_cols = {
         "open": [b.open for b in bars], "high": [b.high for b in bars],
         "low": [b.low for b in bars], "close": [b.close for b in bars],
     }
     signals, loop_geometry = stageb.apply_loop_target({}, signals, frame_cols["close"])
-    trades = _simulate_trades(
-        _Frame(frame_cols), signals, cost_model=cost_model,
-        risk_per_trade=stageb.RISK_PER_TRADE, rr_target=stageb.RR_FLOOR,
-        max_bars_held=MAX_BARS_HELD)
-    metrics = cell_metrics(trades, loop_geometry["tp_r"], months)
+
+    def _sim(model):
+        return _simulate_trades(
+            _Frame(frame_cols), signals, cost_model=model,
+            risk_per_trade=stageb.RISK_PER_TRADE, rr_target=stageb.RR_FLOOR,
+            max_bars_held=MAX_BARS_HELD)
+
+    gross = cell_metrics(_sim(None), loop_geometry["tp_r"], months)
+    net = cell_metrics(_sim(cost_model), loop_geometry["tp_r"], months)
+    metrics = {
+        "n_trades": net["n_trades"],
+        "hit_rate_gross": gross["hit_rate"],
+        "hit_rate": net["hit_rate"],
+        "breakeven_hit_rate": gross["breakeven_hit_rate"],
+        "expectancy_r_gross": gross["expectancy_r"],
+        "expectancy_r": net["expectancy_r"],
+        "profit_factor_gross": gross["profit_factor"],
+        "profit_factor": net["profit_factor"],
+        "time_stop_share": gross["time_stop_share"],
+        "trades_per_month": net["trades_per_month"],
+        "cost_modeled": cost_model is not None,
+    }
     return metrics, {"loop_geometry": loop_geometry, "signal_count": len(signals)}
+
+
+COST_MODEL_NAME = ("Liora FTMO table via "
+                   "tournament.harness.cost_model_for('XAUUSD')")
+COVERAGE_START_SLACK_DAYS = 60
+COVERAGE_END_SLACK_DAYS = 7
 
 
 def months_in(lo: str, hi: str) -> float:
     d0 = datetime.strptime(lo, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     d1 = datetime.strptime(hi, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    return (d1 - d0).days / 30.4375
+    return (d1 - d0).total_seconds() / (30.4375 * 86400.0)
+
+
+def months_between(d0: datetime, d1: datetime) -> float:
+    """Months covered by the bars actually run (scope 3)."""
+    return (d1 - d0).total_seconds() / (30.4375 * 86400.0)
 
 
 # -- window guard (AC4) --------------------------------------------------------
@@ -236,8 +270,23 @@ def guard_window(window: str, allow_burnt_oos: bool = False) -> dict:
 # -- full probe ----------------------------------------------------------------
 def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
               window: str, burnt: dict, cap: int | None, lo: str, hi: str,
-              cost_model=None) -> tuple[dict, str]:
+              cost_model, allow_partial: bool = False) -> tuple[dict, str]:
+    """Full probe over the requested cells.
+
+    cost_model is REQUIRED (scope 2): a None model refuses the run BEFORE
+    any bar is read — an unmodeled run must never masquerade as a result.
+    cap=None means the FULL window (scope 1); a cap marks the artifact
+    ``truncated: true`` and the report says so on its first line (AC5).
+    """
+    if cost_model is None:
+        raise SystemExit(
+            f"no cost model for {SYMBOL} "
+            "(tournament.harness.cost_model_for returned None) — refusing an "
+            "UNMODELED (gross) run: the probe must cost every cell exactly "
+            "like the loop's own cells (stageb.run_cell)")
     months = months_in(lo, hi)
+    wlo = datetime.strptime(lo, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    whi = datetime.strptime(hi, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     cells: dict[str, dict] = {}
     family_cells: dict[tuple, dict] = {}
     baseline_cells: dict[tuple, dict] = {}
@@ -245,29 +294,51 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
     loaded: dict[str, list] = {}
 
     def _loaded(tf: str):
-        # AC4: record the run's first/last bar and prove they lie inside
-        # the window bounds.
+        # Scope 1/3/4: record the run's span (first/last bar, bars used,
+        # months covered) from the bars ACTUALLY run; guard coverage.
         if tf not in loaded:
             bars, _meta = stageb.load_bars(tf, lo, hi, cap)
-            loaded[tf] = bars
             times = [b.time for b in bars]
-            wlo = datetime.strptime(lo, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-            whi = datetime.strptime(hi, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-            bar_windows[tf] = {
-                "first_bar_utc": min(times).isoformat() if times else None,
-                "last_bar_utc": max(times).isoformat() if times else None,
-                "inside_window": bool(times) and min(times) >= wlo and max(times) <= whi,
+            first, last = (min(times), max(times)) if times else (None, None)
+            months_covered = months_between(first, last) if first else 0.0
+            entry = {
+                "first_bar_utc": first.isoformat() if first else None,
+                "last_bar_utc": last.isoformat() if last else None,
+                "bars_used": len(bars),
+                "months_covered": months_covered,
+                "inside_window": bool(times) and first >= wlo and last <= whi,
             }
+            coverage_ok = bool(times) and (
+                first <= wlo + timedelta(days=COVERAGE_START_SLACK_DAYS)
+                and last >= whi - timedelta(days=COVERAGE_END_SLACK_DAYS))
+            entry["coverage_ok"] = coverage_ok
+            if not coverage_ok:
+                msg = (
+                    f"coverage guard REFUSED {tf}: bars span "
+                    f"{entry['first_bar_utc']}..{entry['last_bar_utc']} which is "
+                    f"outside the window {lo}..{hi} tolerance "
+                    f"(start +{COVERAGE_START_SLACK_DAYS}d / end "
+                    f"-{COVERAGE_END_SLACK_DAYS}d); pass --allow-partial to "
+                    "override")
+                if not allow_partial:
+                    raise SystemExit(msg)
+                entry["coverage_partial_allowed"] = True
+            bar_windows[tf] = {
+                **entry}
+            loaded[tf] = bars
         return loaded[tf]
 
     for tf in timeframes:
         for rule in stop_rules:
+            bars_tf = _loaded(tf)
+            months_covered = bar_windows[tf]["months_covered"]
             # baseline cells first (cheap; no strategy walk)
             for direction, dname in ((1, "long"), (-1, "short")):
                 key = f"baseline-{dname}|{rule}|{tf}"
-                bars = _loaded(tf)
+                bars = bars_tf
                 sigs = baseline_signals(bars, direction, rule)
-                metrics, meta = run_probe_cell(bars, sigs, tf, window, months, cost_model)
+                metrics, meta = run_probe_cell(
+                    bars, sigs, tf, window, months_covered, cost_model)
                 metrics["cell"] = key
                 metrics["kind"] = f"baseline-{dname}"
                 metrics["stop_rule"] = STOP_RULES[rule]
@@ -278,12 +349,13 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
 
             for fam in families:
                 key = f"{fam}|{rule}|{tf}"
-                bars = _loaded(tf)
+                bars = bars_tf
                 strategy_id = fam  # stageb convention: "<family>" = baseline cell (fam/label = proposals)
                 sigs, _walk = stageb.walk_signals(strategy_id, fam, {}, bars)
                 if rule == "b":
                     sigs = rewrite_signals_stop_b(bars, sigs)
-                metrics, meta = run_probe_cell(bars, sigs, tf, window, months, cost_model)
+                metrics, meta = run_probe_cell(
+                    bars, sigs, tf, window, months_covered, cost_model)
                 metrics["cell"] = key
                 metrics["kind"] = "family"
                 metrics["family"] = fam
@@ -302,13 +374,16 @@ def run_probe(families: list[str], stop_rules: list[str], timeframes: list[str],
         "window": window,
         "window_bounds": {"lo": lo, "hi": hi},
         "burnt": burnt,
+        "truncated": cap is not None,
+        "max_bars": cap,
         "geometry": {
             "stop_rules": {k: v for k, v in STOP_RULES.items() if k in stop_rules},
             "tp_r": stageb.RR_FLOOR,
             "floor_met": stageb.TARGET_FLOOR_ON and stageb.RR_FLOOR >= 1.5,
             "target_source": "stageb.apply_loop_target -> stageb.loop_target",
             "breakeven_note": BREAKEVEN_NOTE,
-            "cost_model": "none (gross pnl; deltas family-vs-baseline share the same treatment)",
+            "cost_model": COST_MODEL_NAME,
+            "cost_modeled": True,
         },
         "atr_recovery_note": (
             "stop rule (b) uses ATR14 recovered per entry bar via "
@@ -380,28 +455,43 @@ _DELTA_COLS = [("d_hit_rate", "d hit rate"), ("d_expectancy_r", "d expectancy R"
 
 
 def _report_md(artifact: dict, families, stop_rules, timeframes) -> str:
-    lines = [
+    lines = []
+    if artifact["truncated"]:
+        lines.append(
+            f"TRUNCATED RUN: every cell was capped at "
+            f"{artifact['max_bars']} bars (--max-bars); the metrics below "
+            f"cover the capped span only, not the full window.")
+    lines += [
         f"# stop-width probe report — {artifact['symbol']} {artifact['window']}",
         "",
         f"schema `{artifact['schema']}`; target 1.5R via the loop's own "
-        f"`apply_loop_target`; burnt={artifact['burnt']['burnt']}.",
+        f"`apply_loop_target`; burnt={artifact['burnt']['burnt']}; "
+        f"cost model: {artifact['geometry']['cost_model']} "
+        f"(net columns are NET of costs; gross columns are before costs).",
         "",
     ]
     for tf in timeframes:
         for rule in stop_rules:
+            bw = artifact["bar_windows"][tf]
             lines += [f"## {tf} — stop rule {artifact['geometry']['stop_rules'][rule]}",
+                      "",
+                      f"span: {bw['first_bar_utc']} .. {bw['last_bar_utc']} — "
+                      f"{bw['bars_used']} bars used, "
+                      f"{bw['months_covered']:.2f} months covered.",
                       ""]
             keys = [c for c in artifact["cells"] if c.endswith(f"|{rule}|{tf}")]
-            lines += ["| cell | n | hit rate | BE hit rate | expectancy R | PF | "
-                      "time-stop | trades/mo | verdict |",
-                      "|---|---|---|---|---|---|---|---|---|"]
+            lines += ["| cell | n | hit rate | BE hit rate | exp R gross | exp R net | "
+                      "PF gross | PF net | time-stop | trades/mo | verdict |",
+                      "|---|---|---|---|---|---|---|---|---|---|---|"]
             for k in keys:
                 c = artifact["cells"][k]
                 fmt = lambda v: ("—" if v is None else f"{v:.4f}")
                 lines.append(
                     f"| {k} | {c['n_trades']} | {fmt(c['hit_rate'])} | "
-                    f"{fmt(c['breakeven_hit_rate'])} | {fmt(c['expectancy_r'])} | "
-                    f"{fmt(c['profit_factor'])} | {fmt(c['time_stop_share'])} | "
+                    f"{fmt(c['breakeven_hit_rate'])} | "
+                    f"{fmt(c['expectancy_r_gross'])} | {fmt(c['expectancy_r'])} | "
+                    f"{fmt(c['profit_factor_gross'])} | {fmt(c['profit_factor'])} | "
+                    f"{fmt(c['time_stop_share'])} | "
                     f"{fmt(c['trades_per_month'])} | {c['verdict']} |")
             lines += ["", "Family minus pooled baseline:",
                       ""]
@@ -425,10 +515,14 @@ def main(argv: list[str] | None = None) -> int:
     # WINDOW GUARD (AC4): refuse any non-IS window BEFORE any bar is read.
     burnt = guard_window(args.window, allow_burnt_oos=args.allow_burnt_oos)
 
-    market = stageb.MarketBars(source="csv", csv_justification=(
-        "stop-width probe (card 1abba3cf): the frozen git-tracked deep CSV "
-        "data/exports/market_bars_deep/ is the card-designated bar source"))
-    stageb.init_market_source(market)
+    # COST GUARD (scope 2): resolve the loop's own cost model FIRST; a None
+    # model refuses the run before any bar is read.
+    cost_model = cost_model_for(SYMBOL)
+    if cost_model is None:
+        raise SystemExit(
+            f"no cost model for {SYMBOL} "
+            "(tournament.harness.cost_model_for returned None) — refusing an "
+            "UNMODELED (gross) run")
 
     families = [f for f in args.families.split(",") if f]
     stop_rules = [r for r in args.stop_rules.split(",") if r]
@@ -444,9 +538,15 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"unsupported timeframes: {bad_tf} (M15, H1 only)")
 
     lo, hi = stageb.WINDOWS[args.window]
+    market = stageb.MarketBars(source="csv", csv_justification=(
+        "stop-width probe (cards 1abba3cf/3d6ed333): the frozen git-tracked "
+        "deep CSV data/exports/market_bars_deep/ is the card-designated "
+        "bar source"))
+    stageb.init_market_source(market)
     artifact, report_md = run_probe(
         families=families, stop_rules=stop_rules, timeframes=timeframes,
-        window=args.window, burnt=burnt, cap=args.max_bars, lo=lo, hi=hi)
+        window=args.window, burnt=burnt, cap=args.max_bars, lo=lo, hi=hi,
+        cost_model=cost_model, allow_partial=args.allow_partial)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(artifact, indent=2), encoding="utf-8")
@@ -465,10 +565,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--stop-rules", default="a,b", help="a and/or b (default: a,b)")
     ap.add_argument("--timeframes", default="M15,H1", help="M15 and/or H1")
     ap.add_argument("--window", default="IS", help="IS only unless --allow-burnt-oos")
+    ap.add_argument("--allow-partial", action="store_true",
+                    help="permit a cell whose bar span misses the coverage "
+                         "guard (start +60d / end -7d tolerance)")
     ap.add_argument("--allow-burnt-oos", action="store_true",
                     help="permit a non-IS (burnt/holdout) window; output labelled burnt")
-    ap.add_argument("--max-bars", type=int, default=stageb.DEFAULT_MAX_BARS,
-                    help="per-cell bar cap (default: stageb's 8000)")
+    ap.add_argument("--max-bars", type=int, default=None,
+                    help="per-cell bar cap (default: NONE — full window; "
+                         "a cap marks the run truncated)")
     ap.add_argument("--out", required=True, help="JSON artifact path")
     ap.add_argument("--report", default=None, help="markdown report path")
     return ap.parse_args(argv)
