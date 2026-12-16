@@ -46,7 +46,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -215,6 +217,15 @@ def validate_manifest(payload: Any) -> dict[str, Any]:
             "event + freshness readings (round-3 amendment 4, RSI2-15)")
     if payload["schema"] == MANIFEST_SCHEMA_V2:
         _validate_baseline_cells(payload.get("baseline_cells"))
+        sre = payload.get("re_record_evidence")
+        if isinstance(sre, dict) and "supersession_count" in sre:
+            count = sre["supersession_count"]
+            if count == 2:
+                _validate_supersession_2(sre)
+            elif count != 1:
+                raise AnchorSetError(
+                    f"re_record_evidence.supersession_count must be 1 or 2, "
+                    f"got {count!r}")
     recorded = payload["manifest_sha256"]
     if recorded != manifest_hash(payload):
         raise AnchorSetError(
@@ -283,6 +294,109 @@ def _validate_baseline_cells(cells: Any) -> None:
         except ValueError as exc:
             raise AnchorSetError(
                 f"baseline_cells[{cell_id!r}] declarations rejected: {exc}")
+
+
+#: card 600e2823 AC6: a supersession-2 manifest must record the loop
+#: geometry the re-record ran under, and it must match the LIVE geometry
+#: at intake (fail-closed on drift).
+REQUIRED_GEOMETRY_KEYS = ("target_floor_on", "rr_floor", "stop_rule")
+#: guard-removal hook for the AC7 guard matrix ONLY (never set in
+#: production): True enforces live-vs-recorded geometry agreement.
+_ENFORCE_LIVE_GEOMETRY = True
+
+
+def live_geometry() -> dict[str, Any]:
+    """The ACTIVE loop geometry read from the live runner module at call
+    time (card 600e2823 Scope 3/4: target_floor_on, rr_floor, stop_rule).
+    Re-read on every call so the validator compares the manifest against
+    the geometry actually in force at intake, never a stale copy."""
+    import rsi_cycle_runner_stageb as stageb
+    return {"target_floor_on": bool(stageb.TARGET_FLOOR_ON),
+            "rr_floor": float(stageb.RR_FLOOR),
+            "stop_rule": str(stageb.STOP_RULE_NAME)}
+
+
+def _sha256_shape(value: Any) -> bool:
+    return (isinstance(value, str)
+            and re.fullmatch(r"[0-9a-f]{64}", value) is not None)
+
+
+def _validate_supersession_2(sre: dict[str, Any]) -> None:
+    """Card 600e2823 Scope 4: for supersession_count == 2 refuse unless
+    EVERY authorized-second-re-record field is present and well formed
+    (naming the field), and the recorded geometry is well formed and
+    equals the live geometry. Count-1 manifests never enter here."""
+    if not _sha256_shape(sre.get("supersedes_manifest_sha256")):
+        raise AnchorSetError(
+            "re_record_evidence.supersedes_manifest_sha256 must be a "
+            "64-hex sha256 (supersession 2)")
+    card = sre.get("instruction_card")
+    if not isinstance(card, str):
+        raise AnchorSetError(
+            "re_record_evidence.instruction_card must be a full UUID "
+            "string (supersession 2)")
+    try:
+        parsed = uuid.UUID(card)
+    except ValueError:
+        raise AnchorSetError(
+            f"re_record_evidence.instruction_card is not a parsable UUID: "
+            f"{card!r} (supersession 2)")
+    if str(parsed) != card or len(card) != 36:
+        raise AnchorSetError(
+            "re_record_evidence.instruction_card must be the canonical "
+            f"full UUID form (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx), got "
+            f"{card!r} (supersession 2)")
+    note = sre.get("instruction_note")
+    if not isinstance(note, str) or not note.strip():
+        raise AnchorSetError(
+            "re_record_evidence.instruction_note must be a non-empty "
+            "string (supersession 2)")
+    if not _sha256_shape(sre.get("archive_sha256")):
+        raise AnchorSetError(
+            "re_record_evidence.archive_sha256 must be a 64-hex sha256 "
+            "(supersession 2)")
+    archive_path = sre.get("archive_path")
+    if not isinstance(archive_path, str) or not archive_path.strip():
+        raise AnchorSetError(
+            "re_record_evidence.archive_path must be a non-empty path "
+            "string (supersession 2)")
+    commit = sre.get("code_commit")
+    if not (isinstance(commit, str)
+            and re.fullmatch(r"[0-9a-f]{40}", commit) is not None):
+        raise AnchorSetError(
+            "re_record_evidence.code_commit must be a 40-hex git commit "
+            "(supersession 2)")
+    geometry = sre.get("geometry")
+    if not isinstance(geometry, dict):
+        raise AnchorSetError(
+            "re_record_evidence.geometry must be an object (supersession 2)")
+    for key in REQUIRED_GEOMETRY_KEYS:
+        if key not in geometry:
+            raise AnchorSetError(
+                f"re_record_evidence.geometry is missing {key!r} "
+                "(supersession 2)")
+    if geometry["target_floor_on"] is not True:
+        raise AnchorSetError(
+            "re_record_evidence.geometry.target_floor_on must be True for "
+            "a supersession-2 record (the floor is ON; card f573b7e9)")
+    if geometry.get("rr_floor") != 1.5:
+        raise AnchorSetError(
+            "re_record_evidence.geometry.rr_floor must be 1.5 (the owner "
+            "K7 floor)")
+    if (not isinstance(geometry.get("stop_rule"), str)
+            or not geometry["stop_rule"].strip()):
+        raise AnchorSetError(
+            "re_record_evidence.geometry.stop_rule must be a non-empty "
+            "stop-rule name")
+    if _ENFORCE_LIVE_GEOMETRY:
+        live = live_geometry()
+        for key in REQUIRED_GEOMETRY_KEYS:
+            if geometry[key] != live[key]:
+                raise AnchorSetError(
+                    f"re_record_evidence.geometry.{key}="
+                    f"{geometry[key]!r} differs from the live geometry "
+                    f"{live[key]!r} — refusing a re-record taken under "
+                    "different loop geometry (card 600e2823 AC6)")
 
 
 def build_manifest_v2(*, boundary_evidence: dict[str, Any],
