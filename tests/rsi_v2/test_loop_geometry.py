@@ -164,7 +164,10 @@ def test_ac2_at_and_above_floor_score(runners, monkeypatch, tp1_r, switch):
 # AC3: switch OFF replays the pristine base capture bit-identically
 # ---------------------------------------------------------------------------
 def test_ac3_off_matches_base_capture(runners, monkeypatch):
-    set_switch(False)
+    # Runs on the SOURCE DEFAULT of TARGET_FLOOR_ON (no explicit set): the
+    # guard-matrix row that flips the default to True in a scratch copy
+    # must turn this test red.
+    monkeypatch.setattr(stageb, "TARGET_FLOOR_ON", stageb.TARGET_FLOOR_ON)
     captured = json.loads(BASE_CAPTURE.read_text())
     for case, diff in (("default", {}), ("tp1_r_2_0", {"tp1_r": 2.0})):
         cell, v2 = run_pair(diff)
