@@ -14,7 +14,7 @@ Response ``{"v": 1, "id": "<corr>", "ok": true,  "result": {...}}\\n``
           "message": "…"}}\\n``
 
 Methods (CB1): ``status`` | ``positions`` | ``account`` | ``health`` |
-``ping``. ``account`` (card 165cc82f): trader snapshot — ``{account_id,
+``ping`` | ``orders``. ``account`` (card 165cc82f): trader snapshot — ``{account_id,
 balance, currency, session_state, as_of}``; fields the wire does not
 carry are ``None``, never fabricated (fail-closed E_NOT_CONNECTED when
 the session is down).
@@ -177,6 +177,9 @@ METHODS: tuple[str, ...] = (
     # (fail-closed protective-side gate at the broker; manual/notify
     # default, auto mode config-gated OFF — arming is Ava-only).
     "amend-position",
+    # Card a87d5bc6: read-only pending-orders listing per account
+    # (one ProtoOATraderReq round trip — never a write route).
+    "orders",
     # Card 21f19906: paged deal-history pull over the bridge
     # (ProtoOADealListReq on THE owned session — no second Open API
     # session, ever).

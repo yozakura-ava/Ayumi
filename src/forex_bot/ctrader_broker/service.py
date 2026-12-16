@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
-from adapters.ctrader.account_state import get_open_positions
+from adapters.ctrader.account_state import get_open_positions, get_pending_orders
 from adapters.ctrader.connection_manager import ConnectionManager
 from adapters.ctrader.credential_store import CredentialStore, Credentials
 from adapters.ctrader.lot_size_evidence import validate_lot_interpretation
@@ -198,7 +198,9 @@ class Components:
         # Card 21f19906: deals-history source on THE owned session.
         # Same seam contract as trendbars_fn.
         deals_fn: Callable[..., list] | None = None,
-        # Card adeb77e3: extra per-account bindings (SECONDARY accounts).
+        # Card a87d5bc6: pending-orders source on THE owned session —
+        # same seam contract as positions_fn.
+        orders_fn: Callable[..., list] | None = None,
         # Empty/unset → single-account composition, field-identical to the
         # pre-adeb77e3 broker (legacy keys unchanged; additive snapshot
         # keys only — rin r1 L1).
@@ -216,6 +218,7 @@ class Components:
         self.feed_source = feed_source
         self.trendbars_fn = trendbars_fn
         self.deals_fn = deals_fn
+        self.orders_fn = orders_fn
         self.extra_accounts = tuple(extra_accounts)
 
     @property
@@ -371,6 +374,29 @@ def build_components(config: BrokerConfig) -> Components:
             kwargs["symbol_id_map"] = symbol_id_map
         return get_open_positions(session, account_id, **kwargs)
 
+    def orders_fn(session: Any, account_id: int, *, timeout: float):
+        # Card a87d5bc6: SAME warmed per-symbol cache as positions_fn
+        # (the order API's SymbolsList/SymbolById authority), read under
+        # its lock as an immutable snapshot. NO cold-fill resolve here: a
+        # cold cache degrades the row to the raw symbol id / null volume
+        # — the orders read stays exactly ONE trader request on the wire,
+        # never an extra SymbolsList round trip.
+        order_api = session._get_order_api()
+        with order_api._lock:
+            lot_sizes = dict(order_api._symbol_lots)
+            symbol_ids = dict(order_api._symbol_ids)
+        symbol_catalog = {
+            int(symbol_id): (name, lot_sizes.get(int(symbol_id), 0))
+            for name, symbol_id in symbol_ids.items()
+        }
+        kwargs: dict[str, Any] = {
+            "timeout": timeout,
+            "symbol_catalog": symbol_catalog,
+        }
+        if symbol_id_map is not None:
+            kwargs["symbol_id_map"] = symbol_id_map
+        return get_pending_orders(session, account_id, **kwargs)
+
     def session_factory() -> cTraderSession:
         return cTraderSession(
             lifecycle,
@@ -384,6 +410,7 @@ def build_components(config: BrokerConfig) -> Components:
         token_lifecycle=lifecycle,
         session_factory=session_factory,
         positions_fn=positions_fn,
+        orders_fn=orders_fn,
         account_id_hint=account_id,
         order_submit_fn=duck_order_submit,
         # CB3-lite: trendbars served from THE owned session (RULE #1) —
@@ -1217,6 +1244,7 @@ def run_broker(
                 connection_manager=None,  # design decision 3: OWN manager
                 strategy=None,  # …and OWN ReconnectStrategy per account
                 positions_fn=components.positions_fn,
+                orders_fn=components.orders_fn,
                 account_id=binding.account_id,
                 halt_cb=halt if binding.role == ROLE_PRIMARY else None,
                 order_submit_fn=components.order_submit_fn,

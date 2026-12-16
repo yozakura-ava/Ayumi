@@ -57,6 +57,7 @@ MAX_QUEUED_PROTECTIVE_REQUESTS = 2
 _UPSTREAM_METHODS = frozenset({
     "positions",
     "account",
+    "orders",
     "send-order",
     "amend-position",
     "auth-check",

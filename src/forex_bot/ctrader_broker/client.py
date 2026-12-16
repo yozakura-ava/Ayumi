@@ -127,6 +127,30 @@ class BrokerClient:
         params = {"account_id": account_id} if account_id is not None else None
         return self.request("positions", params)
 
+    def orders(
+        self,
+        *,
+        account_id: int | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Live pending orders for one account (card a87d5bc6).
+
+        Read-only broker truth: LIMIT/STOP orders resting at the broker,
+        with id, symbol, side, type, price, volume, SL/TP and creation
+        time. ``E_NOT_CONNECTED`` when the session is down (transient;
+        fail-closed — never a stale or empty list standing in for an
+        unknown one). Optional ``account_id`` targets one of the
+        broker's concurrently held accounts (default = primary);
+        unknown id → ``E_BAD_REQUEST`` naming the held accounts.
+        ``timeout_s`` narrows THIS call's budget only.
+        """
+        params: dict[str, Any] = {}
+        if account_id is not None:
+            params["account_id"] = account_id
+        if timeout_s is not None:
+            params["timeout"] = timeout_s
+        return self.request("orders", params or None)
+
     def account(
         self,
         timeout_s: float | None = None,

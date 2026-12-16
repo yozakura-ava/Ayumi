@@ -36,7 +36,13 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from adapters.ctrader.account_state import BalanceQueryError, PositionsQueryError, get_balance
+from adapters.ctrader.account_state import (
+    BalanceQueryError,
+    OrdersQueryError,
+    PositionsQueryError,
+    get_balance,
+    get_pending_orders,
+)
 from adapters.ctrader.broker_order_state import SessionOrderApi
 from adapters.ctrader.connection_manager import ConnectionManager
 from adapters.ctrader.connection_state import ConnectionState, ConnectionStateManager
@@ -119,6 +125,11 @@ class BrokerSessionOwner:
         strategy: ReconnectStrategy | None = None,
         positions_fn: Callable[..., list] | None = None,
         balance_fn: Callable[..., Any] | None = None,
+        # Card a87d5bc6: pending-orders read seam — same injected-fn
+        # pattern as positions_fn/balance_fn. Default wiring is the
+        # in-module get_pending_orders so production composition needs
+        # no service.py change for the fn itself.
+        orders_fn: Callable[..., list] | None = None,
         account_id: int | None = None,
         halt_cb: Callable[[int], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -150,6 +161,7 @@ class BrokerSessionOwner:
         self._lifecycle = token_lifecycle
         self._positions_fn = positions_fn
         self._balance_fn = balance_fn
+        self._orders_fn = orders_fn
         self._halt_cb = halt_cb
         self._hub = hub
         self._order_submit_fn = order_submit_fn
@@ -190,6 +202,10 @@ class BrokerSessionOwner:
         self._refresh_count = 0
         self._refresh_failures = 0
         self._positions_read_failures = 0
+        # Card a87d5bc6: pending-orders read failure counter (same
+        # reset-on-success pattern; not part of the health aggregate —
+        # orders is a pull-only surface).
+        self._orders_read_failures = 0
         self._timers: list[_Timer] = []
         self._stop_requested = False
         # Card adeb77e3 (M3): SECONDARY permanent-halt state — loud, NON-fatal
@@ -664,6 +680,43 @@ class BrokerSessionOwner:
             "as_of": _iso(_utcnow()),
         }
 
+    def orders_snapshot(self, *, timeout: float | None = None) -> dict:
+        """Live pending orders via the adapter reconcile path (a87d5bc6 r3).
+
+        Calls ``get_pending_orders`` (``ProtoOAReconcileReq`` →
+        ``ProtoOAReconcileRes`` — the same round trip the positions read
+        uses; the reply's ``order`` list is the only wire source of
+        resting orders) on THE owned session through the injected
+        ``orders_fn`` seam. READ-ONLY: one reconcile request and the
+        symbol-name catalog reads; no order or amend request can be
+        built on this path.
+
+        Fail-closed: a non-operational session raises
+        :class:`BrokerNotConnectedError` — never a stale list, never an
+        empty list in place of an unknown one (a wire-level query
+        failure is UNKNOWN and re-raised as E_NOT_CONNECTED, rule 31).
+        An honest empty response yields ``count: 0`` with ``orders: []``.
+        """
+        if not self.connected or self._session is None:
+            raise BrokerNotConnectedError(
+                "session not operational — no orders served (fail-closed)"
+            )
+        orders_fn = self._orders_fn if self._orders_fn is not None else get_pending_orders
+        timeout_s = timeout if timeout is not None else _DEFAULT_ACCOUNT_TIMEOUT_S
+        try:
+            rows = orders_fn(self._session, self._account_id, timeout=timeout_s)
+        except OrdersQueryError as exc:
+            self._orders_read_failures += 1
+            raise BrokerNotConnectedError(
+                f"orders query UNKNOWN for account={self._account_id}: {exc}"
+            ) from exc
+        self._orders_read_failures = 0
+        return {
+            "account_id": int(self._account_id),
+            "count": len(rows),
+            "orders": [self._order_to_dict(r) for r in rows],
+        }
+
     def build_dispatcher(self) -> Callable[[str, dict, int], dict]:
         """Method table for the IPC server (CB1 + CB2 surface).
 
@@ -681,6 +734,8 @@ class BrokerSessionOwner:
                 return self.positions_snapshot(timeout=params.get("timeout"))
             if method == "account":
                 return self.account_snapshot(timeout=params.get("timeout"))
+            if method == "orders":
+                return self.orders_snapshot(timeout=params.get("timeout"))
             if method == "ping":
                 return {"pong": True, "connected": self.connected}
             # ── CB2 surface (card d7776922) ──
@@ -1640,5 +1695,33 @@ class BrokerSessionOwner:
                 out[key] = value
         open_time = getattr(row, "open_time", None)
         out["open_time"] = _iso(open_time) if open_time is not None else None
+        return out
+
+    @staticmethod
+    def _order_to_dict(row: Any) -> dict:
+        """Serialize an account_state.PendingOrder (Decimal-safe) to JSON."""
+        from decimal import Decimal
+
+        out: dict[str, Any] = {}
+        for key, value in (
+            ("order_id", getattr(row, "order_id", None)),
+            ("position_id", getattr(row, "position_id", None)),
+            ("symbol", getattr(row, "symbol", None)),
+            ("side", getattr(row, "side", None)),
+            ("order_type", getattr(row, "order_type", None)),
+            ("price", getattr(row, "price", None)),
+            ("volume_lots", getattr(row, "volume_lots", None)),
+            ("volume_lots_proven", getattr(row, "volume_lots_proven", True)),
+            ("stop_loss", getattr(row, "stop_loss", None)),
+            ("take_profit", getattr(row, "take_profit", None)),
+            ("status", getattr(row, "status", None)),
+            ("comment", getattr(row, "comment", None)),
+        ):
+            if isinstance(value, Decimal):
+                out[key] = str(value)
+            else:
+                out[key] = value
+        creation_time = getattr(row, "creation_time", None)
+        out["creation_time"] = _iso(creation_time) if creation_time is not None else None
         return out
 
