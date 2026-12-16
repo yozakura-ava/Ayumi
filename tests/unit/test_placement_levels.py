@@ -211,6 +211,19 @@ class TestLookAheadGuard:
                 + fibonacci_levels(mutated, t)
             )
             assert full == guarded, f"look-ahead at t={t}"
+            # Labels-only mutation: known_at must come from labels at positions
+            # < t, so shifting labels at positions >= t changes nothing.
+            shifted = bars.copy()
+            shifted.index = pd.DatetimeIndex(
+                [ts + pd.Timedelta(days=365) if i >= t else ts
+                 for i, ts in enumerate(shifted.index)]
+            )
+            relabeled = (
+                swing_zones(shifted, t)
+                + prior_day_levels(shifted, t)
+                + fibonacci_levels(shifted, t)
+            )
+            assert full == relabeled, f"label look-ahead at t={t}"
 
 
 class TestConfirmationTiming:
